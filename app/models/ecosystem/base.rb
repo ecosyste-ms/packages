@@ -232,6 +232,10 @@ module Ecosystem
       []
     end
 
+    def artifacts_metadata(_package_metadata, _version_metadata)
+      nil
+    end
+
     def dependency_json(url, accept: "application/json")
       body = dependency_body(url, accept: accept)
       return nil unless body
