@@ -186,7 +186,7 @@ class Version < ApplicationRecord
       return Ecosystem::Opam.compare_versions(other.number, number)
     end
 
-    if valid_number? && Vers.valid?(other.number, version_scheme)
+    if valid_number? && valid_version_number?(other.number)
       comparison = Vers.compare_with_scheme(other.number, number, version_scheme)
       return comparison unless comparison.zero?
     end
@@ -295,7 +295,12 @@ class Version < ApplicationRecord
   def valid_number?
     return @valid_number if defined?(@valid_number)
 
-    @valid_number = Vers.valid?(number, version_scheme)
+    @valid_number = valid_version_number?(number)
+  end
+
+  def valid_version_number?(value)
+    Vers.valid?(value, version_scheme) ||
+      (%w[brew clojars].include?(version_scheme) && value.to_s.match?(/\A\d+\.\d+\z/))
   end
 
   def stable?
