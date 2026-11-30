@@ -193,6 +193,37 @@ class RegistryTest < ActiveSupport::TestCase
     @registry.expects(:sync_packages_async).never
     assert_nil @registry.sync_recently_updated_packages_async
   end
+
+  test 'the hourly job refreshes outdated packages in batch registries and skips individual-sync registries' do
+    offline = Registry.create!(name: 'offline', url: 'https://example.org/offline', ecosystem: 'conda', metadata: { key: 'Offline' })
+    %w[first second].each { |name| offline.packages.create!(name: name, ecosystem: 'conda', last_synced_at: 2.months.ago) }
+    failed_index = stub_request(:get, 'https://conda.ecosyste.ms/Offline/').to_return(status: 503, body: '{"error":"offline"}')
+    registry = Registry.create!(name: 'conda-forge.org', url: 'https://conda-forge.org', ecosystem: 'conda', metadata: { kind: 'conda-forge', key: 'CondaForge' })
+    name = 'r-rpivottable'
+    outdated_at = 2.months.ago
+    package = registry.packages.create!(name: name, ecosystem: 'conda', last_synced_at: outdated_at)
+    fresh = registry.packages.create!(name: 'recent', ecosystem: 'conda', last_synced_at: Time.current)
+    removed = registry.packages.create!(name: 'gone', ecosystem: 'conda', status: 'removed', last_synced_at: outdated_at)
+    gem = @registry.packages.create!(name: 'rails', ecosystem: 'rubygems', last_synced_at: outdated_at)
+    bower = Registry.create!(name: 'bower.io', url: 'https://bower.io', ecosystem: 'bower')
+    component = bower.packages.create!(name: 'jquery', ecosystem: 'bower', last_synced_at: outdated_at)
+    Ecosystem::Bower.any_instance.expects(:package_metadata).never
+    source = JSON.parse(file_fixture('conda/r-rpivottable.json').read)
+    stub_request(:get, 'https://conda.ecosyste.ms/CondaForge/').to_return(body: { name => source }.to_json)
+    stub_request(:get, "https://api.anaconda.org/package/conda-forge/#{name}").to_return(body: '{}')
+    Registry.any_instance.expects(:all_package_names).never
+    Ecosystem::Rubygems.any_instance.expects(:package_metadata).never
+
+    Registry.sync_in_batches_outdated
+
+    assert_requested failed_index, times: 1
+    assert_equal 2, offline.packages.active.outdated.count
+    assert_equal ['0.3.0'], package.versions.pluck(:number)
+    assert_operator package.reload.last_synced_at, :>, fresh.last_synced_at
+    assert_equal outdated_at.to_i, removed.reload.last_synced_at.to_i
+    assert_equal outdated_at.to_i, gem.reload.last_synced_at.to_i
+    assert_equal outdated_at.to_i, component.reload.last_synced_at.to_i
+  end
   
   test 'sync_packages' do
     @registry.expects(:sync_package).with('foo', force: false)

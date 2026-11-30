@@ -1,14 +1,23 @@
-def with_rake_lock(task_name, ttl: 3600)
+def with_rake_lock(task_name, ttl: 3600, renew: false)
   lock_key = "rake:lock:#{task_name}"
-  acquired = REDIS.set(lock_key, Process.pid, nx: true, ex: ttl)
+  token = SecureRandom.uuid
+  acquired = REDIS.set(lock_key, token, nx: true, ex: ttl)
   unless acquired
-    puts "Skipping #{task_name}: already running (lock held by pid #{REDIS.get(lock_key)})"
+    puts "Skipping #{task_name}: already running"
     return
   end
   begin
-    yield
+    if renew
+      timer = Concurrent::TimerTask.execute(execution_interval: ttl / 3.0) do
+        REDIS.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) end return 0",
+          keys: [lock_key], argv: [token, ttl])
+      end
+    end
+    yield -> { REDIS.get(lock_key) == token }
   ensure
-    REDIS.del(lock_key)
+    timer&.shutdown
+    REDIS.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0",
+      keys: [lock_key], argv: [token])
   end
 end
 
@@ -239,8 +248,8 @@ namespace :packages do
 
   desc 'sync batch registries outdated'
   task sync_batch_registries_outdated: :environment do
-    with_rake_lock('packages:sync_batch_registries_outdated') do
-      Registry.sync_in_batches_outdated
+    with_rake_lock('packages:sync_batch_registries_outdated', renew: true) do |lock_owned|
+      Registry.sync_in_batches_outdated(&lock_owned)
     end
   end
 

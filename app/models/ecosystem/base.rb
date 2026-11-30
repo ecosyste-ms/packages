@@ -176,6 +176,10 @@ module Ecosystem
       false
     end
 
+    def prepare_batch_sync
+      nil
+    end
+
     def map_dependencies(deps, kind, optional = false, ecosystem = self.class.name.demodulize.downcase)
       deps.map do |k, v|
         {

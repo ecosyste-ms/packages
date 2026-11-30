@@ -28,6 +28,32 @@ class PackagesRakeTest < ActiveSupport::TestCase
     Rake::Task["packages:sync_least_recent"].invoke
   end
 
+  test 'hourly sync stops starting packages after losing the lock and leaves its successor in place' do
+    task = Rake::Task['packages:sync_batch_registries_outdated']
+    key = "rake:lock:#{task.name}"
+    registry = Registry.create!(name: 'conda', ecosystem: 'conda', url: 'https://example.org/conda')
+    %w[first second].each { |name| registry.packages.create!(name: name, ecosystem: 'conda', last_synced_at: 2.months.ago) }
+    Ecosystem::Conda.any_instance.stubs(:prepare_batch_sync)
+    Registry.any_instance.expects(:sync_package).once.with do |_name, **_options|
+      REDIS.set(key, 'next-run', ex: 60)
+      true
+    end
+    task.execute
+    assert_equal 'next-run', REDIS.get(key)
+  ensure
+    REDIS.del(key) if REDIS.get(key) == 'next-run'
+  end
+
+  test 'a renewable rake lock excludes contenders past its original expiry' do
+    name = "test:renew:#{SecureRandom.uuid}"
+    with_rake_lock(name, ttl: 2, renew: true) do |owned|
+      sleep 2.2
+      assert owned.call
+      capture_io { with_rake_lock(name) { flunk 'A second run acquired the lock' } }
+    end
+    assert_nil REDIS.get("rake:lock:#{name}")
+  end
+
   test "scheduled rake tasks exist" do
     app_config = JSON.parse(Rails.root.join('app.json').read)
     scheduled_tasks = app_config.fetch('cron')

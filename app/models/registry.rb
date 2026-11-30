@@ -127,8 +127,19 @@ class Registry < ApplicationRecord
     Registry.all.select(&:sync_in_batches?)
   end
 
-  def self.sync_in_batches_outdated
-    Registry.sync_in_batches.each{|r| r.packages.active.outdated.limit(1000).each(&:sync_async)};nil
+  def self.sync_in_batches_outdated(&lock_owned)
+    frequently_synced.find_each(batch_size: 1) do |registry|
+      break if lock_owned && !lock_owned.call
+      next unless registry.sync_in_batches?
+
+      # An obsolete name can stay outdated across runs when it disappears from an index.
+      names = registry.packages.active.outdated.order('RANDOM()').limit(1000).pluck(:name)
+      next if names.empty?
+      registry.ecosystem_instance.prepare_batch_sync
+      registry.sync_packages(names, &lock_owned)
+    rescue => error
+      Rails.logger.error("Outdated package sync failed for #{registry.name}: #{error.class}: #{error.message}")
+    end
   end
 
   def to_param
@@ -241,6 +252,7 @@ class Registry < ApplicationRecord
 
   def sync_packages(package_names, force: false)
     package_names.each_with_index do |name, index|
+      break if block_given? && !yield
       begin
         sync_package(name, force: force)
 
@@ -422,7 +434,7 @@ class Registry < ApplicationRecord
     ecosystem_instance.update_dependency_links(package)
     ecosystem_instance.after_package_synced(package)
     package.update_dependent_repos_count_async if ecosystem_instance.has_dependent_repos?
-    if ecosystem_class.instance_methods(false).include? :maintainers_metadata
+    if maintainers_supported?
       if ecosystem_instance.sync_maintainers_inline?
         sync_maintainers(package)
       else
@@ -535,7 +547,7 @@ class Registry < ApplicationRecord
   end
 
   def maintainers_supported?
-    ecosystem_class.instance_methods(false).include?(:maintainers_metadata)
+    ecosystem_class.instance_method(:maintainers_metadata).owner != Ecosystem::Base
   end
 
   def sync_maintainers(package)
