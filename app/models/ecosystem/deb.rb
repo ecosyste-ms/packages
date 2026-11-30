@@ -39,11 +39,26 @@ module Ecosystem
       mirror = security_suite?(version_metadata['suite']) ? security_mirror_url : mirror_url
       # Directory from the Sources entry is the real pool path, e.g. pool/updates/main/o/openssl on Debian's security mirror
       directory = version_metadata['directory'].presence || "pool/#{component}/#{package_pool_prefix(name)}/#{name}"
-      "#{mirror}/#{directory}/#{name}_#{version.number}.orig.tar.gz"
+      filename = if version_metadata.key?('source_files')
+                   source_archive(name, version.number, version_metadata['source_files'])
+                 else
+                   "#{name}_#{version.number}.orig.tar.gz"
+                 end
+      "#{mirror}/#{directory}/#{filename}" if filename
     end
 
     def check_status(package)
-      return "removed" if fetch_package_metadata(package.name).blank?
+      return if fetch_package_metadata(package.name)
+      raise IncompleteSources, "Incomplete Sources for #{registry_codename}" if suites.empty? || @sources_error
+
+      (@missing_components || {}).each do |suite, missing|
+        release = request("#{suite[:mirror]}/dists/#{suite[:suite]}/Release")
+        published = release.body.to_s[/^Components:[ \t]+(.+)$/, 1].to_s.split.map { |name| File.basename(name) }
+        unless release.success? && published.include?('main') && (published & missing).empty?
+          raise IncompleteSources, "Missing Sources for #{suite[:suite]}: #{missing.join(', ')}"
+        end
+      end
+      'removed'
     end
 
     def install_command(package, version = nil)
@@ -84,8 +99,13 @@ module Ecosystem
       return [] if suite.blank?
 
       cached_file = download_sources(suite, component)
+      unless cached_file
+        (@missing_components ||= Hash.new { |hash, key| hash[key] = [] })[suite] << component
+        return []
+      end
       parse_sources(cached_file, component).each { |entry| entry[:suite] = suite[:suite] }
     rescue => e
+      @sources_error = true
       Rails.logger.error "Error fetching #{purl_namespace} packages for #{suite&.dig(:suite)} #{component}: #{e.message}"
       []
     end
@@ -98,7 +118,8 @@ module Ecosystem
       download_and_cache("#{base}.gz", cache_key) || download_and_cache("#{base}.xz", cache_key)
     end
 
-    class SourcesDecompressionError < StandardError; end
+    class IncompleteSources < StandardError; end
+    class SourcesDecompressionError < IncompleteSources; end
 
     GZIP_MAGIC = "\x1F\x8B".b
     XZ_MAGIC = "\xFD7zXZ\x00".b
@@ -113,13 +134,11 @@ module Ecosystem
         raise SourcesDecompressionError, "xz failed to decompress #{file_path} (#{$?})" unless $?.success?
         result
       else
-        File.open(file_path, &block)
+        raise SourcesDecompressionError, "Unexpected Sources format in #{file_path}"
       end
     end
 
     def parse_sources(file_path, component)
-      return [] if file_path.nil? || !File.exist?(file_path)
-
       # Stream the Sources file line-by-line to avoid loading
       # multi-gigabyte uncompressed content into memory at once
       results = []
@@ -130,8 +149,7 @@ module Ecosystem
           if line.strip.empty?
             unless current_entry.empty?
               entry_text = current_entry.join("\n")
-              parsed = parse_source_entry(entry_text, component)
-              results << parsed if parsed
+              results << parse_source_entry(entry_text, component)
               current_entry = []
             end
           else
@@ -142,8 +160,7 @@ module Ecosystem
         # Handle last entry if file doesn't end with blank line
         unless current_entry.empty?
           entry_text = current_entry.join("\n")
-          parsed = parse_source_entry(entry_text, component)
-          results << parsed if parsed
+          results << parse_source_entry(entry_text, component)
         end
       end
 
@@ -151,27 +168,32 @@ module Ecosystem
     end
 
     def parse_source_entry(entry, component)
-      lines = entry.split("\n")
       data = {}
+      source_files = {}
       current_key = nil
 
-      lines.each do |line|
-        # folded fields continue on lines that start with a space or a tab
+      entry.each_line(chomp: true) do |line|
         if line.start_with?(' ', "\t")
-          next unless current_key && %w[Binary Build-Depends Build-Depends-Indep Build-Depends-Arch].include?(current_key)
-          data[current_key] = "#{data[current_key]} #{line.strip}"
-        elsif line.include?(': ')
-          key, value = line.split(': ', 2)
-          current_key = key
-          data[key] = value
+          case current_key
+          when 'Files', 'Checksums-Sha256'
+            digest, size, filename = line.split
+            next unless filename&.match?(/\A[\w.+~-]+\z/) && size.match?(/\A\d+\z/)
+            source_files[filename] ||= (digest.downcase if current_key == 'Checksums-Sha256' && digest.match?(/\A\h{64}\z/))
+          when 'Binary', 'Build-Depends', 'Build-Depends-Indep', 'Build-Depends-Arch'
+            data[current_key] = "#{data[current_key]} #{line.strip}"
+          end
+        else
+          current_key, _, value = line.partition(':')
+          data[current_key] = value.strip
         end
       end
 
-      return nil if data['Package'].blank?
+      raise IncompleteSources, 'Sources entry missing Package or Version' if data['Package'].blank? || data['Version'].blank?
 
       {
         name: data['Package'],
         version: data['Version'],
+        source_files: source_files,
         homepage: data['Homepage'],
         repository_url: data['Vcs-Browser'],
         section: data['Section'],
@@ -206,7 +228,7 @@ module Ecosystem
       entries = entries.select { |entry| entry[:version].present? }.presence || entries
       newest = entries.max { |a, b| compare_deb_versions(a[:version], b[:version]) }
       versions = entries.uniq { |entry| entry[:version] }.map do |entry|
-        { number: entry[:version], suite: entry[:suite], metadata: entry[:metadata] }
+        { number: entry[:version], suite: entry[:suite], metadata: entry[:metadata], source_files: entry[:source_files] }
       end
       newest.merge(versions: versions)
     end
@@ -358,81 +380,101 @@ module Ecosystem
       UrlParser.try_all(value.strip) rescue nil
     end
 
-    # Versions are only added, so a release keeps every version it was seen publishing
-    def versions_metadata(pkg_metadata, existing_version_numbers = [])
+    def source_archive(name, number, files)
+      version = number.sub(/\A\d+:/, '')
+      upstream = version.sub(/-[^-]+\z/, '')
+      stems = ["#{name}_#{upstream}.orig.tar", "#{name}_#{version}.tar"]
+      files.each_key.find { |file| stems.include?(File.basename(file, '.*')) }
+    end
+
+    BUILD_FIELDS = { build_depends: 'build', build_depends_indep: 'build-indep', build_depends_arch: 'build-arch' }.freeze
+
+    def versions_metadata(pkg_metadata, _existing_version_numbers = [])
       data = fetch_package_metadata(pkg_metadata[:name])
       return [] if data.blank? || data[:version].blank?
 
-      suite_versions(data).filter_map do |version|
-        next if existing_version_numbers.include?(version[:number])
-
+      suite_versions(data).map do |version|
+        fields = version[:metadata]
+        files = version[:source_files]
+        archive = source_archive(data[:name], version[:number], files) if files
+        checksum = files[archive] if archive
         {
           number: version[:number],
+          integrity: ("sha256-#{checksum}" if checksum),
           metadata: {
-            architecture: version.dig(:metadata, :architecture),
+            architecture: fields[:architecture],
             suite: version[:suite],
-            directory: version.dig(:metadata, :directory),
-            binary: version.dig(:metadata, :binary)
+            directory: fields[:directory],
+            binary: fields[:binary],
+            source_files: files,
+            build_dependencies: fields.slice(*BUILD_FIELDS.keys).compact
           }.compact
         }
       end
+    end
+
+    def update_existing_versions(package, versions_metadata)
+      incoming = versions_metadata.index_by { |entry| entry[:number] }
+      package.versions.where(number: incoming.keys).find_each do |version|
+        entry = incoming.fetch(version.number)
+        version.with_lock do
+          metadata = version.metadata.to_h.merge(entry[:metadata].deep_stringify_keys)
+          formulas = metadata['build_dependencies']
+          if version.metadata.to_h['build_dependencies'] != formulas || (formulas.present? && !version.dependencies.exists?)
+            refresh_build_dependencies(version, formulas)
+          end
+          version.metadata = metadata
+          version.integrity = entry[:integrity] if metadata.key?('source_files')
+          version.save! if version.changed?
+        end
+      end
+    end
+
+    def refresh_build_dependencies(version, formulas)
+      keys = %i[package_name kind requirements optional]
+      pending = build_dependencies(formulas.symbolize_keys).group_by { |row| row.values_at(*keys) }
+      linked_ids = {}
+      obsolete = version.dependencies.where(kind: BUILD_FIELDS.values).filter_map do |dep|
+        linked_ids[dep.package_name] = dep.package_id if dep.package_id
+        match = pending[keys.map { |key| dep[key] }]
+        dep.id unless match&.pop
+      end
+      version.dependencies.where(id: obsolete).delete_all if obsolete.any?
+      rows = pending.values.flatten.each { |row| row[:package_id] = linked_ids[row[:package_name]] }
+      version.dependencies.insert_all(rows) if rows.any?
     end
 
     def suite_versions(data)
       data[:versions].presence || [{ number: data[:version], suite: data[:suite], metadata: data[:metadata] }]
     end
 
-    # Build dependencies come from the suite entry for that version, falling back to the newest one
     def dependencies_metadata(name, version, pkg_metadata)
       return [] if pkg_metadata.blank?
 
-      data = fetch_package_metadata(name) if version.present?
-      entry = data.present? ? suite_versions(data).find { |v| v[:number] == version } : nil
-      pkg_metadata = { metadata: entry[:metadata] } if entry&.dig(:metadata).present?
-
-      deps = []
-
-      if (build_depends = pkg_metadata.dig(:metadata, :build_depends))
-        deps += parse_dependencies(build_depends, 'build')
+      if version.present?
+        data = fetch_package_metadata(name)
+        entry = suite_versions(data).find { |v| v[:number] == version } if data
+        return [] unless entry
+        return build_dependencies(entry[:metadata])
       end
+      build_dependencies(pkg_metadata[:metadata])
+    end
 
-      if (build_depends_indep = pkg_metadata.dig(:metadata, :build_depends_indep))
-        deps += parse_dependencies(build_depends_indep, 'build-indep')
-      end
-
-      if (build_depends_arch = pkg_metadata.dig(:metadata, :build_depends_arch))
-        deps += parse_dependencies(build_depends_arch, 'build-arch')
-      end
-
-      deps
+    def build_dependencies(fields)
+      BUILD_FIELDS.flat_map { |field, kind| parse_dependencies(fields[field], kind) }
     end
 
     def parse_dependencies(deps_string, kind)
-      return [] if deps_string.blank?
+      deps_string.to_s.split(',').flat_map do |group|
+        alternatives = group.split('|')
+        alternatives.filter_map do |dep|
+          match = dep.strip.match(/\A([\w.+:-]+)\s*(?:\(([^)]*)\))?\s*(.*)\z/)
+          next unless match
 
-      deps_string.split(/,\s*/).map do |dep|
-        dep = dep.strip
-        dep = dep.gsub(/\s*\[[^\]]*\]\s*/, '').strip
-        next if dep.blank?
-
-        if dep =~ /^([^\s(]+)\s*(?:\(([^)]+)\))?/
-          dep_name = $1
-          requirements = $2 || '*'
-        else
-          dep_name = dep
-          requirements = '*'
+          { package_name: match[1], requirements: match[2] || '*', kind: kind,
+            optional: alternatives.many? || match[3].present?, ecosystem: @registry.ecosystem.downcase }
         end
-
-        dep_name = dep_name.tr('<>!', '')
-        next if dep_name.blank?
-
-        {
-          package_name: dep_name,
-          requirements: requirements,
-          kind: kind,
-          ecosystem: self.class.name.demodulize.downcase,
-        }
-      end.compact
+      end
     end
 
     def maintainers_metadata(name)

@@ -128,7 +128,13 @@ class Registry < ApplicationRecord
   end
 
   def self.sync_in_batches_outdated
-    Registry.sync_in_batches.each{|r| r.packages.active.outdated.limit(1000).each(&:sync_async)};nil
+    where('lower(ecosystem) IN (?)', %w[debian ubuntu]).find_each(batch_size: 1) do |registry|
+      outdated = registry.packages.active.outdated
+      next unless outdated.exists?
+
+      names = outdated.where(name: registry.all_package_names).order(:last_synced_at, :id).limit(1000).pluck(:name)
+      registry.sync_packages(names)
+    end
   end
 
   def to_param
@@ -422,7 +428,7 @@ class Registry < ApplicationRecord
     ecosystem_instance.update_dependency_links(package)
     ecosystem_instance.after_package_synced(package)
     package.update_dependent_repos_count_async if ecosystem_instance.has_dependent_repos?
-    if ecosystem_class.instance_methods(false).include? :maintainers_metadata
+    if maintainers_supported?
       if ecosystem_instance.sync_maintainers_inline?
         sync_maintainers(package)
       else
@@ -535,7 +541,7 @@ class Registry < ApplicationRecord
   end
 
   def maintainers_supported?
-    ecosystem_class.instance_methods(false).include?(:maintainers_metadata)
+    ecosystem_class.instance_method(:maintainers_metadata).owner != Ecosystem::Base
   end
 
   def sync_maintainers(package)

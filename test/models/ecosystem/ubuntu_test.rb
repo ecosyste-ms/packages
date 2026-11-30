@@ -63,16 +63,18 @@ class UbuntuTest < ActiveSupport::TestCase
     assert_equal '>= 1.14.9', deps[1][:requirements]
     assert_equal 'libgpm-dev', deps[2][:package_name]
     assert_equal '*', deps[2][:requirements]
+    assert deps[2][:optional]
+    assert_not deps[3][:optional]
   end
 
-  test 'parse_dependencies strips build profile restrictions' do
+  test 'build profiles make a dependency conditional' do
     deps_string = "cmake (>= 3.5), googletest (>= 1.12) [!mipsel !ppc64] <!nocheck>"
     deps = @ecosystem.parse_dependencies(deps_string, 'build')
 
     assert_equal 2, deps.length
-    # The <!nocheck> gets parsed as part of the dep but angle brackets are stripped
     assert_equal 'googletest', deps[1][:package_name]
     assert_equal '>= 1.12', deps[1][:requirements]
+    assert deps[1][:optional]
   end
 
   test 'parse_source_entry' do

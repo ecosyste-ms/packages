@@ -522,14 +522,16 @@ class Package < ApplicationRecord
       if ecosystem.is_a?(Ecosystem::Packagist)
         update!(status: package_metadata.fetch(:status), metadata: metadata.to_h.except('packagist_removed_at').merge(package_metadata.fetch(:metadata).slice('malware', 'packagist_snapshot', 'abandoned')))
       end
-      existing_packagist_numbers = versions.pluck(:number).to_set if ecosystem.is_a?(Ecosystem::Packagist)
-      versions_metadata = ecosystem.versions_metadata(package_metadata, existing_packagist_numbers || [])
+      if ecosystem.is_a?(Ecosystem::Packagist) || ecosystem.is_a?(Ecosystem::Deb)
+        existing_numbers = versions.pluck(:number).to_set
+      end
+      versions_metadata = ecosystem.versions_metadata(package_metadata, existing_numbers || [])
       ecosystem.update_existing_versions(self, versions_metadata)
 
       created_versions = []
       versions_metadata.each do |version|
-        if existing_packagist_numbers
-          next if existing_packagist_numbers.include?(version[:number])
+        if existing_numbers
+          next if existing_numbers.include?(version[:number])
           v = nil
         elsif version[:integrity].present?
           v = versions.find{|ver| ver.integrity == version[:integrity] }
