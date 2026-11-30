@@ -7,15 +7,20 @@ on:
 
 permissions: {}
 
+concurrency: distro-release-issue
+
 jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
+      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18 # v1.343.0
-      - run: bin/check-distro-releases
+      - run: bin/check-distro-releases --issue
+        env:
+          GH_TOKEN: ${{ github.token }}
