@@ -71,7 +71,10 @@ module Ecosystem
 
     def md5_cache_root
       dest = md5_cache_dest
-      dest.directory? ? dest : nil
+      root = dest.join("metadata", "md5-cache")
+      return root if root.directory?
+
+      dest if dest.directory?
     end
 
     def refresh_md5_cache
@@ -84,31 +87,28 @@ module Ecosystem
       return nil if cached_xz.blank? || !File.exist?(cached_xz.to_s)
 
       dest = md5_cache_dest
-      return dest if dest.directory? && File.mtime(dest) >= File.mtime(cached_xz.to_s)
-
       FileUtils.mkdir_p(dest.dirname)
-      work = dest.dirname.join("#{dest.basename}.work-#{Process.pid}-#{SecureRandom.hex(4)}")
+      File.open("#{dest}.lock", "w") do |lock|
+        lock.flock(File::LOCK_EX)
+        return md5_cache_root if dest.join("metadata", "md5-cache").directory? && dest.mtime >= File.mtime(cached_xz)
 
-      begin
-        FileUtils.mkdir_p(work)
-        ok = system(
-          "tar", "-xJf", cached_xz.to_s, "-C", work.to_s,
-          "portage/metadata/md5-cache"
-        )
-        extracted = work.join("portage", "metadata", "md5-cache")
+        Dir.mktmpdir("gentoo-", dest.dirname) do |work|
+          ok = system("bsdtar", "-xJf", cached_xz.to_s, "-C", work,
+                      "--include", "portage/metadata/md5-cache", "--include", "portage/*/*/metadata.xml")
+          extracted = Pathname.new(work).join("portage")
+          unless ok && extracted.join("metadata", "md5-cache").directory?
+            Rails.logger.error("Gentoo #{registry.name}: failed to extract package metadata from portage snapshot")
+            return nil
+          end
 
-        unless ok && extracted.directory?
-          Rails.logger.error("Gentoo #{registry.name}: failed to extract md5-cache from portage snapshot")
-          return nil
+          FileUtils.touch(extracted)
+          File.rename(dest, File.join(work, "previous")) if dest.directory?
+          File.rename(extracted, dest)
+          @atom_paths = nil
+          @last_fetched_key = nil
         end
-
-        FileUtils.rm_rf(dest)
-        File.rename(extracted, dest)
-        @atom_paths = nil
-        dest
-      ensure
-        FileUtils.rm_rf(work)
       end
+      md5_cache_root
     end
 
     def atom_paths
@@ -161,6 +161,33 @@ module Ecosystem
       { "name" => name, "paths" => paths, "records" => records }
     end
 
+    def remote_ids(name)
+      file = md5_cache_dest.join(name, "metadata.xml")
+      return {} unless file.file?
+
+      ids = {}
+      File.open(file) do |io|
+        doc = Nokogiri::XML(io) { |config| config.strict.nonet }
+        doc.xpath("/pkgmetadata/upstream/remote-id").each do |node|
+          type = node["type"]
+          id = node.text.strip
+          next if type.blank? || id.empty?
+
+          values = (ids[type] ||= [])
+          values << id unless values.include?(id)
+        end
+      end
+      ids
+    end
+
+    def github_repository(ids)
+      return unless ids&.size == 1
+      path = ids.first
+      return unless path.match?(%r{\A[\w-]+/(?!\.{1,2}\z)[\w.-]+\z})
+
+      "https://github.com/#{path}"
+    end
+
     def map_package_metadata(pkg_metadata)
       return false if pkg_metadata.blank?
 
@@ -169,7 +196,8 @@ module Ecosystem
 
       primary = primary_record(recs, pkg_metadata["paths"])
 
-      category, pn = pkg_metadata["name"].to_s.split("/", 2)
+      category, = pkg_metadata["name"].to_s.split("/", 2)
+      ids = remote_ids(pkg_metadata.fetch("name"))
       homepage = primary["HOMEPAGE"].to_s.split(/\s+/).find { |u| u.start_with?("http://", "https://") }
 
       {
@@ -177,11 +205,12 @@ module Ecosystem
         description: primary["DESCRIPTION"],
         homepage: homepage,
         licenses: primary["LICENSE"]&.tr("\t", " "),
-        repository_url: find_repository_url([homepage].compact),
+        repository_url: find_repository_url([homepage].compact) || github_repository(ids["github"]),
         keywords_array: primary["KEYWORDS"].to_s.split(/\s+/).reject(&:blank?),
         namespace: category,
         metadata: {
           category: category,
+          remote_ids: ids.presence,
           slot: primary["SLOT"],
           eapi: primary["EAPI"],
           inherit: primary["INHERIT"],
