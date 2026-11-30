@@ -2014,6 +2014,13 @@ components:
         metadata:
           type: object
           nullable: true
+          properties:
+            go_import_paths:
+              type: array
+              description: Go import paths declared by the Debian or Ubuntu source package.
+              items:
+                type: string
+              example: ["filippo.io/age"]
         repo_metadata:
           type: object
           nullable: true
