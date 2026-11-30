@@ -26,7 +26,7 @@ class DistroReleaseChecker
   end
 
   def published_versions(ecosystem)
-    body = URI.open(self.class.feed_url(ecosystem), open_timeout: 10, read_timeout: 20, &:read)
+    body = URI(self.class.feed_url(ecosystem)).open(open_timeout: 10, read_timeout: 20, &:read)
     releases = JSON.parse(body).fetch('result').fetch('releases')
     published = releases.filter_map do |release|
       next if Date.iso8601(release.fetch('releaseDate')) > Date.today

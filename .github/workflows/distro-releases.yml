@@ -24,6 +24,29 @@ jobs:
       - uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18 # v1.343.0
         with:
           bundler-cache: true
-      - run: bundle exec rake 'distro:check_releases[issue]'
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Check releases
+        id: check
+        shell: bash
+        run: bundle exec rake distro:check_releases | tee "$RUNNER_TEMP/distro-releases.md"
+      - name: Report missing releases
+        if: failure() && steps.check.outcome == 'failure'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const body = require('node:fs').readFileSync(process.env.RUNNER_TEMP + '/distro-releases.md', 'utf8').trim()
+            const items = body.split('\n').filter(line => line.startsWith('- [ ] '))
+            if (!items.length) return
+
+            const title = 'Add missing distro releases to the registry seeds'
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              ...context.repo, state: 'open', creator: 'github-actions[bot]', per_page: 100
+            })
+            const issue = issues.find(i => !i.pull_request && i.title === title)
+            if (!issue) return github.rest.issues.create({ ...context.repo, title, body })
+
+            const existing = (issue.body || '').split(/\r?\n/).map(line => line.replace(/^- \[[xX]\] /, '- [ ] '))
+            const additions = items.filter(line => !existing.includes(line))
+            if (additions.length) {
+              await github.rest.issues.update({ ...context.repo, issue_number: issue.number,
+                body: [issue.body, additions.join('\n')].join('\n\n') })
+            }

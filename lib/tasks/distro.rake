@@ -1,16 +1,13 @@
 namespace :distro do
-  desc 'Check for missing distro releases. Pass [issue] to update the GitHub checklist.'
-  task :check_releases, [:mode] => :environment do |_, args|
-    mode = args[:mode]
-    abort 'Expected distro:check_releases or distro:check_releases[issue]' unless mode.nil? || mode == 'issue'
-
+  desc 'Report missing distro releases as a Markdown checklist'
+  task check_releases: :environment do
     result = DistroReleaseChecker.new.call
     result.errors.each { |ecosystem, message| warn "Could not check #{ecosystem}: #{message}" }
-    result.missing.each do |ecosystem, versions|
-      puts "#{ecosystem} missing from seeds: #{versions.join(', ')} (#{DistroReleaseChecker.feed_url(ecosystem)})"
-    end
-    if mode == 'issue' && result.missing.any?
-      puts DistroReleaseIssue.new.update(result.missing)
+    if result.missing.any?
+      puts 'Check the package indexes for these releases and add them to `config/distro_releases.yml`.', ''
+      result.missing.each do |ecosystem, versions|
+        versions.each { |version| puts "- [ ] #{ecosystem} `#{version}` ([release feed](#{DistroReleaseChecker.feed_url(ecosystem)}))" }
+      end
     end
 
     exit 2 if result.errors.any?
