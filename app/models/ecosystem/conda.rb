@@ -35,7 +35,18 @@ module Ecosystem
     end
 
     def all_packages
-      @all_packages ||= get_json("https://conda.ecosyste.ms/#{@registry.metadata['key']}/")
+      @all_packages ||= begin
+        response = request("https://conda.ecosyste.ms/#{@registry.metadata['key']}/", headers: { 'Accept' => 'application/json' })
+        raise "Conda index returned HTTP #{response.status}" unless response.success?
+
+        index = Oj.load(response.body)
+        raise 'Invalid Conda package index' unless index.is_a?(Hash)
+        index
+      end
+    end
+
+    def prepare_batch_sync
+      all_packages
     end
 
     def recently_updated_package_names

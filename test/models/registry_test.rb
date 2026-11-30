@@ -195,6 +195,9 @@ class RegistryTest < ActiveSupport::TestCase
   end
 
   test 'the hourly job refreshes outdated packages in batch registries and skips individual-sync registries' do
+    offline = Registry.create!(name: 'offline', url: 'https://example.org/offline', ecosystem: 'conda', metadata: { key: 'Offline' })
+    %w[first second].each { |name| offline.packages.create!(name: name, ecosystem: 'conda', last_synced_at: 2.months.ago) }
+    failed_index = stub_request(:get, 'https://conda.ecosyste.ms/Offline/').to_return(status: 503, body: '{"error":"offline"}')
     registry = Registry.create!(name: 'conda-forge.org', url: 'https://conda-forge.org', ecosystem: 'conda', metadata: { kind: 'conda-forge', key: 'CondaForge' })
     name = 'r-rpivottable'
     outdated_at = 2.months.ago
@@ -210,6 +213,8 @@ class RegistryTest < ActiveSupport::TestCase
 
     Registry.sync_in_batches_outdated
 
+    assert_requested failed_index, times: 1
+    assert_equal 2, offline.packages.active.outdated.count
     assert_equal ['0.3.0'], package.versions.pluck(:number)
     assert_operator package.reload.last_synced_at, :>, fresh.last_synced_at
     assert_equal outdated_at.to_i, removed.reload.last_synced_at.to_i

@@ -127,13 +127,19 @@ class Registry < ApplicationRecord
     Registry.all.select(&:sync_in_batches?)
   end
 
-  def self.sync_in_batches_outdated
+  def self.sync_in_batches_outdated(&lock_owned)
     find_each(batch_size: 1) do |registry|
+      break if lock_owned && !lock_owned.call
       next unless registry.sync_in_batches?
 
       # An obsolete name can stay outdated across runs when it disappears from an index.
       names = registry.packages.active.outdated.order('RANDOM()').limit(1000).pluck(:name)
-      registry.sync_packages(names)
+      next if names.empty?
+      ecosystem = registry.ecosystem_instance
+      ecosystem.prepare_batch_sync if ecosystem.respond_to?(:prepare_batch_sync)
+      registry.sync_packages(names, &lock_owned)
+    rescue => error
+      Rails.logger.error("Outdated package sync failed for #{registry.name}: #{error.class}: #{error.message}")
     end
   end
 
@@ -247,6 +253,7 @@ class Registry < ApplicationRecord
 
   def sync_packages(package_names, force: false)
     package_names.each_with_index do |name, index|
+      break if block_given? && !yield
       begin
         sync_package(name, force: force)
 

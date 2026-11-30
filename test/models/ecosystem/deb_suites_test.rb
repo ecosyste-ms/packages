@@ -79,13 +79,13 @@ class DebSuitesTest < ActiveSupport::TestCase
     Dir.mktmpdir do |dir|
       files = {
         'bookworm' => write_sources(dir, 'main', sources_entry('3.0.20-1~deb12u2'), :gz),
-        'bookworm-updates' => nil,
+        'bookworm-updates' => write_sources(dir, 'updates', '', :gz),
         'bookworm-security' => write_sources(dir, 'security', sources_entry('3.0.22-1~deb12u2', build_depends: 'debhelper-compat (= 13), perl:native',
                                                                             directory: 'pool/updates/main/o/openssl'), :xz)
       }
       @ecosystem.stubs(:components).returns(['main'])
       @ecosystem.stubs(:download_sources).with(has_entry(suite: 'bookworm'), 'main').returns(files['bookworm'])
-      @ecosystem.stubs(:download_sources).with(has_entry(suite: 'bookworm-updates'), 'main').returns(nil)
+      @ecosystem.stubs(:download_sources).with(has_entry(suite: 'bookworm-updates'), 'main').returns(files['bookworm-updates'])
       @ecosystem.stubs(:download_sources).with(has_entry(suite: 'bookworm-security'), 'main').returns(files['bookworm-security'])
 
       entry = @ecosystem.packages_by_name['openssl']
@@ -143,7 +143,7 @@ class DebSuitesTest < ActiveSupport::TestCase
     keys&.each { |key| FileUtils.rm_f(cache_dir.join(key)) }
   end
 
-  test 'parse_sources raises when xz fails part way through and the suite is skipped' do
+  test 'a failed xz read rejects the component' do
     Dir.mktmpdir do |dir|
       xz = write_sources(dir, 'xz', sources_entry('3.0.22-1~deb12u2') * 200, :xz)
       File.truncate(xz, File.size(xz) - 40)
@@ -151,12 +151,14 @@ class DebSuitesTest < ActiveSupport::TestCase
       assert_raises(Ecosystem::Deb::IncompleteSources) { @ecosystem.parse_sources(xz, 'main') }
 
       @ecosystem.stubs(:download_sources).returns(xz)
-      assert_equal [], @ecosystem.fetch_packages_for_component('main', suite: @ecosystem.suites.last)
+      assert_raises(Ecosystem::Deb::IncompleteSources) { @ecosystem.fetch_packages_for_component('main', suite: @ecosystem.suites.last) }
     end
   end
 
   test 'the hourly batch repairs existing versions, dependencies and maintainers from Sources' do
     package = @registry.packages.create!(name: 'openssl', ecosystem: 'debian', last_synced_at: 2.months.ago)
+    missing = @registry.packages.create!(name: 'retired', ecosystem: 'debian', last_synced_at: 2.months.ago)
+    removed_version = missing.versions.create!(number: '1')
     old = package.versions.create!(number: '1:3.0.22-1', metadata: { 'custom' => true })
     target = @registry.packages.create!(name: 'googletest', ecosystem: 'debian')
     old.dependencies.create!(package: target, package_name: 'googletest', ecosystem: 'debian', kind: 'build', requirements: '*')
@@ -183,6 +185,8 @@ class DebSuitesTest < ActiveSupport::TestCase
       debian.expects(:download_sources).with(has_entry(suite: 'bookworm-security'), 'main').returns(security).once
       Registry.sync_in_batches_outdated
 
+      assert_equal 'removed', missing.reload[:status]
+      assert_equal 'removed', removed_version.reload.status
       assert_operator package.reload.last_synced_at, :>, 1.minute.ago
       assert_equal ['pkg-openssl-devel@lists.debian.org'], package.maintainers.pluck(:email)
       assert_equal true, old.reload.metadata['custom']
@@ -195,6 +199,66 @@ class DebSuitesTest < ActiveSupport::TestCase
       assert_equal deps.squish, old.metadata.dig('build_dependencies', 'build_depends')
       assert_equal [['cmake', '>= 3', false], ['googletest', '*', true], ['libgtest-dev', '*', true]],
                    old.dependencies.order(:package_name).pluck(:package_name, :requirements, :optional)
+    end
+  end
+
+  test 'a missing security index leaves existing package data untouched until a complete retry' do
+    package = @registry.packages.create!(name: 'openssl', ecosystem: 'debian', last_synced_at: 2.months.ago, metadata: { priority: 'important' })
+    synced_at = package.reload.last_synced_at
+    main, security = @ecosystem.suites.values_at(0, 2)
+    @ecosystem.stubs(:suites).returns([main, security])
+    @ecosystem.stubs(:components).returns(['main'])
+    Dir.mktmpdir do |dir|
+      index = write_sources(dir, 'main', sources_entry('3.0.20-1'), :gz)
+      fix = write_sources(dir, 'security', sources_entry('3.0.22-1'), :xz)
+      @ecosystem.stubs(:download_sources).with(main, 'main').returns(index)
+      @ecosystem.stubs(:download_sources).with(security, 'main').returns(nil, fix)
+      stub_request(:get, "#{security[:mirror]}/dists/#{security[:suite]}/Release").to_return(body: "Components: updates/main\n")
+
+      assert_raises(Ecosystem::Deb::IncompleteSources) { @registry.sync_package('openssl') }
+      assert_equal synced_at, package.reload.last_synced_at
+      assert_equal 'important', package.metadata['priority']
+      assert_empty package.versions
+
+      @registry.sync_package('openssl')
+      assert_equal %w[3.0.20-1 3.0.22-1], package.versions.reload.order(:number).pluck(:number)
+    end
+  end
+
+  test 'Ubuntu checks Release once for multiple absent components and missing names' do
+    registry = Registry.create!(name: 'ubuntu-24.04', ecosystem: 'ubuntu', url: 'https://launchpad.net/ubuntu/noble', metadata: { codename: 'noble' })
+    packages = %w[first second].map { |name| registry.packages.create!(name: name, ecosystem: 'ubuntu', last_synced_at: 2.months.ago) }
+    suite = registry.ecosystem_instance.suites.first
+    ubuntu = Ecosystem::Ubuntu.any_instance
+    ubuntu.stubs(:suites).returns([suite])
+    ubuntu.stubs(:components).returns(%w[main universe multiverse])
+    Dir.mktmpdir do |dir|
+      empty = write_sources(dir, 'empty', '', :gz)
+      ubuntu.expects(:download_sources).with(suite, 'main').returns(empty).once
+      %w[universe multiverse].each { |component| ubuntu.expects(:download_sources).with(suite, component).returns(nil).once }
+      release = stub_request(:get, "#{suite[:mirror]}/dists/noble/Release").to_return(body: "Origin: Ubuntu\nComponents:\tmain  restricted\n")
+      Registry.sync_in_batches_outdated
+      assert_requested release, times: 1
+      assert_equal %w[removed removed], packages.map { |pkg| pkg.reload[:status] }
+    end
+  end
+
+  test 'a refresh without SHA256 retains a checksum only for the same archive' do
+    package = @registry.packages.create!(name: 'openssl', ecosystem: 'debian')
+    digest = "sha256-#{'a' * 64}"
+    same, changed = %w[1 2].map do |number|
+      package.versions.create!(number: number, integrity: digest, metadata: { source_files: { "openssl_#{number}.tar.xz" => 'a' * 64 } })
+    end
+    Dir.mktmpdir do |dir|
+      entries = %w[1 2].zip(%w[xz gz]).map do |number, compression|
+        sources_entry(number) + "Files:\n #{'b' * 32} 923 openssl_#{number}.tar.#{compression}\n"
+      end
+      index = write_sources(dir, 'main', entries.join("\n"), :gz)
+      @ecosystem.stubs(:download_sources).returns(index)
+      @registry.sync_package('openssl')
+      assert_equal digest, same.reload.integrity
+      assert_nil changed.reload.integrity
+      assert_match(/\.tar\.gz\z/, changed.download_url)
     end
   end
 

@@ -48,17 +48,12 @@ module Ecosystem
     end
 
     def check_status(package)
-      return if fetch_package_metadata(package.name)
-      raise IncompleteSources, "Incomplete Sources for #{registry_codename}" if suites.empty? || @sources_error
+      'removed' unless fetch_package_metadata(package.name)
+    end
 
-      (@missing_components || {}).each do |suite, missing|
-        release = request("#{suite[:mirror]}/dists/#{suite[:suite]}/Release")
-        published = release.body.to_s[/^Components:[ \t]+(.+)$/, 1].to_s.split.map { |name| File.basename(name) }
-        unless release.success? && published.include?('main') && (published & missing).empty?
-          raise IncompleteSources, "Missing Sources for #{suite[:suite]}: #{missing.join(', ')}"
-        end
-      end
-      'removed'
+    def handle_missing_package(name)
+      @registry.packages.find_by(name: name)&.check_status
+      false
     end
 
     def install_command(package, version = nil)
@@ -100,14 +95,22 @@ module Ecosystem
 
       cached_file = download_sources(suite, component)
       unless cached_file
-        (@missing_components ||= Hash.new { |hash, key| hash[key] = [] })[suite] << component
-        return []
+        return [] unless published_components(suite).include?(component)
+        raise IncompleteSources, "Missing Sources for #{suite[:suite]} #{component}"
       end
       parse_sources(cached_file, component).each { |entry| entry[:suite] = suite[:suite] }
-    rescue => e
-      @sources_error = true
-      Rails.logger.error "Error fetching #{purl_namespace} packages for #{suite&.dig(:suite)} #{component}: #{e.message}"
-      []
+    end
+
+    def published_components(suite)
+      @published_components ||= {}
+      @published_components[suite] ||= begin
+        release = request("#{suite[:mirror]}/dists/#{suite[:suite]}/Release")
+        line = release.body.to_s.each_line.find { |field| field.start_with?('Components:') }
+        names = line.to_s.delete_prefix('Components:').split.map { |component| File.basename(component) }
+        raise IncompleteSources, "Missing Components in #{suite[:suite]} Release" unless release.success? && names.include?('main')
+
+        names
+      end
     end
 
     # Main suites publish Sources.gz, the -security and -updates suites of recent Debian releases only Sources.xz
@@ -213,9 +216,17 @@ module Ecosystem
     end
 
     def packages
-      @packages ||= suites.flat_map do |suite|
-        components.flat_map { |component| fetch_packages_for_component(component, suite: suite) }
+      @packages ||= begin
+        raise IncompleteSources, 'No Sources suites configured' if suites.empty?
+        @published_components = {}
+        suites.flat_map do |suite|
+          components.flat_map { |component| fetch_packages_for_component(component, suite: suite) }
+        end
       end
+    end
+
+    def prepare_batch_sync
+      packages_by_name
     end
 
     # One entry per source package, described by its newest version, with every version the release
@@ -423,8 +434,13 @@ module Ecosystem
           if version.metadata.to_h['build_dependencies'] != formulas || (formulas.present? && !version.dependencies.exists?)
             refresh_build_dependencies(version, formulas)
           end
+          previous_archive = download_url(package, version) if version.integrity.present?
           version.metadata = metadata
-          version.integrity = entry[:integrity] if metadata.key?('source_files')
+          if entry[:integrity].present?
+            version.integrity = entry[:integrity]
+          elsif previous_archive.nil? || previous_archive != download_url(package, version)
+            version.integrity = nil
+          end
           version.save! if version.changed?
         end
       end
