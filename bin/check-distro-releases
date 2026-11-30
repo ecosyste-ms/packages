@@ -1,0 +1,52 @@
+#!/usr/bin/env ruby
+require 'date'
+require 'json'
+require 'open-uri'
+require 'yaml'
+
+module DistroReleaseCheck
+  CATALOG = File.expand_path('../db/distro_releases.yml', __dir__)
+  PRODUCTS = { 'postmarketos' => 'nura', 'nixpkgs' => 'nixos', 'pkgsrc' => 'netbsd' }.freeze
+
+  def self.version(ecosystem, name)
+    number = name.delete_prefix('v')
+    # FreeBSD and NetBSD publish one package set per major release.
+    number = number.split('.').first if %w[freebsd pkgsrc].include?(ecosystem)
+    Gem::Version.new(number)
+  end
+
+  def self.run
+    status = 0
+    YAML.safe_load_file(CATALOG).each do |ecosystem, entries|
+      names = entries.is_a?(Hash) ? entries.keys : entries
+      seeded = names.reject { |name| %w[edge master unstable].include?(name) }
+                    .map { |name| version(ecosystem, name) }
+      product = PRODUCTS.fetch(ecosystem, ecosystem)
+      url = "https://endoflife.date/api/v1/products/#{product}/"
+      body = URI.open(url, open_timeout: 10, read_timeout: 20, &:read)
+      releases = JSON.parse(body).fetch('result').fetch('releases')
+      published = releases.filter_map do |release|
+        next if Date.iso8601(release.fetch('releaseDate')) > Date.today
+
+        name = release.fetch('name')
+        next if Gem::Version.new(name).prerelease?
+
+        version(ecosystem, name)
+      end
+      raise 'no published releases in feed' if published.empty?
+
+      missing = (published.uniq - seeded).select { |release| release >= seeded.min }.sort
+      if missing.any?
+        puts "#{ecosystem} missing from seeds: #{missing.join(', ')} (#{url})"
+        status = 1 if status.zero?
+      end
+    rescue StandardError => e
+      warn "Could not check #{ecosystem}: #{e.message}"
+      status = 2
+    end
+    puts 'All tracked distro releases are seeded.' if status.zero?
+    status
+  end
+end
+
+exit DistroReleaseCheck.run if __FILE__ == $PROGRAM_NAME
