@@ -69,7 +69,7 @@ default_registries.each do |data|
   Registry.seed(data)
 end
 
-distro_releases = YAML.safe_load_file(File.join(__dir__, 'distro_releases.yml'))
+distro_releases = YAML.safe_load_file(Rails.root.join('config/distro_releases.yml'))
 
 distro_releases.fetch('alpine').each do |version|
   repos = ['main', 'community']
