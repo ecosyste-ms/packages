@@ -484,7 +484,7 @@ module Ecosystem
       deps_string.to_s.split(',').flat_map do |group|
         alternatives = group.split('|')
         alternatives.filter_map do |dep|
-          match = dep.strip.match(/\A([\w.+:-]+)\s*(?:\(([^)]*)\))?\s*(.*)\z/)
+          match = dep.strip.match(/\A([\w.+-]+)(?::[\w-]+)?\s*(?:\(([^)]*)\))?\s*(.*)\z/)
           next unless match
 
           { package_name: match[1], requirements: match[2] || '*', kind: kind,

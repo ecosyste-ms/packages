@@ -128,15 +128,14 @@ class Registry < ApplicationRecord
   end
 
   def self.sync_in_batches_outdated(&lock_owned)
-    find_each(batch_size: 1) do |registry|
+    frequently_synced.find_each(batch_size: 1) do |registry|
       break if lock_owned && !lock_owned.call
       next unless registry.sync_in_batches?
 
       # An obsolete name can stay outdated across runs when it disappears from an index.
       names = registry.packages.active.outdated.order('RANDOM()').limit(1000).pluck(:name)
       next if names.empty?
-      ecosystem = registry.ecosystem_instance
-      ecosystem.prepare_batch_sync if ecosystem.respond_to?(:prepare_batch_sync)
+      registry.ecosystem_instance.prepare_batch_sync
       registry.sync_packages(names, &lock_owned)
     rescue => error
       Rails.logger.error("Outdated package sync failed for #{registry.name}: #{error.class}: #{error.message}")

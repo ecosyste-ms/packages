@@ -67,6 +67,14 @@ class UbuntuTest < ActiveSupport::TestCase
     assert_not deps[3][:optional]
   end
 
+  test 'parse_dependencies drops multiarch qualifiers from names' do
+    deps = @ecosystem.parse_dependencies('perl:native, python3:any (>= 3.11)', 'build')
+
+    assert_equal %w[perl python3], deps.map { |dep| dep[:package_name] }
+    assert_equal ['*', '>= 3.11'], deps.map { |dep| dep[:requirements] }
+    assert_equal [false, false], deps.map { |dep| dep[:optional] }
+  end
+
   test 'build profiles make a dependency conditional' do
     deps_string = "cmake (>= 3.5), googletest (>= 1.12) [!mipsel !ppc64] <!nocheck>"
     deps = @ecosystem.parse_dependencies(deps_string, 'build')

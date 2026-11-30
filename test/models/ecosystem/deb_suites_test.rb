@@ -102,7 +102,7 @@ class DebSuitesTest < ActiveSupport::TestCase
 
       pkg_metadata = @ecosystem.map_package_metadata(entry)
       assert_equal %w[debhelper-compat], @ecosystem.dependencies_metadata('openssl', '3.0.20-1~deb12u2', pkg_metadata).map { |d| d[:package_name] }
-      assert_equal %w[debhelper-compat perl:native], @ecosystem.dependencies_metadata('openssl', '3.0.22-1~deb12u2', pkg_metadata).map { |d| d[:package_name] }
+      assert_equal %w[debhelper-compat perl], @ecosystem.dependencies_metadata('openssl', '3.0.22-1~deb12u2', pkg_metadata).map { |d| d[:package_name] }
     end
   end
 
