@@ -69,14 +69,12 @@ default_registries.each do |data|
   Registry.seed(data)
 end
 
-alpine_registries = []
-# TODO automate version list from https://dl-cdn.alpinelinux.org/alpine/
-alpine_versions = ['edge', 'v3.24', 'v3.23', 'v3.22', 'v3.21', 'v3.20', 'v3.19', 'v3.18', 'v3.17','v3.16','v3.15','v3.14','v3.13','v3.12', 'v3.11', 'v3.10', 'v3.9', 'v3.8', 'v3.7', 'v3.6', 'v3.5', 'v3.4', 'v3.3']
+distro_releases = YAML.safe_load_file(Rails.root.join('config/distro_releases.yml'))
 
-alpine_versions.each do |version|
+distro_releases.fetch('alpine').each do |version|
   repos = ['main', 'community']
   repos << 'testing' if version == 'edge'
-  alpine_registries << {
+  Registry.seed(
     name: "alpine-#{version}",
     url: "https://pkgs.alpinelinux.org/packages?branch=#{version}",
     ecosystem: 'alpine',
@@ -86,49 +84,29 @@ alpine_versions.each do |version|
     metadata: {
       repos: repos
     }
-  }
+  )
 end
 
-alpine_registries.each do |data|
-  Registry.seed(data)
-end
-
-postmarketos_registries = []
-# TODO automate version list from http://mirror.postmarketos.org/postmarketos/
-postmarketos_versions = ['master', 'v26.06', 'v25.12', 'v25.06', 'v24.12', 'v24.06', 'v23.12', 'v23.06', 'v22.12', 'v22.06', 'v21.12', 'v21.06', 'v21.03', 'v20.05']
-
-postmarketos_versions.each do |version|
-  postmarketos_registries << {
+distro_releases.fetch('postmarketos').each do |version|
+  Registry.seed(
     name: "postmarketos-#{version}",
     url: "https://pkgs.postmarketos.org/packages?branch=#{version}",
     ecosystem: 'postmarketos',
     github: 'postmarketos',
     default: false,
     version: version
-  }
+  )
 end
 
-postmarketos_registries.each do |data|
-  Registry.seed(data)
-end
-
-nixpkgs_registries = []
-# NixOS channels - unstable plus recent stable releases
-nixpkgs_channels = ['unstable', '26.05', '25.11', '25.05', '24.11', '24.05', '23.11', '23.05']
-
-nixpkgs_channels.each do |channel|
-  nixpkgs_registries << {
+distro_releases.fetch('nixpkgs').each do |channel|
+  Registry.seed(
     name: "nixpkgs-#{channel}",
     url: "https://channels.nixos.org/nixos-#{channel}",
     ecosystem: 'nixpkgs',
     github: 'NixOS',
     default: channel == 'unstable',
     version: channel
-  }
-end
-
-nixpkgs_registries.each do |data|
-  Registry.seed(data)
+  )
 end
 
 r = Registry.find_or_initialize_by(url: 'https://guix.gnu.org')
@@ -141,66 +119,34 @@ r.assign_attributes(
 )
 r.save
 
-ubuntu_registries = []
-# Ubuntu releases - https://changelogs.ubuntu.com/meta-release
-# Releases move to old-releases.ubuntu.com some months after end of life, so give them that mirror once they do
-ubuntu_releases = [
-  {codename: 'stonking', version: '26.10'},
-  {codename: 'resolute', version: '26.04'},   # LTS until 2031
-  {codename: 'questing', version: '25.10'},
-  {codename: 'plucky', version: '25.04'},
-  {codename: 'noble', version: '24.04'},      # LTS until 2029
-  {codename: 'jammy', version: '22.04'},      # LTS until 2027
-  {codename: 'focal', version: '20.04'},      # LTS, standard support ended 2025
-  {codename: 'oracular', version: '24.10', mirror: 'http://old-releases.ubuntu.com/ubuntu'},
-  {codename: 'mantic', version: '23.10', mirror: 'http://old-releases.ubuntu.com/ubuntu'},
-  {codename: 'lunar', version: '23.04', mirror: 'http://old-releases.ubuntu.com/ubuntu'},
-  {codename: 'kinetic', version: '22.10', mirror: 'http://old-releases.ubuntu.com/ubuntu'},
-  {codename: 'impish', version: '21.10', mirror: 'http://old-releases.ubuntu.com/ubuntu'},
-  {codename: 'hirsute', version: '21.04', mirror: 'http://old-releases.ubuntu.com/ubuntu'},
-  {codename: 'groovy', version: '20.10', mirror: 'http://old-releases.ubuntu.com/ubuntu'},
-]
-ubuntu_releases.each do |release|
-  metadata = { codename: release[:codename] }
-  metadata[:mirror] = release[:mirror] if release[:mirror]
-  ubuntu_registries << {
-    name: "ubuntu-#{release[:version]}",
-    url: "https://launchpad.net/ubuntu/#{release[:codename]}",
+distro_releases.fetch('ubuntu').each do |version, release|
+  codename = release.fetch('codename')
+  metadata = { codename: codename }
+  metadata[:mirror] = 'http://old-releases.ubuntu.com/ubuntu' if release['archived']
+  Registry.seed(
+    name: "ubuntu-#{version}",
+    url: "https://launchpad.net/ubuntu/#{codename}",
     ecosystem: 'ubuntu',
     github: 'ubuntu',
-    default: release[:version] == '24.04',
-    version: release[:version],
+    default: version == '24.04',
+    version: version,
     metadata: metadata
-  }
+  )
 end
 
-ubuntu_registries.each do |data|
-  Registry.seed(data)
-end
-
-debian_registries = []
-debian_releases = [
-  {codename: 'bookworm', version: '12'},   # oldstable
-  {codename: 'bullseye', version: '11'},   # oldoldstable (LTS)
-  {codename: 'buster', version: '10', mirror: 'http://archive.debian.org/debian'},  # archived
-  {codename: 'trixie', version: '13'},     # stable
-]
-debian_releases.each do |release|
-  metadata = { codename: release[:codename] }
-  metadata[:mirror] = release[:mirror] if release[:mirror]
-  debian_registries << {
-    name: "debian-#{release[:version]}",
-    url: "https://packages.debian.org/#{release[:codename]}",
+distro_releases.fetch('debian').each do |version, release|
+  codename = release.fetch('codename')
+  metadata = { codename: codename }
+  metadata[:mirror] = 'http://archive.debian.org/debian' if release['archived']
+  Registry.seed(
+    name: "debian-#{version}",
+    url: "https://packages.debian.org/#{codename}",
     ecosystem: 'debian',
     github: 'debian',
-    default: release[:version] == '12',
-    version: release[:version],
+    default: version == '12',
+    version: version,
     metadata: metadata
-  }
-end
-
-debian_registries.each do |data|
-  Registry.seed(data)
+  )
 end
 
 ips_registries = [
@@ -235,78 +181,35 @@ gentoo_registries.each do |data|
   Registry.seed(data)
 end
 
-freebsd_registries = [
-  {
-    name: 'freebsd-14-amd64',
-    url: 'https://pkg.freebsd.org/FreeBSD:14:amd64/latest',
+distro_releases.fetch('freebsd').each do |version|
+  Registry.seed(
+    name: "freebsd-#{version}-amd64",
+    url: "https://pkg.freebsd.org/FreeBSD:#{version}:amd64/latest",
     ecosystem: 'freebsd',
     github: 'freebsd',
-    version: '14',
-    default: true
-  },
-  {
-    name: 'freebsd-15-amd64',
-    url: 'https://pkg.freebsd.org/FreeBSD:15:amd64/latest',
-    ecosystem: 'freebsd',
-    github: 'freebsd',
-    version: '15',
-    default: false
-  },
-]
-
-freebsd_registries.each do |data|
-  Registry.seed(data)
+    version: version,
+    default: version == '14'
+  )
 end
 
-pkgsrc_registries = [
-  {
-    name: 'pkgsrc-netbsd-x86_64-10.1-all',
-    # Bump this URL when pkgsrc publishes packages for newer NetBSD releases.
-    url: 'https://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/x86_64/10.1/All',
+distro_releases.fetch('pkgsrc').each do |version|
+  Registry.seed(
+    name: "pkgsrc-netbsd-x86_64-#{version}-all",
+    url: "https://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/x86_64/#{version}/All",
     ecosystem: 'pkgsrc',
     github: 'pkgsrc',
-    default: true,
-  },
-  {
-    name: 'pkgsrc-netbsd-x86_64-11.1-all',
-    url: 'https://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/x86_64/11.1/All',
-    ecosystem: 'pkgsrc',
-    github: 'pkgsrc',
-    default: false,
-  },
-]
-
-pkgsrc_registries.each do |data|
-  Registry.seed(data)
+    default: version == '10.1'
+  )
 end
 
-openbsd_registries = [
-  {
-    name: "openbsd-7.9-amd64",
-    url: "https://cdn.openbsd.org/pub/OpenBSD/7.9/packages/amd64",
-    ecosystem: "openbsd",
-    github: "openbsd",
-    default: true,
-    version: "7.9",
-    metadata: {
-      "arch" => "amd64",
-      "sqlports_version" => "7.54",
-    },
-  },
-  {
-    name: "openbsd-8.0-amd64",
-    url: "https://cdn.openbsd.org/pub/OpenBSD/8.0/packages/amd64",
-    ecosystem: "openbsd",
-    github: "openbsd",
-    default: false,
-    version: "8.0",
-    metadata: {
-      "arch" => "amd64",
-      "sqlports_version" => "7.55",
-    },
-  },
-]
-
-openbsd_registries.each do |data|
-  Registry.seed(data)
+distro_releases.fetch('openbsd').each do |version, sqlports|
+  Registry.seed(
+    name: "openbsd-#{version}-amd64",
+    url: "https://cdn.openbsd.org/pub/OpenBSD/#{version}/packages/amd64",
+    ecosystem: 'openbsd',
+    github: 'openbsd',
+    default: version == '7.9',
+    version: version,
+    metadata: { 'arch' => 'amd64', 'sqlports_version' => sqlports }
+  )
 end
