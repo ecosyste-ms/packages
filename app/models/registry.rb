@@ -128,11 +128,11 @@ class Registry < ApplicationRecord
   end
 
   def self.sync_in_batches_outdated
-    where('lower(ecosystem) IN (?)', %w[debian ubuntu]).find_each(batch_size: 1) do |registry|
-      outdated = registry.packages.active.outdated
-      next unless outdated.exists?
+    find_each(batch_size: 1) do |registry|
+      next unless registry.sync_in_batches?
 
-      names = outdated.where(name: registry.all_package_names).order(:last_synced_at, :id).limit(1000).pluck(:name)
+      # An obsolete name can stay outdated across runs when it disappears from an index.
+      names = registry.packages.active.outdated.order('RANDOM()').limit(1000).pluck(:name)
       registry.sync_packages(names)
     end
   end
