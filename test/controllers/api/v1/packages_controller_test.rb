@@ -364,6 +364,25 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_equal 'Invalid PURL format: garbage', actual_response['error']
   end
 
+  test 'lookup by purl without a required namespace returns 422' do
+    Registry.create!(name: 'repo1.maven.org', url: 'https://repo1.maven.org/maven2', ecosystem: 'maven', default: true)
+
+    get lookup_api_v1_packages_path(purl: 'pkg:maven/junit')
+
+    assert_response :unprocessable_content
+    assert_equal 'Invalid PURL format: pkg:maven/junit', Oj.load(@response.body)['error']
+  end
+
+  test 'lookup by golang purl without a namespace returns 422' do
+    Registry.create!(name: 'proxy.golang.org', url: 'https://proxy.golang.org', ecosystem: 'go')
+    Registry.any_instance.expects(:sync_package_async).never
+
+    get lookup_api_v1_packages_path(purl: 'pkg:golang/stdlib@1.21.0')
+
+    assert_response :unprocessable_content
+    assert_equal 'Invalid PURL format: pkg:golang/stdlib@1.21.0', Oj.load(@response.body)['error']
+  end
+
   test 'lookup by purl with missing type' do
     invalid_purl = 'pkg:/software.amazon.awssdk%3Ametrics-spi'
   
@@ -559,6 +578,17 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     Registry.any_instance.expects(:sync_package_async).with('MissingPod').once
 
     get lookup_api_v1_packages_path(purl: 'pkg:cocoapods/MissingPod%2FSubspec')
+    assert_response :success
+
+    assert_empty Oj.load(@response.body)
+  end
+
+  test 'lookup by purl cocoapods unencoded subspec with unknown root stays empty and syncs the root' do
+    @registry = Registry.create(name: 'cocoapods', url: 'https://cocoapods.org/', ecosystem: 'cocoapods')
+
+    Registry.any_instance.expects(:sync_package_async).with('MissingPod').once
+
+    get lookup_api_v1_packages_path(purl: 'pkg:cocoapods/MissingPod/Subspec')
     assert_response :success
 
     assert_empty Oj.load(@response.body)
