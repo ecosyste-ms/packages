@@ -89,7 +89,7 @@ module Ecosystem
 
       if !File.exist?(yaml_path) || File.mtime(yaml_path) < File.mtime(cached_pkg_path.to_s)
         Dir.mktmpdir('freebsd-packagesite') do |dir|
-          ok = system('tar', '-xf', cached_pkg_path.to_s, '-C', dir, 'packagesite.yaml')
+          ok = system('bsdtar', '-xf', cached_pkg_path.to_s, '-C', dir, 'packagesite.yaml')
           extracted = File.join(dir, 'packagesite.yaml')
 
           unless ok && File.exist?(extracted)
