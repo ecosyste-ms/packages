@@ -2012,6 +2012,7 @@ components:
           type: string
           nullable: true
         metadata:
+          description: Gentoo packages with upstream identifiers include remote_ids, an object mapping each Gentoo remote-id type to a list of identifiers.
           type: object
           nullable: true
           properties:

@@ -23,6 +23,7 @@ RUN apk add --update \
     libffi-dev \
     jemalloc \
     brotli \
+    libarchive-tools \
     xz \
  && rm -rf /var/cache/apk/*
 
