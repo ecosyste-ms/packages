@@ -34,10 +34,11 @@ class PurlLookupResolver
     distro = qualifiers["distro"]
     # Every OCI registry shares the oci type, so only repository_url identifies one
     return [] if @purl.type == "oci" && repository_url.blank?
-    return registries.pluck(:id) if repository_url.blank? && distro.blank?
 
     target_url = normalize_url(repository_url)
     registries.filter_map do |registry|
+      # a vendor repository isn't the distribution, so only a purl naming its repository_url reaches it
+      next if repository_url.blank? && registry.vendor?
       next if repository_url.present? && !matches_repository_url?(registry, target_url)
       next if distro.present? && !matches_distro?(registry, distro)
 
