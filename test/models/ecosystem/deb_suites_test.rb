@@ -67,6 +67,29 @@ class DebSuitesTest < ActiveSupport::TestCase
     end
   end
 
+  test 'sync preserves each Go import path in package metadata' do
+    entry = <<~ENTRY
+      Package: docker.io
+      Version: 26.1.5+dfsg1-9
+      Go-Import-Path: github.com/docker/docker
+          ,github.com/docker/cli
+          ,github.com/moby/buildkit, github.com/moby/ipvs
+    ENTRY
+    Dir.mktmpdir do |dir|
+      index = write_sources(dir, 'main', entry + "\n" + sources_entry('3.0.20-1'), :gz)
+      suite = @ecosystem.suites.first
+      @ecosystem.stubs(:suites).returns([suite])
+      @ecosystem.stubs(:components).returns(['main'])
+      @ecosystem.stubs(:download_sources).returns(index)
+      @registry.sync_package('docker.io')
+      @registry.sync_package('openssl')
+
+      assert_equal %w[github.com/docker/docker github.com/docker/cli github.com/moby/buildkit github.com/moby/ipvs],
+                   @registry.packages.find_by!(name: 'docker.io').metadata['go_import_paths']
+      assert_not @registry.packages.find_by!(name: 'openssl').metadata.key?('go_import_paths')
+    end
+  end
+
   test 'download_sources falls back to Sources.xz when a suite has no Sources.gz' do
     base = 'http://security.debian.org/debian-security/dists/bookworm-security/main/source/Sources'
     @ecosystem.expects(:download_and_cache).with("#{base}.gz", 'debian-bookworm-security-main').returns(nil)

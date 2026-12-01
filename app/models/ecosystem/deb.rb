@@ -182,7 +182,7 @@ module Ecosystem
             digest, size, filename = line.split
             next unless filename&.match?(/\A[\w.+~-]+\z/) && size.match?(/\A\d+\z/)
             source_files[filename] ||= (digest.downcase if current_key == 'Checksums-Sha256' && digest.match?(/\A\h{64}\z/))
-          when 'Binary', 'Build-Depends', 'Build-Depends-Indep', 'Build-Depends-Arch'
+          when 'Binary', 'Build-Depends', 'Build-Depends-Indep', 'Build-Depends-Arch', 'Go-Import-Path'
             data[current_key] = "#{data[current_key]} #{line.strip}"
           end
         else
@@ -211,7 +211,11 @@ module Ecosystem
           build_depends: data['Build-Depends'],
           build_depends_indep: data['Build-Depends-Indep'],
           build_depends_arch: data['Build-Depends-Arch'],
-        }
+        }.tap do |metadata|
+          if data['Go-Import-Path'].present?
+            metadata[:go_import_paths] = data['Go-Import-Path'].scan(/[^,\s]+/).uniq
+          end
+        end
       }
     end
 
