@@ -198,6 +198,7 @@ distro_releases.fetch('pkgsrc').each do |version|
     url: "https://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/x86_64/#{version}/All",
     ecosystem: 'pkgsrc',
     github: 'pkgsrc',
+    version: version,
     default: version == '10.1'
   )
 end
