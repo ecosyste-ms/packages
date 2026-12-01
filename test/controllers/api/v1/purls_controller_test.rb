@@ -55,6 +55,23 @@ class ApiV1PurlsControllerTest < ActionDispatch::IntegrationTest
     assert_nil Oj.load(@response.body).dig("version", "license_expression")
   end
 
+  test "names the registry and vendor that published the version" do
+    debian = Registry.create!(name: "debian-12", version: "12", url: "https://packages.debian.org/bookworm", ecosystem: "debian", metadata: { "codename" => "bookworm" })
+    debian.packages.create!(name: "nginx", ecosystem: "debian").versions.create!(number: "1.22.1-9", registry: debian)
+    vendor = Registry.create!(name: "nginx.org-debian-12", version: "12", ecosystem: "debian", url: "https://nginx.org/packages/debian/dists/bookworm",
+                              metadata: { "vendor" => "nginx", "codename" => "bookworm", "mirror" => "https://nginx.org/packages/debian", "suites" => ["bookworm"], "components" => ["nginx"] })
+    vendor.packages.create!(name: "nginx", ecosystem: "debian").versions.create!(number: "1.30.8-1~bookworm", registry: vendor)
+
+    get lookup_api_v1_purls_path, params: { purl: "pkg:deb/debian/nginx@1.30.8-1~bookworm?arch=amd64&distro=debian-12" }
+    assert_equal ["nginx.org-debian-12", "nginx"], Oj.load(@response.body)["version"].values_at("registry", "vendor")
+
+    get lookup_api_v1_purls_path, params: { purl: "pkg:deb/debian/nginx@1.22.1-9?arch=amd64&distro=debian-12" }
+    version = Oj.load(@response.body)["version"]
+    assert_equal "debian-12", version["registry"]
+    assert version.key?("vendor")
+    assert_nil version["vendor"]
+  end
+
   test "looks up the latest version when the PURL has no version" do
     Package.any_instance.expects(:latest_version).never
 

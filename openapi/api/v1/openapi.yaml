@@ -263,7 +263,7 @@ paths:
       parameters:
         - name: purl
           in: query
-          description: package URL, with an optional version. A deb binary package (libssl3) is resolved to its source package through the upstream qualifier or the source package's Binary field, and a binNMU version (+bN) matches the source version it was rebuilt from. Vendor apt repositories (PGDG, nginx.org, MariaDB) are only matched when repository_url names the repository
+          description: package URL, with an optional version. A deb binary package (libssl3) is resolved to its source package through the upstream qualifier or the source package's Binary field, and a binNMU version (+bN) matches the source version it was rebuilt from. Without a repository_url, a deb purl is matched against the distribution's registries for the release first and vendor apt repositories (PGDG, nginx.org, MariaDB) second, and the result names the vendor
           required: true
           schema:
             type: string
@@ -2301,6 +2301,13 @@ components:
           type: string
         purl:
           type: string
+        registry:
+          type: string
+          description: name of the registry that published the version, e.g. debian-12 or pgdg-debian-12
+        vendor:
+          type: string
+          nullable: true
+          description: set when a vendor apt repository (pgdg, nginx, mariadb-11.8) published the version rather than the distribution
         license_expression:
           type: string
           nullable: true
