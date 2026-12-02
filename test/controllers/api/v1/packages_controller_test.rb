@@ -1370,6 +1370,32 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_equal actual_response['https://forgefed.org/ns#forks'], 75
   end
 
+  test 'codemeta download url comes from latest_release_number without loading all versions' do
+    go_registry = Registry.create(name: 'proxy.golang.org', url: 'https://proxy.golang.org', ecosystem: 'go')
+    go_package = go_registry.packages.create(ecosystem: 'go', name: 'buf.build/gen/go/acme/api/protocolbuffers/go', latest_release_number: 'v1.2.0')
+    %w[v1.0.0 v1.1.0 v1.2.0].each { |number| go_package.versions.create(number: number, registry: go_registry) }
+
+    Package.any_instance.expects(:latest_version).never
+
+    get codemeta_api_v1_registry_package_path(registry_id: go_registry.name, id: go_package.name)
+    assert_response :success
+
+    actual_response = Oj.load(@response.body)
+    assert_equal 'https://proxy.golang.org/cached-only/buf.build/gen/go/acme/api/protocolbuffers/go/@v/v1.2.0.zip', actual_response['downloadUrl']
+  end
+
+  test 'codemeta download url falls back to latest_version when latest_release_number is unset' do
+    go_registry = Registry.create(name: 'proxy.golang.org', url: 'https://proxy.golang.org', ecosystem: 'go')
+    go_package = go_registry.packages.create(ecosystem: 'go', name: 'github.com/acme/tool')
+    %w[v1.0.0 v1.1.0].each { |number| go_package.versions.create(number: number, registry: go_registry) }
+
+    get codemeta_api_v1_registry_package_path(registry_id: go_registry.name, id: go_package.name)
+    assert_response :success
+
+    actual_response = Oj.load(@response.body)
+    assert_equal 'https://proxy.golang.org/cached-only/github.com/acme/tool/@v/v1.1.0.zip', actual_response['downloadUrl']
+  end
+
   test 'get codemeta for pypi package with normalized name' do
     pypi_registry = Registry.create(name: 'pypi.org', url: 'https://pypi.org', ecosystem: 'pypi')
     pypi_package = pypi_registry.packages.create(
