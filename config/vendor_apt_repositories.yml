@@ -1,11 +1,16 @@
 # Vendor apt repositories indexed as registries of the debian and ubuntu ecosystems, one per release they build for.
 # Releases are listed only where the repository publishes a Sources index; codenames come from distro_releases.yml.
-# suite uses %{codename}, mirror uses %{distro} (debian or ubuntu).
+# suite uses %{codename}, mirror uses %{distro} (debian or ubuntu). upstream_repository_urls maps exact source package
+# names and upstream_repository_patterns maps regular expressions, for packages whose own metadata names no repository.
 pgdg:
   name: pgdg
   mirror: https://apt.postgresql.org/pub/repos/apt
   suite: '%{codename}-pgdg'
   components: [main]
+  # postgresql-8.2 ... postgresql-19 have postgresql.org as Homepage and no repository in their packaging files.
+  # Extensions such as postgresql-15-age come from other projects and are left to their own metadata
+  upstream_repository_patterns:
+    '\Apostgresql-\d+(\.\d+)?\z': https://github.com/postgres/postgres
   releases:
     debian: ['13', '12']
     ubuntu: ['26.04', '24.04', '22.04']

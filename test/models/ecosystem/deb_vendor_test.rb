@@ -80,6 +80,41 @@ class DebVendorTest < ActiveSupport::TestCase
     assert_equal 'homepage', from_homepage[:upstream_repository_source]
   end
 
+  test 'vendor packages can take their upstream repository from a name pattern' do
+    @pgdg.update!(metadata: @pgdg.metadata.merge('upstream_repository_patterns' => { '\\Apostgresql-\\d+(\\.\\d+)?\\z' => 'https://github.com/postgres/postgres' }))
+    ecosystem = @pgdg.reload.ecosystem_instance
+
+    %w[postgresql-15 postgresql-9.6 postgresql-19].each do |name|
+      metadata = ecosystem.map_package_metadata(name: name, homepage: 'http://www.postgresql.org/', metadata: {})[:metadata]
+      assert_equal 'https://github.com/postgres/postgres', metadata[:upstream_repository_url], name
+      assert_equal 'registry', metadata[:upstream_repository_source], name
+    end
+    %w[postgresql-15-age postgresql-common].each do |name|
+      assert_nil ecosystem.map_package_metadata(name: name, homepage: 'http://www.postgresql.org/', metadata: {})[:metadata][:upstream_repository_url], name
+    end
+  end
+
+  test 'an invalid upstream name pattern is ignored' do
+    @pgdg.update!(metadata: @pgdg.metadata.merge('upstream_repository_patterns' => { '(' => 'https://github.com/example/broken' }))
+
+    assert_equal({}, @pgdg.reload.ecosystem_instance.registry_upstream_repository('postgresql-15'))
+  end
+
+  test 'the upstream repository worker keeps the pattern repository when the packaging files name none' do
+    @pgdg.update!(metadata: @pgdg.metadata.merge('upstream_repository_patterns' => { '\\Apostgresql-\\d+\\z' => 'https://github.com/postgres/postgres' }))
+    package = @pgdg.packages.create!(name: 'postgresql-15', ecosystem: 'debian', homepage: 'http://www.postgresql.org/', latest_release_number: '15.20-1.pgdg12+1',
+                                     repository_url: 'https://salsa.debian.org/postgresql/postgresql',
+                                     metadata: { 'upstream_repository_url' => 'https://github.com/old/postgres', 'upstream_repository_source' => 'debian/copyright' })
+    stub_request(:get, 'https://salsa.debian.org/postgresql/postgresql/-/raw/HEAD/debian/upstream/metadata').to_return(status: 404)
+    stub_request(:get, 'https://salsa.debian.org/postgresql/postgresql/-/raw/HEAD/debian/copyright')
+      .to_return(status: 200, body: "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\nSource: https://www.postgresql.org/ftp/source/\n")
+
+    @pgdg.reload.ecosystem_instance.update_upstream_repository(package)
+
+    assert_equal 'https://github.com/postgres/postgres', package.reload.metadata['upstream_repository_url']
+    assert_equal 'registry', package.metadata['upstream_repository_source']
+  end
+
   test 'the upstream repository worker skips sources.debian.org for vendor packages' do
     package = @pgdg.packages.create!(name: 'pgbouncer', ecosystem: 'debian', repository_url: 'https://salsa.debian.org/postgresql/pgbouncer')
 

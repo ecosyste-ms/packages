@@ -168,7 +168,8 @@ YAML.safe_load_file(Rails.root.join('config/vendor_apt_repositories.yml')).each 
           mirror: mirror,
           suites: [suite],
           components: repository.fetch('components'),
-          upstream_repository_urls: repository['upstream_repository_urls']
+          upstream_repository_urls: repository['upstream_repository_urls'],
+          upstream_repository_patterns: repository['upstream_repository_patterns']
         }.compact
       )
     end

@@ -34,7 +34,11 @@ class SeedsTest < ActiveSupport::TestCase
     assert_not pgdg.default
     assert_equal 'https://apt.postgresql.org/pub/repos/apt/dists/bookworm-pgdg', pgdg.url
     assert_equal({ 'vendor' => 'pgdg', 'codename' => 'bookworm', 'mirror' => 'https://apt.postgresql.org/pub/repos/apt',
-                   'suites' => ['bookworm-pgdg'], 'components' => ['main'] }, pgdg.metadata.except('funded_packages_count'))
+                   'suites' => ['bookworm-pgdg'], 'components' => ['main'],
+                   'upstream_repository_patterns' => { '\\Apostgresql-\\d+(\\.\\d+)?\\z' => 'https://github.com/postgres/postgres' } },
+                 pgdg.metadata.except('funded_packages_count'))
+    assert_equal 'https://github.com/postgres/postgres', pgdg.ecosystem_instance.registry_upstream_repository('postgresql-17')[:upstream_repository_url]
+    assert_equal({}, pgdg.ecosystem_instance.registry_upstream_repository('postgresql-17-age'))
     assert_equal [{ mirror: 'https://apt.postgresql.org/pub/repos/apt', suite: 'bookworm-pgdg' }], pgdg.ecosystem_instance.suites
 
     nginx = Registry.find_by!(name: 'nginx.org-ubuntu-24.04')

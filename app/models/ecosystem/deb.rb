@@ -309,8 +309,14 @@ module Ecosystem
       homepage_upstream_repository(homepage).presence || registry_upstream_repository(name)
     end
 
+    # An exact package name first, then name patterns for families such as PGDG's postgresql-13 ... postgresql-19
     def registry_upstream_repository(name)
       url = registry_metadata('upstream_repository_urls').to_h.stringify_keys[name]
+      url ||= registry_metadata('upstream_repository_patterns').to_h.find do |pattern, _url|
+        Regexp.new(pattern.to_s).match?(name)
+      rescue RegexpError
+        false
+      end&.last
       url.present? ? { upstream_repository_url: url, upstream_repository_source: 'registry' } : {}
     end
 
