@@ -324,7 +324,14 @@ class Package < ApplicationRecord
   end
 
   def download_url
-    registry.ecosystem_instance.download_url(self, latest_version)
+    registry.ecosystem_instance.download_url(self, latest_release_version || latest_version)
+  end
+
+  # One indexed lookup; latest_version loads every version of the package
+  def latest_release_version
+    return if latest_release_number.blank?
+
+    versions.active.find_by(number: latest_release_number)
   end
 
   def archive_basename
