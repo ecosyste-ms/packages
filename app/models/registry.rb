@@ -122,6 +122,11 @@ class Registry < ApplicationRecord
   def sync_in_batches?
     ecosystem_instance.sync_in_batches?
   end
+
+  # A vendor's own package repository indexed under a distribution's ecosystem, e.g. PGDG's apt repository for Debian 12
+  def vendor?
+    metadata.to_h['vendor'].present?
+  end
   
   def self.sync_in_batches
     Registry.all.select(&:sync_in_batches?)

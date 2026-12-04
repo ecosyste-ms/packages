@@ -149,6 +149,33 @@ distro_releases.fetch('debian').each do |version, release|
   )
 end
 
+# Vendor apt repositories (PGDG, nginx.org, MariaDB) as registries of the release they build for
+YAML.safe_load_file(Rails.root.join('config/vendor_apt_repositories.yml')).each do |vendor, repository|
+  repository.fetch('releases').each do |distro, versions|
+    versions.each do |version|
+      codename = distro_releases.fetch(distro).fetch(version).fetch('codename')
+      mirror = format(repository.fetch('mirror'), distro: distro)
+      suite = format(repository.fetch('suite'), codename: codename)
+      Registry.seed(
+        name: "#{repository.fetch('name')}-#{distro}-#{version}",
+        url: "#{mirror}/dists/#{suite}",
+        ecosystem: distro,
+        default: false,
+        version: version,
+        metadata: {
+          vendor: vendor,
+          codename: codename,
+          mirror: mirror,
+          suites: [suite],
+          components: repository.fetch('components'),
+          upstream_repository_urls: repository['upstream_repository_urls'],
+          upstream_repository_patterns: repository['upstream_repository_patterns']
+        }.compact
+      )
+    end
+  end
+end
+
 ips_registries = [
   {
     name: 'openindiana-hipster',

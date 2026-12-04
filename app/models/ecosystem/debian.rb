@@ -31,12 +31,16 @@ module Ecosystem
     end
 
     def registry_url(package, version = nil)
-      url = "https://tracker.debian.org/pkg/#{package.name}"
-      url
+      return vendor_registry_url(package) if vendor?
+
+      "https://tracker.debian.org/pkg/#{package.name}"
     end
 
     # sources.debian.org has the unpacked source of every version in the archive, so try it before salsa
     def packaging_file_urls(package, version, path)
+      # sources.debian.org only has Debian's own uploads, never a vendor's builds
+      return super if vendor?
+
       component = package.metadata.to_h['component'].presence || 'main'
       prefix = package_pool_prefix(package.name)
       sources_url = "https://sources.debian.org/data/#{component}/#{prefix}/#{ERB::Util.url_encode(package.name)}/#{ERB::Util.url_encode(version)}/#{path}"
@@ -44,7 +48,7 @@ module Ecosystem
     end
 
     def documentation_url(package, version = nil)
-      "https://packages.debian.org/#{registry_codename}/#{package.name}"
+      "https://packages.debian.org/#{registry_codename}/#{package.name}" unless vendor?
     end
   end
 end
