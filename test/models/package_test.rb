@@ -255,6 +255,25 @@ class PackageTest < ActiveSupport::TestCase
     assert_equal @package.latest_release_published_at, @version2.published_at
   end
 
+  test 'set_first_release_published_at records a missing registry date as nil' do
+    package = @registry.packages.create(name: 'undated', ecosystem: 'rubygems')
+    version = package.versions.create(number: '1.0.0', created_at: 1.year.ago)
+
+    package.set_first_release_published_at
+
+    assert_equal version.created_at.to_i, package.first_release_published_at.to_i
+    assert_nil package.first_release_registry_published_at
+  end
+
+  test 'set_first_release_published_at keeps a registry-reported date' do
+    package = @registry.packages.create(name: 'dated', ecosystem: 'rubygems')
+    package.versions.create(number: '1.0.0', published_at: 2.years.ago, created_at: 1.year.ago)
+
+    package.set_first_release_published_at
+
+    assert_equal package.first_release_published_at, package.first_release_registry_published_at
+  end
+
   test 'set_latest_release_number' do
     @package.set_latest_release_number
     assert_equal @package.latest_release_number, '2.0.0'

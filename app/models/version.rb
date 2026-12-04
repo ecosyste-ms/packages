@@ -109,6 +109,10 @@ class Version < ApplicationRecord
     @published_at ||= read_attribute(:published_at).presence || created_at
   end
 
+  def registry_published_at
+    read_attribute(:published_at)
+  end
+
   def archive_list
     return [] unless download_url.present?
 

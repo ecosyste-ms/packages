@@ -50,6 +50,26 @@ class ApiV1VersionsControllerTest < ActionDispatch::IntegrationTest
     assert_equal 'GPL-2.0-only WITH Classpath-exception-2.0', actual_response['license_expression']
   end
 
+  test 'get a version exposes the registry-reported publication date' do
+    @version.update!(published_at: 2.years.ago)
+
+    get api_v1_registry_package_version_path(registry_id: @registry.name, package_id: @package.name, id: @version.number)
+    assert_response :success
+
+    actual_response = Oj.load(@response.body)
+    assert_equal @version.reload.published_at.as_json, actual_response['published_at']
+    assert_equal @version.registry_published_at.as_json, actual_response['registry_published_at']
+  end
+
+  test 'get a version reports a null registry date when the registry supplied none' do
+    get api_v1_registry_package_version_path(registry_id: @registry.name, package_id: @package.name, id: @version.number)
+    assert_response :success
+
+    actual_response = Oj.load(@response.body)
+    assert_equal @version.published_at.as_json, actual_response['published_at']
+    assert_nil actual_response['registry_published_at']
+  end
+
   test 'list versions for a cocoapods package by encoded subspec name returns the root pod versions' do
     @cocoapods_registry = Registry.create(name: 'cocoapods.org', url: 'https://cocoapods.org/', ecosystem: 'cocoapods', default: true)
     @cocoapods_package = @cocoapods_registry.packages.create(ecosystem: 'cocoapods', name: 'KSCrash')
