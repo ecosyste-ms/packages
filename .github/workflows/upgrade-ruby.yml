@@ -23,6 +23,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ecosyste-ms/ruby-upgrade-action@a8b42ace1945eb66e9c007a4d8c44444313017b3
+      - uses: ecosyste-ms/ruby-upgrade-action@11ba3f00a58d052cdfd5f1097eb2894a02e8d9aa
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
