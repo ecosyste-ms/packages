@@ -55,7 +55,8 @@ RUN RAILS_ENV=production bundle exec rake assets:precompile
 
 RUN adduser -D app \
  && mkdir -p tmp/pids log data public/sitemap \
- && chown -R app tmp log data public/sitemap db/schema.rb
+ && chown -R app tmp log data public/sitemap db/schema.rb \
+ && ln -s data/unique-terms.txt unique-terms.txt
 USER app
 
 # Startup
