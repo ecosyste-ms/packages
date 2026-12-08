@@ -53,5 +53,10 @@ RUN bundle exec bootsnap precompile --gemfile app/ lib/
 # This is done to include assets in production images on Dockerhub.
 RUN RAILS_ENV=production bundle exec rake assets:precompile
 
+RUN adduser -D app \
+ && mkdir -p tmp/pids log data public/sitemap \
+ && chown -R app tmp log data public/sitemap db/schema.rb
+USER app
+
 # Startup
 CMD ["bin/docker-start"]
