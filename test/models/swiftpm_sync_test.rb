@@ -12,12 +12,24 @@ class SwiftpmSyncTest < ActiveSupport::TestCase
   end
 
   def sync(tags: [], status: 200)
+    lookup = lookup_payload
     stub_request(:get, "https://repos.ecosyste.ms/api/v1/repositories/lookup?url=https://#{@name}")
-      .to_return(status: 200, body: @lookup.to_json)
-    stub_request(:get, "#{@lookup['tags_url']}?per_page=1000")
+      .to_return(status: 200, body: lookup.to_json)
+    stub_request(:get, "#{lookup['tags_url']}?per_page=1000")
       .to_return(status: status, body: tags.to_json)
     SyncPackageWorker.new.perform(@registry.id, @name, true)
     @registry.packages.find_by_normalized_name!(@name, normalized_name: Ecosystem::Swiftpm.normalized_package_name(@name)).reload
+  end
+
+  def lookup_payload
+    host, repository_path = @name.split('/', 2)
+    return @lookup if host.casecmp?('github.com')
+
+    payload = @lookup.deep_dup
+    payload['full_name'] = repository_path
+    payload['owner'] = repository_path.split('/').first
+    payload['host'] = payload['host'].merge('name' => host, 'url' => "https://#{host}")
+    payload
   end
 
   def tags(*names)
@@ -70,6 +82,7 @@ class SwiftpmSyncTest < ActiveSupport::TestCase
 
   test 'sync refuses an ambiguous canonical identity without creating another package' do
     package = sync(tags: tags('1.0.0'))
+    package.update!(name: 'github.com/Swift-Cloud/Compute')
     duplicate = @registry.packages.create!(name: 'github.com/SWIFT-CLOUD/Compute', ecosystem: 'swiftpm', metadata: package.metadata)
     @name = @name.upcase
     stub_request(:get, "https://repos.ecosyste.ms/api/v1/repositories/lookup?url=https://#{@name}")
