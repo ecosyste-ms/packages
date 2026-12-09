@@ -46,6 +46,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check the Maven names export in the container
+        run: |
+          touch unique-terms.txt
+          printf 'org.example|demo|1\norg.example|demo|2\n' > "$RUNNER_TEMP/terms.txt"
+          docker build -t packages-export-test .
+          docker run --rm -i --network none -e RAILS_ENV=production -e SECRET_KEY_BASE_DUMMY=1 \
+            -v "$RUNNER_TEMP/terms.txt:/usr/src/app/terms.txt:ro" packages-export-test sh -eu <<'SH'
+          test "$(id -u)" -ne 0
+          test ! -e unique-terms.txt
+          bundle exec rake packages:parse_maven_names
+          test "$(cat unique-terms.txt)" = "org.example:demo"
+          SH
       - name: Install dependent libraries
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libpq-dev libarchive-tools
       - name: Set up Ruby
