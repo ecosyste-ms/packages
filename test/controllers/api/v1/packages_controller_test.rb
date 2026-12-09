@@ -146,6 +146,32 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_equal '(Apache-2.0 OR BSD-3-Clause) AND PSF-2.0', actual_response['license_expression']
   end
 
+  test 'get a package exposes the registry-reported first release date' do
+    @package.versions.create(number: '1.0.0', published_at: 2.years.ago, created_at: 1.year.ago)
+    @package.set_first_release_published_at
+    @package.save!
+
+    get api_v1_registry_package_path(registry_id: @registry.name, id: @package.name)
+    assert_response :success
+
+    actual_response = Oj.load(@response.body)
+    assert_equal @package.first_release_published_at.as_json, actual_response['first_release_published_at']
+    assert_equal @package.first_release_registry_published_at.as_json, actual_response['first_release_registry_published_at']
+  end
+
+  test 'get a package reports a null registry date when the first release has none' do
+    @package.versions.create(number: '1.0.0', created_at: 1.year.ago)
+    @package.set_first_release_published_at
+    @package.save!
+
+    get api_v1_registry_package_path(registry_id: @registry.name, id: @package.name)
+    assert_response :success
+
+    actual_response = Oj.load(@response.body)
+    assert_equal @package.first_release_published_at.as_json, actual_response['first_release_published_at']
+    assert_nil actual_response['first_release_registry_published_at']
+  end
+
   test 'get a cocoapods package by encoded subspec name returns the root pod' do
     @registry = Registry.create(name: 'cocoapods.org', url: 'https://cocoapods.org/', ecosystem: 'cocoapods', default: true)
     @package = @registry.packages.create(ecosystem: 'cocoapods', name: 'KSCrash')

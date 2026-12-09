@@ -467,7 +467,9 @@ class Package < ApplicationRecord
   end
 
   def set_first_release_published_at
-    self.first_release_published_at = first_version.try(:published_at)
+    first = first_version
+    self.first_release_published_at = first.try(:published_at)
+    self.first_release_registry_published_at = first.try(:registry_published_at)
   end
 
   def combine_keywords_and_topics
