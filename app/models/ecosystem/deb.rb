@@ -18,13 +18,36 @@ module Ecosystem
     end
 
     def purl_params(package, version = nil)
+      qualifiers = { 'arch' => 'source', 'distro' => distro_qualifier }
+      # a vendor package says which apt repository it came from, so it isn't read as the distribution's own
+      qualifiers['repository_url'] = mirror_url if vendor?
       {
         type: version_scheme,
         namespace: purl_namespace,
         name: package.name.encode('iso-8859-1'),
         version: version.try(:number).try(:encode, 'iso-8859-1'),
-        qualifiers: { 'arch' => 'source', 'distro' => distro_qualifier }
+        qualifiers: qualifiers
       }
+    end
+
+    # A vendor's own apt repository (PGDG, nginx.org, MariaDB) indexed as a registry of the release it builds for.
+    # Its packages are not published by the distribution, so purl lookups only match them by repository_url
+    def vendor?
+      @registry.vendor?
+    end
+
+    # purl_params already gives vendor packages the apt repository as repository_url
+    def include_repository_url_in_purl?
+      !vendor?
+    end
+
+    def purl_repository_url?(url, _name)
+      [@registry.url, mirror_url].compact.map { |candidate| candidate.downcase.chomp('/') }.include?(url)
+    end
+
+    def vendor_registry_url(package)
+      directory = package.metadata.to_h['directory']
+      directory.present? ? "#{mirror_url}/#{directory}/" : @registry.url
     end
 
     def registry_url(package, version = nil)
@@ -61,8 +84,12 @@ module Ecosystem
     end
 
     # A release publishes into its own suite plus -updates (stable updates and point release fixes) and
-    # -security, so a version only in -security is still one the distribution published for that release
+    # -security, so a version only in -security is still one the distribution published for that release.
+    # A vendor repository names its own suites (bookworm-pgdg) and has no -updates or -security
     def suites
+      configured = Array(registry_metadata('suites'))
+      return configured.map { |suite| { mirror: mirror_url, suite: suite } } if configured.any?
+
       codename = registry_codename
       return [] unless codename.present?
 
@@ -107,7 +134,7 @@ module Ecosystem
         release = request("#{suite[:mirror]}/dists/#{suite[:suite]}/Release")
         line = release.body.to_s.each_line.find { |field| field.start_with?('Components:') }
         names = line.to_s.delete_prefix('Components:').split.map { |component| File.basename(component) }
-        raise IncompleteSources, "Missing Components in #{suite[:suite]} Release" unless release.success? && names.include?('main')
+        raise IncompleteSources, "Missing Components in #{suite[:suite]} Release" unless release.success? && names.include?(registry_components.first)
 
         names
       end
@@ -116,8 +143,9 @@ module Ecosystem
     # Main suites publish Sources.gz, the -security and -updates suites of recent Debian releases only Sources.xz
     def download_sources(suite, component)
       base = "#{suite[:mirror]}/dists/#{suite[:suite]}/#{component}/source/Sources"
-      # escape the slash so the legacy buster/updates security suite can't share buster-updates' cache file
-      cache_key = "#{purl_namespace}-#{suite[:suite].gsub('/', '%2F')}-#{component}"
+      # escape the slash so the legacy buster/updates security suite can't share buster-updates' cache file, and
+      # name the vendor so MariaDB's trixie/main can't share Debian's
+      cache_key = [purl_namespace, (registry_metadata('vendor') if vendor?), suite[:suite].gsub('/', '%2F'), component].compact.join('-')
       download_and_cache("#{base}.gz", cache_key) || download_and_cache("#{base}.xz", cache_key)
     end
 
@@ -224,7 +252,7 @@ module Ecosystem
         raise IncompleteSources, 'No Sources suites configured' if suites.empty?
         @published_components = {}
         suites.flat_map do |suite|
-          components.flat_map { |component| fetch_packages_for_component(component, suite: suite) }
+          registry_components.flat_map { |component| fetch_packages_for_component(component, suite: suite) }
         end
       end
     end
@@ -275,8 +303,25 @@ module Ecosystem
         repository_url: repo_fallback(pkg_metadata[:repository_url], pkg_metadata[:homepage]),
         keywords_array: pkg_metadata[:section].present? ? [pkg_metadata[:section]] : [],
         namespace: pkg_metadata.dig(:metadata, :component),
-        metadata: (pkg_metadata[:metadata] || {}).merge(homepage_upstream_repository(pkg_metadata[:homepage]))
+        metadata: (pkg_metadata[:metadata] || {}).merge(default_upstream_repository(pkg_metadata[:name], pkg_metadata[:homepage]))
       }
+    end
+
+    # Homepage when it is a repository, otherwise the upstream a vendor registry lists for the package
+    # (nginx.org's packages all have https://nginx.org/ as Homepage)
+    def default_upstream_repository(name, homepage)
+      homepage_upstream_repository(homepage).presence || registry_upstream_repository(name)
+    end
+
+    # An exact package name first, then name patterns for families such as PGDG's postgresql-13 ... postgresql-19
+    def registry_upstream_repository(name)
+      url = registry_metadata('upstream_repository_urls').to_h.stringify_keys[name]
+      url ||= registry_metadata('upstream_repository_patterns').to_h.find do |pattern, _url|
+        Regexp.new(pattern.to_s).match?(name)
+      rescue RegexpError
+        false
+      end&.last
+      url.present? ? { upstream_repository_url: url, upstream_repository_source: 'registry' } : {}
     end
 
     # repository_url is the packaging repository (Vcs-Browser), so the upstream project is kept separately in
@@ -316,7 +361,7 @@ module Ecosystem
       if url
         metadata.merge!('upstream_repository_url' => url, 'upstream_repository_source' => source)
       elsif PACKAGING_UPSTREAM_SOURCES.include?(metadata['upstream_repository_source'])
-        metadata.merge!(homepage_upstream_repository(package.homepage).stringify_keys.presence || { 'upstream_repository_url' => nil, 'upstream_repository_source' => nil })
+        metadata.merge!(default_upstream_repository(package.name, package.homepage).stringify_keys.presence || { 'upstream_repository_url' => nil, 'upstream_repository_source' => nil })
       end
       metadata['upstream_repository_checked'] = version
       package.update_columns(metadata: metadata, updated_at: Time.current)
@@ -541,6 +586,14 @@ module Ecosystem
 
     def registry_codename
       @registry.metadata['codename'] || @registry.metadata[:codename]
+    end
+
+    def registry_components
+      Array(registry_metadata('components')).presence || components
+    end
+
+    def registry_metadata(key)
+      @registry.metadata.to_h.stringify_keys[key]
     end
 
     def package_pool_prefix(name)
