@@ -8,8 +8,12 @@ SET max_threads = 6, max_insert_threads = 2, join_use_nulls = 0,
 CREATE TABLE catalog ENGINE = MergeTree ORDER BY id AS
 SELECT p.id AS id, p.registry_id AS registry_id, p.name AS name, p.downloads AS downloads,
        p.latest_release_published_at AS released, lowerUTF8(ifNull(r.ecosystem, '')) AS eco,
-       JSONExtractString(ifNull(p.metadata, '{}'), 'normalized_name') AS alias_name
-FROM (SELECT * FROM {snapshot:Identifier}.packages FINAL WHERE _peerdb_is_deleted = 0) AS p
+       -- Unchanged TOASTed metadata can be absent from a replicated update.
+       multiIf(eco = 'pypi', replaceRegexpAll(lowerUTF8(p.name), '[-_.]+', '-'),
+               eco = 'swiftpm' AND match(p.name, '(?i)^github[.]com/[^/]+/[^/]+$'), lowerUTF8(p.name),
+               '') AS alias_name
+FROM (SELECT id, registry_id, name, downloads, latest_release_published_at
+      FROM {snapshot:Identifier}.packages FINAL WHERE _peerdb_is_deleted = 0) AS p
 LEFT JOIN (SELECT id, ecosystem FROM {snapshot:Identifier}.registries FINAL WHERE _peerdb_is_deleted = 0) AS r
 ON p.registry_id = r.id;
 
