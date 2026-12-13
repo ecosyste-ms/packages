@@ -457,7 +457,7 @@ class Package < ApplicationRecord
   end
 
   def set_latest_on_latest_version
-    versions.update_all(latest: false)
+    versions.where(latest: [true, nil]).update_all(latest: false)
     reload
     latest_version.update(latest: true) if latest_version
   end
