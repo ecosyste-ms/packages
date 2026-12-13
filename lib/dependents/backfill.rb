@@ -6,6 +6,7 @@ require "zlib"
 module Dependents
   class Backfill
     TABLES = %w[registries packages versions dependencies].freeze
+    PARALLEL_TABLES = %w[versions dependencies].freeze
     BATCH_LIMITS = { "registries" => 5000, "packages" => 1000, "versions" => 5000 }.freeze
     MAX_BATCH_BYTES = 128 * 1024 * 1024
 
@@ -18,20 +19,23 @@ module Dependents
       raise ArgumentError, "invalid batch size" unless @batch_size.between?(1, 50_000)
     end
 
-    def run(max_batches: nil, delay: 0, through: TABLES.last)
+    def run(max_batches: nil, delay: 0, through: TABLES.last, only: nil)
       raise ArgumentError, "unknown backfill table" unless TABLES.include?(through)
+      raise ArgumentError, "expected versions or dependencies" if only && !PARALLEL_TABLES.include?(only)
 
-      File.open("#{@checkpoint}.lock", "w", 0600) do |lock|
-        raise "backfill already running" unless lock.flock(File::LOCK_EX | File::LOCK_NB)
-
+      tables = only ? [only] : TABLES.take(TABLES.index(through) + 1)
+      locks = only ? [] : [@checkpoint]
+      locks.concat((tables & PARALLEL_TABLES).map { |table| table_path(table) })
+      with_locks(locks) do
         identity = verify
-        @columns = TABLES.to_h { |table| [table, columns(table)] }
-        state = File.exist?(@checkpoint) ? JSON.parse(File.read(@checkpoint)) : start(identity)
-        raise "source or mirror changed" unless state.fetch("identity") == identity
+        @columns = tables.to_h { |table| [table, columns(table)] }
+        start(identity) unless only || File.exist?(@checkpoint)
+        state = read_checkpoint(@checkpoint, identity)
 
         batches = 0
-        TABLES.each do |table|
-          range = state.fetch("tables").fetch(table)
+        tables.each do |table|
+          path, progress = progress_for(state, table, only)
+          range = progress.fetch("tables").fetch(table)
           while range.fetch("after") < range.fetch("upper")
             return if max_batches && batches >= max_batches
             if batches.positive? && (batches % 100).zero?
@@ -42,14 +46,49 @@ module Dependents
             high, rows = copy(table, range["after"], high)
             range["after"] = high
             range["rows"] += rows
-            save(state)
+            save(progress, path)
             puts "#{table} through #{high}/#{range['upper']} (#{range['rows']} rows)"
             batches += 1
             sleep delay if delay.positive?
           end
-          break if table == through
         end
         raise "source or mirror changed" unless verify == identity
+      end
+    end
+
+    def with_locks(paths, &block)
+      return yield if paths.empty?
+
+      File.open("#{paths.first}.lock", "w", 0600) do |lock|
+        raise "backfill already running" unless lock.flock(File::LOCK_EX | File::LOCK_NB)
+
+        with_locks(paths.drop(1), &block)
+      end
+    end
+
+    def table_path(table)
+      "#{@checkpoint}.#{table}.json"
+    end
+
+    def read_checkpoint(path, identity)
+      state = JSON.parse(File.read(path))
+      raise "source or mirror changed" unless state.fetch("identity") == identity
+
+      state
+    end
+
+    def progress_for(state, table, only)
+      path = table_path(table)
+      # Once a table runs independently, sequential restarts must use its progress too.
+      if File.exist?(path)
+        progress = read_checkpoint(path, state.fetch("identity"))
+        upper = state.fetch("tables").fetch(table).fetch("upper")
+        raise "upper bound changed" unless progress.fetch("tables").fetch(table).fetch("upper") == upper
+        [path, progress]
+      elsif only
+        [path, state.merge("tables" => state.fetch("tables").slice(table))]
+      else
+        [@checkpoint, state]
       end
     end
 
@@ -86,9 +125,9 @@ module Dependents
       state
     end
 
-    def save(state)
-      File.write("#{@checkpoint}.tmp", JSON.generate(state), perm: 0600)
-      File.rename("#{@checkpoint}.tmp", @checkpoint)
+    def save(state, path = @checkpoint)
+      File.write("#{path}.tmp", JSON.generate(state), perm: 0600)
+      File.rename("#{path}.tmp", path)
     end
 
     def columns(table)

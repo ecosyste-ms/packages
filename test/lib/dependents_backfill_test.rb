@@ -94,4 +94,46 @@ class DependentsBackfillTest < ActiveSupport::TestCase
     end
     assert_equal [[[1, "pkg", nil, 0, 0]], [[4, "second", nil, 0, 0]], [[4, "second", nil, 0, 0]]], batches
   end
+
+  test "independent workers keep the original bounds and a sequential restart resumes each table" do
+    @source.exec("INSERT INTO versions (id, created_at, updated_at) VALUES (1, now(), now()), (3, now(), now())")
+    @source.exec("INSERT INTO dependencies (id) VALUES (2), (4)")
+    batches = record_batches
+    @loader.run(through: "packages")
+    original = File.read(@checkpoint)
+    @source.exec("INSERT INTO dependencies (id) VALUES (5)")
+
+    capture_io do
+      File.open("#{@checkpoint}.lock", "w") do |lock|
+        lock.flock(File::LOCK_EX)
+        @loader.run(only: "versions", max_batches: 1)
+        @loader.run(only: "dependencies", max_batches: 1)
+        @loader.run(only: "versions")
+      end
+      assert_equal original, File.read(@checkpoint)
+      assert_equal [[1], [2], [3]], batches.map { |batch| batch.map(&:first) }
+      @loader.run
+      @loader.run(only: "dependencies")
+    end
+    assert_equal [[1], [2], [3], [4]], batches.map { |batch| batch.map(&:first) }
+  end
+
+  test "a table lock excludes duplicate and sequential workers" do
+    batches = record_batches
+    @loader.run(through: "packages")
+    File.open("#{@checkpoint}.versions.json.lock", "w") do |lock|
+      lock.flock(File::LOCK_EX)
+      assert_raises(RuntimeError) { @loader.run(only: "versions") }
+      assert_raises(RuntimeError) { @loader.run }
+      @loader.run(only: "dependencies")
+    end
+    assert_empty batches
+  end
+
+  test "a standalone worker cannot create a new baseline or select an unknown table" do
+    record_batches
+    assert_raises(Errno::ENOENT) { @loader.run(only: "dependencies") }
+    assert_raises(ArgumentError) { @loader.run(only: "other") }
+    refute File.exist?(@checkpoint)
+  end
 end
