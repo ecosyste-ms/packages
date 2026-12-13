@@ -54,6 +54,29 @@ module Ecosystem
       {}
     end
 
+    def package_metadata(name, version: nil)
+      metadata = super
+      return metadata unless metadata
+
+      count = download_count(name)
+      if count
+        metadata[:downloads] = count
+        metadata[:downloads_period] = 'last-month'
+      end
+      metadata
+    end
+
+    def download_count(name)
+      response = request("#{@registry_url}/api/packages/#{name}/score")
+      return unless response.success?
+
+      score = Oj.load(response.body)
+      count = score['downloadCount30Days'] if score.is_a?(Hash)
+      count if count.is_a?(Integer) && count >= 0
+    rescue Faraday::Error, Oj::ParseError
+      nil
+    end
+
     def map_package_metadata(package)
       latest_version = package["latest"]
       return false if latest_version.nil?
