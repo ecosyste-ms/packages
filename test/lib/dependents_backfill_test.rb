@@ -20,9 +20,8 @@ class DependentsBackfillTest < ActiveSupport::TestCase
     refute File.exist?(@checkpoint)
   end
 
-  test "failed inserts retry the same range and keep the original upper bound" do
+  def record_batches(fail_at: nil)
     @loader.stubs(:verify).returns("test mirror")
-    @source.exec("INSERT INTO dependencies (id, package_name) VALUES (1, 'pkg'), (4, 'second')")
     columns = Dependents::Backfill::TABLES.to_h do |table|
       [table, ActiveRecord::Base.connection.columns(table).map(&:name)]
     end
@@ -33,12 +32,57 @@ class DependentsBackfillTest < ActiveSupport::TestCase
         table = request.body.match(/table = '(\w+)'/)[1]
         next { body: { data: columns.fetch(table).map { |name| { name: name } } }.to_json }
       end
-      names = columns.fetch("dependencies") + %w[_peerdb_version _peerdb_is_deleted]
+      table = request.uri.query_values.fetch("query").split.fetch(2)
+      names = columns.fetch(table) + %w[_peerdb_version _peerdb_is_deleted]
       batches << Zlib.gunzip(request.body).lines.map do |line|
         names.zip(JSON.parse(line)).to_h.values_at("id", "package_name", "package_id", "_peerdb_version", "_peerdb_is_deleted")
       end
-      { status: batches.size == 2 ? 503 : 200 }
+      { status: batches.size == fail_at ? 503 : 200 }
     end
+    batches
+  end
+
+  test "splits an oversized COPY and resumes after the last acknowledged ID" do
+    @source.exec("INSERT INTO dependencies (id, package_name) SELECT id, repeat('a', 600) FROM generate_series(1,3) id")
+    batches = record_batches
+    stub_const(Dependents::Backfill, :MAX_BATCH_BYTES, 1000) do
+      capture_io do
+        @loader.run(max_batches: 1)
+        assert_equal 1, JSON.parse(File.read(@checkpoint)).dig("tables", "dependencies", "after")
+        @loader.run
+      end
+    end
+    assert_equal [[1], [2], [3]], batches.map { |batch| batch.map(&:first) }
+  end
+
+  test "one oversized row stops without skipping its ID" do
+    @source.exec("INSERT INTO dependencies (id, package_name) VALUES (1, repeat('a', 1100))")
+    batches = record_batches
+    stub_const(Dependents::Backfill, :MAX_BATCH_BYTES, 1000) do
+      error = assert_raises(RuntimeError) { @loader.run }
+      assert_match "dependencies id 1", error.message
+    end
+    assert_empty batches
+    assert_equal 0, JSON.parse(File.read(@checkpoint)).dig("tables", "dependencies", "after")
+  end
+
+  test "package size limit does not shrink dependency batches" do
+    @loader = Dependents::Backfill.new(@source, @destination, slot: "test", checkpoint: @checkpoint)
+    @source.exec("INSERT INTO packages (id, name, created_at, updated_at) VALUES (1, 'pkg', now(), now()), (1001, 'other', now(), now())")
+    @source.exec("INSERT INTO dependencies (id) VALUES (1), (1001)")
+    batches = record_batches
+    capture_io do
+      @loader.run(through: "packages")
+      @loader.run(through: "packages")
+      assert_equal [[1], [1001]], batches.map { |batch| batch.map(&:first) }
+      @loader.run
+    end
+    assert_equal [[1], [1001], [1, 1001]], batches.map { |batch| batch.map(&:first) }
+  end
+
+  test "failed inserts retry the same range and keep the original upper bound" do
+    @source.exec("INSERT INTO dependencies (id, package_name) VALUES (1, 'pkg'), (4, 'second')")
+    batches = record_batches(fail_at: 2)
 
     capture_io do
       @loader.run(max_batches: 1)

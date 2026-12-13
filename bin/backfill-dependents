@@ -13,5 +13,6 @@ PG.connect(ENV.fetch("BACKFILL_DATABASE_URL")) do |source|
   source.exec("SET default_transaction_read_only = on; SET statement_timeout = '30s'; SET timezone = 'UTC'")
   loader = Dependents::Backfill.new(source, destination, slot: ENV.fetch("PEERDB_SLOT"),
                                    checkpoint: ARGV.first, batch_size: ENV.fetch("BATCH_SIZE", "50000"))
-  loader.run(max_batches: ARGV[1] && Integer(ARGV[1]), delay: Float(ENV.fetch("BATCH_DELAY", "0.1")))
+  loader.run(max_batches: ARGV[1] && Integer(ARGV[1]), delay: Float(ENV.fetch("BATCH_DELAY", "0.1")),
+             through: ENV.fetch("BACKFILL_THROUGH", "dependencies"))
 end

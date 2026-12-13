@@ -6,6 +6,8 @@ require "zlib"
 module Dependents
   class Backfill
     TABLES = %w[registries packages versions dependencies].freeze
+    BATCH_LIMITS = { "registries" => 5000, "packages" => 1000, "versions" => 5000 }.freeze
+    MAX_BATCH_BYTES = 128 * 1024 * 1024
 
     def initialize(source, destination, slot:, checkpoint:, batch_size: 50_000)
       @source = source
@@ -16,7 +18,9 @@ module Dependents
       raise ArgumentError, "invalid batch size" unless @batch_size.between?(1, 50_000)
     end
 
-    def run(max_batches: nil, delay: 0)
+    def run(max_batches: nil, delay: 0, through: TABLES.last)
+      raise ArgumentError, "unknown backfill table" unless TABLES.include?(through)
+
       File.open("#{@checkpoint}.lock", "w", 0600) do |lock|
         raise "backfill already running" unless lock.flock(File::LOCK_EX | File::LOCK_NB)
 
@@ -33,9 +37,9 @@ module Dependents
             if batches.positive? && (batches % 100).zero?
               raise "source or mirror changed" unless verify == identity
             end
-            size = table == "dependencies" ? @batch_size : [@batch_size, 5000].min
+            size = [@batch_size, BATCH_LIMITS.fetch(table, @batch_size)].min
             high = [range["after"] + size, range["upper"]].min
-            rows = copy(table, range["after"], high)
+            high, rows = copy(table, range["after"], high)
             range["after"] = high
             range["rows"] += rows
             save(state)
@@ -43,6 +47,7 @@ module Dependents
             batches += 1
             sleep delay if delay.positive?
           end
+          break if table == through
         end
         raise "source or mirror changed" unless verify == identity
       end
@@ -112,6 +117,21 @@ module Dependents
 
     def copy(table, low, high)
       columns = @columns.fetch(table)
+      loop do
+        data, rows = read_batch(table, columns, low, high)
+        if data
+          return [high, 0] if data.empty?
+
+          post("INSERT INTO #{table} (#{columns.keys.join(", ")}, _peerdb_version, _peerdb_is_deleted) FORMAT JSONCompactEachRow", data)
+          return [high, rows]
+        end
+
+        raise "#{table} id #{high} exceeds the batch byte limit" if high == low + 1
+        high = low + (high - low) / 2
+      end
+    end
+
+    def read_batch(table, columns, low, high)
       # JSON escapes control characters, so CSV can pass each JSON array through unchanged.
       sql = <<~SQL
         COPY (SELECT json_build_array(#{columns.values.join(", ")}, 0, 0) FROM public.#{table}
@@ -121,14 +141,16 @@ module Dependents
       data = String.new(encoding: Encoding::BINARY)
       result = @source.copy_data(sql) do
         while (line = @source.get_copy_data)
-          data << line
-          raise "batch exceeds 128 MB, reduce BATCH_SIZE" if data.bytesize > 128 * 1024 * 1024
+          # Drain COPY before retrying a smaller range on the same connection.
+          next unless data
+          if data.bytesize + line.bytesize > MAX_BATCH_BYTES
+            data = nil
+          else
+            data << line
+          end
         end
       end
-      return 0 if data.empty?
-
-      post("INSERT INTO #{table} (#{columns.keys.join(", ")}, _peerdb_version, _peerdb_is_deleted) FORMAT JSONCompactEachRow", data)
-      result.cmd_tuples
+      [data, result.cmd_tuples]
     end
 
     def post(sql, data = nil)
