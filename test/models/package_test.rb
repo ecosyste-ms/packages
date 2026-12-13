@@ -129,6 +129,20 @@ class PackageTest < ActiveSupport::TestCase
     @package.update_details
   end
 
+  test 'update_details repairs latest flags without rewriting versions already marked false' do
+    @version.update!(latest: false)
+    @version2.update!(latest: true)
+    @package.versions.create!(number: '2.1.0', published_at: 2.days.ago, latest: nil)
+    @package.versions.create!(number: '3.0.0', published_at: 1.day.ago, latest: true)
+
+    # PostgreSQL changes ctid even when an update writes the same value.
+    assert_no_changes -> { Version.where(id: @version.id).pick(Arel.sql('ctid::text')) } do
+      @package.update_details
+    end
+
+    assert_equal [false, false, false, true], @package.versions.order(:number).pluck(:latest)
+  end
+
   test 'normalize_licenses' do
     @package.normalize_licenses
     assert_equal @package.normalized_licenses, ["MIT"]
