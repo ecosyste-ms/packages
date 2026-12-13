@@ -6,6 +6,8 @@ class PubTest < ActiveSupport::TestCase
     @ecosystem = Ecosystem::Pub.new(@registry)
     @package = Package.new(ecosystem: 'pub', name: 'bloc')
     @version = @package.versions.build(number: '8.0.3')
+    stub_request(:get, "https://pub.dev/api/packages/bloc/score")
+      .to_return(body: { downloadCount30Days: 12345 }.to_json)
   end
 
   test 'registry_url' do
@@ -117,6 +119,25 @@ class PubTest < ActiveSupport::TestCase
     assert_nil package_metadata[:licenses]
     assert_equal package_metadata[:repository_url], "https://github.com/felangel/bloc"
     assert_nil package_metadata[:keywords_array]
+    assert_equal 12345, package_metadata[:downloads]
+    assert_equal 'last-month', package_metadata[:downloads_period]
+  end
+
+  test 'sync keeps the previous download count until pub.dev supplies a new one' do
+    @registry.save!
+    stub_request(:get, "https://pub.dev/api/packages/bloc")
+      .to_return(body: file_fixture('pub/bloc'))
+    stub_request(:get, "https://pub.dev/api/packages/bloc/score")
+      .to_return(body: { downloadCount30Days: 42 }.to_json)
+      .then.to_return(body: { downloadCount30Days: nil }.to_json)
+      .then.to_return(status: 503)
+      .then.to_return(body: { downloadCount30Days: 0 }.to_json)
+
+    [42, 42, 42, 0].each do |expected|
+      package = @registry.sync_package('bloc', force: true).reload
+      assert_equal expected, package.downloads
+      assert_equal 'last-month', package.downloads_period
+    end
   end
 
   test 'repository_url falls back to issue_tracker' do
