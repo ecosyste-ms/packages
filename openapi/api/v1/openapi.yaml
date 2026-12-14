@@ -1981,12 +1981,6 @@ components:
           type: string
           format: date-time
           nullable: true
-          description: Publication date of the first release. Falls back to the date the catalogue first recorded the version when the registry supplied no publication date, so compare with first_release_registry_published_at to tell a real date from a fallback.
-        first_release_registry_published_at:
-          type: string
-          format: date-time
-          nullable: true
-          description: Publication date of the first release as reported by the registry. Null when the registry supplied no publication date, even when first_release_published_at holds a fallback date.
         latest_release_published_at:
           type: string
           format: date-time
@@ -2130,12 +2124,12 @@ components:
         published_at:
           type: string
           nullable: true
-          description: Publication date of the version. Falls back to the date the catalogue first recorded the version when the registry supplied no publication date, so compare with registry_published_at to tell a real date from a fallback.
+          description: The stored version timestamp, or created_at when the stored timestamp is missing.
         registry_published_at:
           type: string
           format: date-time
           nullable: true
-          description: Publication date of the version as reported by the registry. Null when the registry supplied no publication date, even when published_at holds a fallback date.
+          description: The timestamp stored by the ecosystem adapter, or null when absent. Some adapters use build or update times, so this field alone cannot verify a release date.
         licenses:
           type: string
           nullable: true
@@ -2220,6 +2214,12 @@ components:
           published_at:
             type: string
             nullable: true
+            description: The stored version timestamp, or created_at when the stored timestamp is missing.
+          registry_published_at:
+            type: string
+            format: date-time
+            nullable: true
+            description: The timestamp stored by the ecosystem adapter, or null when absent. Some adapters use build or update times, so this field alone cannot verify a release date.
           licenses:
             type: string
             nullable: true
@@ -2382,12 +2382,12 @@ components:
         published_at:
           type: string
           nullable: true
-          description: Publication date of the version. Falls back to the date the catalogue first recorded the version when the registry supplied no publication date, so compare with registry_published_at to tell a real date from a fallback.
+          description: The stored version timestamp, or created_at when the stored timestamp is missing.
         registry_published_at:
           type: string
           format: date-time
           nullable: true
-          description: Publication date of the version as reported by the registry. Null when the registry supplied no publication date, even when published_at holds a fallback date.
+          description: The timestamp stored by the ecosystem adapter, or null when absent. Some adapters use build or update times, so this field alone cannot verify a release date.
         licenses:
           type: string
           nullable: true
