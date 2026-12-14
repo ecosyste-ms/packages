@@ -1,0 +1,11 @@
+#!/usr/bin/env ruby
+abort "usage: bin/publish-dependent-counts FIRST_ID LAST_ID [--apply SERVING_UUID]" unless
+  ARGV.size == 2 || (ARGV.size == 4 && ARGV[2] == "--apply")
+
+require_relative "../config/environment"
+
+STDOUT.sync = true
+report = DependentCountPublisher.new.run(Integer(ARGV[0], 10), Integer(ARGV[1], 10), apply: ARGV[3]) do |progress|
+  puts progress.to_json
+end
+puts report.to_json

@@ -54,6 +54,10 @@ class ClickhouseDependents
   end
 
   def query(sql, params = {})
+    self.class.query(sql, params.merge(target: @package_id))
+  end
+
+  def self.query(sql, params = {})
     connection = Faraday.new(url: ENV.fetch("CLICKHOUSE_URL")) do |http|
       http.request :authorization, :basic, ENV.fetch("CLICKHOUSE_USER"), ENV.fetch("CLICKHOUSE_PASSWORD")
       http.options.open_timeout = 2
@@ -62,7 +66,6 @@ class ClickhouseDependents
     response = connection.post do |request|
       request.headers["X-ClickHouse-Database"] = ENV.fetch("CLICKHOUSE_DATABASE")
       request.params["readonly"] = 1
-      request.params["param_target"] = @package_id
       params.each { |key, value| request.params["param_#{key}"] = value }
       request.body = "#{sql} FORMAT JSON"
     end
