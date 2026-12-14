@@ -140,6 +140,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_120000) do
     t.index "registry_id, (((repo_metadata ->> 'stargazers_count'::text))::integer) DESC NULLS LAST", name: "index_packages_on_registry_stargazers_desc"
     t.index "registry_id, (((repo_metadata ->> 'stargazers_count'::text))::integer)", name: "index_packages_on_stargazers_count"
     t.index "registry_id, ((metadata ->> 'normalized_name'::text))", name: "index_packages_on_registry_id_and_normalized_name", where: "((metadata ->> 'normalized_name'::text) IS NOT NULL)"
+    t.index "registry_id, lower((name)::text) text_pattern_ops", name: "index_packages_on_registry_id_and_lower_name"
     t.index ["critical"], name: "index_packages_on_critical", where: "(critical = true)"
     t.index ["keywords"], name: "index_packages_on_keywords", using: :gin
     t.index ["latest_release_published_at"], name: "index_packages_on_latest_release_published_at"
