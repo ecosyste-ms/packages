@@ -50,6 +50,44 @@ class ApiV1VersionsControllerTest < ActionDispatch::IntegrationTest
     assert_equal 'GPL-2.0-only WITH Classpath-exception-2.0', actual_response['license_expression']
   end
 
+  test 'list versions distinguishes catalogue fallback from a matching publication timestamp' do
+    timestamp = 1.year.ago.change(usec: 0)
+    @package.versions.create!(number: '2.0.0', registry_id: @registry.id, published_at: timestamp, created_at: timestamp)
+    @package.versions.create!(number: '3.0.0', registry_id: @registry.id, published_at: timestamp, created_at: timestamp + 1.day)
+
+    get api_v1_registry_package_versions_path(registry_id: @registry.name, package_id: @package.name),
+        params: { sort: 'created_at', order: 'asc', page: 1, per_page: 100 }
+    assert_response :success
+
+    versions = Oj.load(@response.body).index_by { |version| version.fetch('number') }
+    undated = versions.fetch('1.0.0')
+    assert_equal @version.created_at.as_json, undated.fetch('published_at')
+    assert_nil undated.fetch('registry_published_at')
+    assert_equal timestamp.as_json, versions.fetch('2.0.0').fetch('registry_published_at')
+    assert_equal timestamp.as_json, versions.fetch('3.0.0').fetch('registry_published_at')
+    assert_equal timestamp.as_json, versions.fetch('3.0.0').fetch('published_at')
+  end
+
+  test 'get a version exposes the stored publication date' do
+    @version.update!(published_at: 2.years.ago)
+
+    get api_v1_registry_package_version_path(registry_id: @registry.name, package_id: @package.name, id: @version.number)
+    assert_response :success
+
+    actual_response = Oj.load(@response.body)
+    assert_equal @version.reload.published_at.as_json, actual_response['published_at']
+    assert_equal @version.registry_published_at.as_json, actual_response['registry_published_at']
+  end
+
+  test 'get a version reports a null registry date when the registry supplied none' do
+    get api_v1_registry_package_version_path(registry_id: @registry.name, package_id: @package.name, id: @version.number)
+    assert_response :success
+
+    actual_response = Oj.load(@response.body)
+    assert_equal @version.published_at.as_json, actual_response['published_at']
+    assert_nil actual_response.fetch('registry_published_at')
+  end
+
   test 'list versions for a cocoapods package by encoded subspec name returns the root pod versions' do
     @cocoapods_registry = Registry.create(name: 'cocoapods.org', url: 'https://cocoapods.org/', ecosystem: 'cocoapods', default: true)
     @cocoapods_package = @cocoapods_registry.packages.create(ecosystem: 'cocoapods', name: 'KSCrash')
@@ -283,6 +321,7 @@ class ApiV1VersionsControllerTest < ActionDispatch::IntegrationTest
     assert_equal first_version['package_url'], api_v1_registry_package_url(registry_id: @registry.name, id: @package.name)
     assert_equal first_version['number'], "1.0.0"
     assert_equal first_version['metadata'], {"foo"=>"bar"}
+    assert_nil first_version.fetch('registry_published_at')
   end
 
   test 'get recent versions excludes versions with invalid package_id' do

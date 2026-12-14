@@ -51,6 +51,18 @@ class VersionTest < ActiveSupport::TestCase
     assert_equal @version.published_at, @version.created_at
   end
 
+  test 'registry_published_at returns the registry-reported date' do
+    published = 1.month.ago
+    @version.update!(published_at: published)
+
+    assert_equal published.to_i, @version.reload.registry_published_at.to_i
+  end
+
+  test 'registry_published_at is nil when the registry supplied no date' do
+    assert_nil @version.registry_published_at
+    assert_equal @version.published_at, @version.created_at
+  end
+
   test 'immutable reads version metadata' do
     @version.update!(metadata: { immutable: false })
 
