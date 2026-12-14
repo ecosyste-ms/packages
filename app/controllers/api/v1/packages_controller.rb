@@ -1,4 +1,7 @@
 class Api::V1::PackagesController < Api::V1::ApplicationController
+  include DependentPackageReads
+
+  skip_before_action :reject_deep_pagination, only: :dependent_packages, if: -> { clickhouse_dependents?(params[:registry_id]) }
   skip_before_action :set_cache_headers, only: [:ping, :ping_all, :bulk_lookup]
   skip_before_action :set_api_cache_headers, only: [:ping, :ping_all, :bulk_lookup]
 
@@ -192,12 +195,21 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
     @registry = Registry.find_by_name!(params[:registry_id])
     @package = find_package_with_normalization!(@registry, params[:id])
 
+    if (page = clickhouse_dependent_page)
+      @pagy, ids = page
+      @packages = dependent_records(ids, :registry, { maintainers: :registry })
+      fresh_when(etag: [@package, @pagy.count, *@packages], public: true)
+      return
+    end
+
+    # Keep deep offsets away from PostgreSQL, including on ClickHouse failure.
+    return reject_deep_pagination if params[:page].to_i > MAX_PAGE
+
     if TopDependentPackage.cacheable_request?(params) &&
        (cached = @package.top_dependent_packages.find_by(sort: params[:sort]))
       @pagy, page_ids = pagy_array(cached.dependent_ids)
       page_ids ||= []
-      by_id = Package.where(id: page_ids).includes(:registry, { maintainers: :registry }).index_by(&:id)
-      @packages = page_ids.map { |i| by_id[i] }.compact
+      @packages = dependent_records(page_ids, :registry, { maintainers: :registry })
       response.headers['X-Source'] = 'top_dependent_packages'
       fresh_when([cached, *@packages], public: true)
       return
@@ -225,6 +237,12 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
   def dependent_package_kinds
     @registry = Registry.find_by_name!(params[:registry_id])
     @package = find_package_with_normalization!(@registry, params[:id])
+
+    @kinds = read_dependents { |reader, _, latest| reader.kinds(latest: latest) }
+    if @kinds
+      render json: @kinds if stale?(etag: [@package, @kinds], public: true)
+      return
+    end
 
     if params[:latest] == 'false'
       @kinds = @package.dependent_package_kinds
