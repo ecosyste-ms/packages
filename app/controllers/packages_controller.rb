@@ -1,4 +1,6 @@
 class PackagesController < ApplicationController
+  include DependentPackageReads
+
   def index
     @registry = Registry.find_by_name!(params[:registry_id])
     scope = @registry.packages
@@ -36,6 +38,13 @@ class PackagesController < ApplicationController
     @registry = Registry.find_by_name!(params[:registry_id])
     @package = find_package_with_normalization!(@registry, params[:id])
 
+    if (page = clickhouse_dependent_page(html: true))
+      @pagy, ids, @kinds = page
+      @dependent_packages = dependent_records(ids, :registry)
+      fresh_when(etag: [@package, @kinds, @pagy.count, *@dependent_packages], public: true)
+      return
+    end
+
     if @package.dependent_packages_count.to_i > TopDependentPackage::THRESHOLD
       @kinds = nil
     elsif params[:latest] == 'false'
@@ -48,8 +57,8 @@ class PackagesController < ApplicationController
        (cached = @package.top_dependent_packages.find_by(sort: params[:sort]))
       @pagy, page_ids = pagy_array(cached.dependent_ids)
       page_ids ||= []
-      by_id = Package.where(id: page_ids).includes(:registry).index_by(&:id)
-      @dependent_packages = page_ids.map { |i| by_id[i] }.compact
+      @dependent_packages = dependent_records(page_ids, :registry)
+      response.headers["X-Source"] = "top_dependent_packages"
       fresh_when([cached, *@dependent_packages], public: true)
       return
     end

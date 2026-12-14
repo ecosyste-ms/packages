@@ -1,9 +1,12 @@
 class ClickhouseDependents
+  class Unavailable < RuntimeError; end
+
   SORTS = {
     id: "source",
     downloads: "downloads DESC NULLS LAST, source",
     dependent_packages_count: "by_count DESC NULLS LAST, source",
-    latest_release_published_at: "released DESC NULLS FIRST, source"
+    latest_release_published_at: "released DESC NULLS FIRST, source",
+    release_nulls_last: "released DESC NULLS LAST, source"
   }.freeze
 
   def initialize(package_id)
@@ -69,8 +72,10 @@ class ClickhouseDependents
       params.each { |key, value| request.params["param_#{key}"] = value }
       request.body = "#{sql} FORMAT JSON"
     end
-    raise "ClickHouse returned HTTP #{response.status}" unless response.success?
+    raise Unavailable, "ClickHouse returned HTTP #{response.status}" unless response.success?
 
     JSON.parse(response.body).fetch("data")
+  rescue Faraday::Error, JSON::ParserError, KeyError => error
+    raise Unavailable, error.class.name
   end
 end
