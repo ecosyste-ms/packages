@@ -5,21 +5,14 @@ module DependentPackageReads
     prepend_around_action :dependent_read_headers, if: -> { %w[dependent_packages dependent_package_kinds].include?(action_name) }
   end
 
-  def dependent_read_headers
-    override = %w[true false].include?(params[:clickhouse])
-    response.headers["X-Source"] = "postgresql" if override || clickhouse_dependents?(params[:registry_id])
-    yield
-  ensure
-    response.cache_control.replace(no_store: true) if override
+  include ClickhouseReads
+
+  def dependent_read_headers(&block)
+    with_clickhouse_headers(clickhouse_dependents?(params[:registry_id]), &block)
   end
 
   def clickhouse_dependents?(registry_name = @registry.name)
-    return true if params[:clickhouse] == "true"
-    return false if params[:clickhouse] == "false"
-
-    ENV.fetch("CLICKHOUSE_DEPENDENTS_REGISTRIES", "").split(",").any? do |entry|
-      entry.strip == "*" || entry.strip.casecmp?(registry_name)
-    end
+    clickhouse_enabled?("CLICKHOUSE_DEPENDENTS_REGISTRIES", registry_name)
   end
 
   def read_dependents

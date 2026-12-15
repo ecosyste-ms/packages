@@ -1,12 +1,21 @@
 class Api::V1::PackagesController < Api::V1::ApplicationController
   include DependentPackageReads
+  include RegistryPackageReads
 
+  skip_before_action :reject_deep_pagination, only: [:index, :names], if: :clickhouse_registry_packages?
   skip_before_action :reject_deep_pagination, only: :dependent_packages, if: -> { clickhouse_dependents?(params[:registry_id]) }
   skip_before_action :set_cache_headers, only: [:ping, :ping_all, :bulk_lookup]
   skip_before_action :set_api_cache_headers, only: [:ping, :ping_all, :bulk_lookup]
 
   def index
     @registry = Registry.find_by_name!(params[:registry_id])
+    if (page = registry_package_page)
+      @pagy, @packages = page
+      fresh_when @packages, public: true
+      return
+    end
+    return reject_deep_pagination if params[:page].to_i > MAX_PAGE
+
     scope = @registry.packages
     scope = scope.created_after(params[:created_after]) if params[:created_after].present?
     scope = scope.updated_after(params[:updated_after]) if params[:updated_after].present?
@@ -165,6 +174,13 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
 
   def names
     @registry = Registry.find_by_name!(params[:id])
+    if (page = registry_package_page)
+      @pagy, @packages = page
+      render json: @packages.pluck(:name) if stale?(@packages, public: true)
+      return
+    end
+    return reject_deep_pagination if params[:page].to_i > MAX_PAGE
+
     scope = @registry.packages.select(:id, :name, :updated_at)
     scope = scope.created_after(params[:created_after]) if params[:created_after].present?
     scope = scope.updated_after(params[:updated_after]) if params[:updated_after].present?
