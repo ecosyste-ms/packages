@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_15_090000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_15_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "pg_stat_statements"
@@ -144,12 +144,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_090000) do
     t.index ["keywords"], name: "index_packages_on_keywords", using: :gin
     t.index ["latest_release_published_at"], name: "index_packages_on_latest_release_published_at"
     t.index ["registry_id", "dependent_packages_count"], name: "index_packages_on_registry_dependent_packages_desc", order: { dependent_packages_count: "DESC NULLS LAST" }
-    t.index ["registry_id", "dependent_packages_count"], name: "index_packages_on_registry_id_and_dependent_packages_count"
     t.index ["registry_id", "dependent_repos_count"], name: "index_packages_on_registry_dependent_repos_desc", order: { dependent_repos_count: "DESC NULLS LAST" }
-    t.index ["registry_id", "dependent_repos_count"], name: "index_packages_on_registry_id_and_dependent_repos_count"
     t.index ["registry_id", "docker_downloads_count"], name: "index_packages_on_registry_id_and_docker_downloads_count"
     t.index ["registry_id", "downloads"], name: "index_packages_on_registry_downloads_desc", order: { downloads: "DESC NULLS LAST" }
-    t.index ["registry_id", "downloads"], name: "index_packages_on_registry_id_and_downloads"
     t.index ["registry_id", "name"], name: "index_packages_on_registry_id_and_name", unique: true
     t.index ["registry_id", "namespace"], name: "index_packages_on_registry_id_and_namespace"
     t.index ["registry_id", "updated_at"], name: "index_packages_on_registry_id_and_updated_at"
