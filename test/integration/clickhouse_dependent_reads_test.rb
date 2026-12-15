@@ -192,6 +192,19 @@ class ClickhouseDependentReadsTest < ActionDispatch::IntegrationTest
     assert_select "a[href*='clickhouse=true']", text: /runtime\s+153/
   end
 
+  test "dependent sorting survives kind and history links without carrying the page" do
+    counts
+    query("current_edge = 1 GROUP BY kind").to_return(body: {data: [{kind: "runtime", total: 153}]}.to_json)
+    query("downloads ASC", limit: 100, offset: 100).to_return(body: {data: [{source: @a.id}]}.to_json)
+    get dependent_packages_registry_package_path(**@params, clickhouse: true, sort: "downloads", order: "asc", page: 2)
+    assert_response :success
+    assert_select "select[name=sort] option[selected][value=downloads]"
+    assert_select "select[name=order] option[selected][value=asc]"
+    %w[kind=runtime latest=false].each do |filter|
+      assert_select "a[href*='#{filter}'][href*='sort=downloads'][href*='order=asc'][href*='clickhouse=true']:not([href*='page='])"
+    end
+  end
+
   test "unsupported dates and forced PostgreSQL retain PostgreSQL semantics" do
     ENV["CLICKHOUSE_DEPENDENTS_REGISTRIES"] = "*"
     get dependent_packages_api_v1_registry_package_path(**@params, created_after: "January 1, 2025", clickhouse: true)
