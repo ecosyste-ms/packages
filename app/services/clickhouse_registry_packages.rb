@@ -38,12 +38,4 @@ class ClickhouseRegistryPackages < ClickhouseReader
       LIMIT {limit:UInt64} OFFSET {offset:UInt64}
     SQL
   end
-
-  def self.timestamp(value)
-    return unless value.is_a?(String) && value.match?(/\A\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|\+00:00)?)?\z/)
-
-    DateTime.iso8601(value.tr(" ", "T")).strftime("%F %T.%6N")
-  rescue Date::Error
-    nil
-  end
 end

@@ -11,6 +11,9 @@ class DependentsRebuildTest < ActiveSupport::TestCase
         ENGINE = ReplacingMergeTree ORDER BY id;
       CREATE TABLE snapshot.packages (id Int64, registry_id Int32, name Nullable(String),
         metadata Nullable(String), downloads Int64, latest_release_published_at Nullable(DateTime64(6)),
+        created_at DateTime64(6), updated_at DateTime64(6), versions_count Int32,
+        maintainers_count Nullable(Int32), dependent_repos_count Nullable(Int32),
+        docker_downloads_count Nullable(Int64), docker_dependents_count Nullable(Int32),
         dependent_packages_count Nullable(Int32) DEFAULT 0,
         _peerdb_version UInt64, _peerdb_is_deleted UInt8)
         ENGINE = ReplacingMergeTree(_peerdb_version) ORDER BY id;
@@ -37,6 +40,23 @@ class DependentsRebuildTest < ActiveSupport::TestCase
   test "aliases survive missing metadata and exact spellings win over ambiguous aliases" do
     query = "SELECT target, source FROM rebuild_data WHERE section = 'ranked' ORDER BY target FORMAT TabSeparated"
     assert_equal ["2\t1", "4\t3", "5\t1"], rebuild_rows(setup_sql, query)
+  end
+
+  test "ranked rows carry the dependent package's dates and counts" do
+    fixture = setup_sql + <<~SQL
+      INSERT INTO snapshot.packages
+        (id, registry_id, name, created_at, updated_at, downloads, dependent_repos_count,
+         maintainers_count, versions_count, docker_downloads_count, docker_dependents_count, _peerdb_version)
+      VALUES (1, 1, 'client', '2025-01-02 00:00:00.123456', '2026-01-02 00:00:00.654321',
+              1000, 0, NULL, 3, 4000000000, 5, 8);
+    SQL
+    query = <<~SQL
+      SELECT source, created_at, updated_at, downloads, dependent_repos_count, maintainers_count,
+             versions_count, docker_downloads_count, docker_dependents_count
+      FROM rebuild_data WHERE section = 'ranked' AND target = 2 FORMAT TabSeparated
+    SQL
+    assert_equal ["1\t2025-01-02 00:00:00.123456\t2026-01-02 00:00:00.654321\t1000\t0\t\\N\t3\t4000000000\t5"],
+      rebuild_rows(fixture, query)
   end
 
   test "historical links resolve in the owning registry and count each source once" do

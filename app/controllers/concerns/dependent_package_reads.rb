@@ -32,29 +32,20 @@ module DependentPackageReads
 
   def clickhouse_dependent_page(html: false)
     return if params[:kind].present? && !params[:kind].is_a?(String)
-    return if %i[created_after updated_after min_downloads].any? { |key| params[key].present? }
-    min_stars = params[:min_stars].presence
-    return if min_stars && !min_stars.is_a?(String)
-    min_stars = min_stars&.to_i
-    if min_stars || %w[stargazers_count forks_count].include?(params[:sort])
+    options = ClickhouseDependents.page_options(params, html: html)
+    return unless options
+
+    filters = options.fetch(:filters)
+    if filters[:min_stars] || %i[stargazers_count forks_count].include?(options[:sort])
       return unless clickhouse_enabled?("CLICKHOUSE_DEPENDENT_REPOSITORY_REGISTRIES", @registry.name)
     end
 
-    if params[:sort].blank? && params[:order].blank?
-      sort = html ? :latest_release_published_at : :id
-    else
-      return if params[:order] == "asc"
-      return unless %w[downloads dependent_packages_count latest_release_published_at stargazers_count forks_count].include?(params[:sort])
-
-      sort = params[:sort] == "latest_release_published_at" ? :release_nulls_last : params[:sort].to_sym
-    end
-
     read_dependents do |reader, counts, latest|
-      kinds = reader.kinds(latest: latest, min_stars: min_stars) if html || params[:kind].present?
+      kinds = reader.kinds(latest: latest, **filters) if html || params[:kind].present?
       total = if params[:kind].present?
         kinds.fetch(params[:kind], 0)
-      elsif min_stars
-        reader.filtered_count(latest: latest, min_stars: min_stars)
+      elsif filters.any?
+        reader.filtered_count(latest: latest, **filters)
       else
         counts.fetch(latest ? :latest : :historical)
       end
@@ -62,8 +53,8 @@ module DependentPackageReads
       ids = if pagy.overflow? || total.zero?
         []
       else
-        reader.ids(latest: latest, kind: params[:kind], sort: sort, min_stars: min_stars,
-                   page: pagy.page, per_page: pagy.limit)
+        reader.ids(latest: latest, kind: params[:kind], sort: options[:sort], ascending: options[:ascending],
+                   page: pagy.page, per_page: pagy.limit, **filters)
       end
       [pagy, ids, kinds]
     end
