@@ -46,6 +46,11 @@ class PackagesController < ApplicationController
     @package = find_package_with_normalization!(@registry, params[:id])
 
     if (page = clickhouse_dependent_page(html: true))
+      @dependent_sort = params[:sort].presence || (params[:order].present? ? "updated_at" : "latest_release_published_at")
+      @dependent_sorts = ClickhouseDependents::SORTS.keys
+      unless clickhouse_enabled?("CLICKHOUSE_DEPENDENT_REPOSITORY_REGISTRIES", @registry.name)
+        @dependent_sorts -= %i[stargazers_count forks_count]
+      end
       @pagy, ids, @kinds = page
       @dependent_packages = dependent_records(ids, :registry)
       fresh_when(etag: [@package, @kinds, @pagy.count, *@dependent_packages], public: true)

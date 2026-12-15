@@ -19,13 +19,14 @@
     </div>
 
     <div class="col-lg-4">
+      <% filters = params.permit(:latest, :kind, :min_stars, :min_downloads, :clickhouse, :sort, :order).to_h %>
       <div class='card mb-4'>
         <div class='card-header'>
           <h6 class="mb-0">Past Dependents</h6>
         </div>
         <div class='card-body'>
           <% latest = params[:latest] == 'false' ? nil : 'false' %>
-          <%= link_to dependent_packages_registry_package_path(@registry, @package, latest: latest, kind: params[:kind], min_stars: params[:min_stars], min_downloads: params[:min_downloads], clickhouse: params[:clickhouse]), class: 'text-decoration-none text-dark' do %>
+          <%= link_to dependent_packages_registry_package_path(@registry, @package, filters.merge(latest: latest)), class: 'text-decoration-none text-dark' do %>
             <% if latest %>
               <%= bootstrap_icon "square" %> Include Past Dependents
             <% else %>
@@ -45,8 +46,19 @@
             <%= hidden_field_tag :latest, params[:latest] if params[:latest].present? %>
             <%= hidden_field_tag :clickhouse, params[:clickhouse] if params[:clickhouse].present? %>
             <%= hidden_field_tag :kind, params[:kind] if params[:kind].present? %>
-            <%= hidden_field_tag :sort, params[:sort] if params[:sort].present? %>
-            <%= hidden_field_tag :order, params[:order] if params[:order].present? %>
+            <% if @dependent_sorts %>
+              <div class="mb-2">
+                <%= label_tag :sort, 'Sort by', class: 'form-label small mb-1' %>
+                <%= select_tag :sort, options_for_select(@dependent_sorts.map { |key| [key.to_s.delete_suffix("_count").humanize, key] }, @dependent_sort), class: 'form-select form-select-sm' %>
+              </div>
+              <div class="mb-2">
+                <%= label_tag :order, 'Order', class: 'form-label small mb-1' %>
+                <%= select_tag :order, options_for_select([['Descending', 'desc'], ['Ascending', 'asc']], params[:order]), class: 'form-select form-select-sm' %>
+              </div>
+            <% else %>
+              <%= hidden_field_tag :sort, params[:sort] if params[:sort].present? %>
+              <%= hidden_field_tag :order, params[:order] if params[:order].present? %>
+            <% end %>
             <div class="mb-2">
               <%= label_tag :min_stars, 'Min stars', class: 'form-label small mb-1' %>
               <%= number_field_tag :min_stars, params[:min_stars], class: 'form-control form-control-sm', min: 0 %>
@@ -66,11 +78,11 @@
             <h6 class="mb-0">Filter by Kind</h6>
           </div>
           <div class='list-group list-group-flush'>
-            <a class="list-group-item list-group-item-action d-flex justify-content-between align-items-center text-break <%= 'active' if params[:kind].blank? %>" href="<%= dependent_packages_registry_package_path(@registry, @package, latest: params[:latest], min_stars: params[:min_stars], min_downloads: params[:min_downloads], clickhouse: params[:clickhouse]) %>">
+            <a class="list-group-item list-group-item-action d-flex justify-content-between align-items-center text-break <%= 'active' if params[:kind].blank? %>" href="<%= dependent_packages_registry_package_path(@registry, @package, filters.merge(kind: nil)) %>">
               All kinds
             </a>
             <% @kinds.sort_by(&:last).reverse.first(100).each do |kind, count| %>
-              <a class="list-group-item list-group-item-action d-flex justify-content-between align-items-center text-break <%= 'active' if params[:kind] == kind %>" href="<%= dependent_packages_registry_package_path(@registry, @package, kind: kind, latest: params[:latest], min_stars: params[:min_stars], min_downloads: params[:min_downloads], clickhouse: params[:clickhouse]) %>">
+              <a class="list-group-item list-group-item-action d-flex justify-content-between align-items-center text-break <%= 'active' if params[:kind] == kind %>" href="<%= dependent_packages_registry_package_path(@registry, @package, filters.merge(kind: kind)) %>">
                 <%= kind %>
                 <span class='badge bg-primary rounded-pill'><%= number_with_delimiter count %></span>
               </a>
