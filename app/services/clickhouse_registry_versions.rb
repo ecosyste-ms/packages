@@ -27,17 +27,19 @@ class ClickhouseRegistryVersions < ClickhouseReader
       "#{sort} #{params[:order] == 'asc' ? 'ASC' : 'DESC'} NULLS LAST"
     end
     rows = query(<<~SQL, bindings)
+      WITH ifNull((SELECT refreshed_at FROM registry_versions LIMIT 1), toDateTime(0)) AS snapshot_time
       SELECT id, updated_at FROM (
         SELECT id, registry_id, created_at, updated_at, published_at FROM registry_versions
-        WHERE id NOT IN (SELECT id FROM registry_version_changes)
+        WHERE id NOT IN (SELECT id FROM registry_version_changes WHERE id IS NOT NULL)
         UNION ALL
-        SELECT id, registry_id, created_at, updated_at, published_at FROM registry_version_changes
+        SELECT assumeNotNull(id) AS id, registry_id, created_at, updated_at, published_at FROM registry_version_changes
         WHERE visible
       )
       WHERE #{filters.join(" AND ")}
-        AND throwIf(ifNull((SELECT refreshed_at FROM registry_versions LIMIT 1), toDateTime(0))
-                    < now() - INTERVAL 27 HOUR, 'Version snapshot is stale') = 0
-        AND throwIf(ifNull((SELECT max(synced_at) FROM registry_version_changes), toDateTime(0))
+        AND throwIf(snapshot_time < now() - INTERVAL 27 HOUR, 'Version snapshot is stale') = 0
+        AND throwIf(snapshot_time != (SELECT snapshot_at FROM registry_version_changes LIMIT 1),
+                    'Version snapshot changed') = 0
+        AND throwIf(ifNull((SELECT refreshed_at FROM registry_version_changes LIMIT 1), toDateTime(0))
                     < now() - INTERVAL 5 MINUTE, 'Version changes are stale') = 0
       ORDER BY #{order}, id
       LIMIT {limit:UInt64} OFFSET {offset:UInt64}

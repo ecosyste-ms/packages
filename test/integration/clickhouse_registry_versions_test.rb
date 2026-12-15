@@ -83,6 +83,7 @@ class ClickhouseRegistryVersionsTest < ActionDispatch::IntegrationTest
     refute_includes response.headers["Link"].to_s, 'rel="next"'
 
     refresh("registry_versions")
+    refresh("registry_version_changes")
     get @path, params: options.except(:published_before)
     assert_equal "clickhouse", response.headers["X-Source"]
     assert_equal ["1.0.3"], response.parsed_body.pluck("number")
@@ -90,6 +91,31 @@ class ClickhouseRegistryVersionsTest < ActionDispatch::IntegrationTest
     assert_equal "clickhouse", response.headers["X-Source"]
     assert_equal ["2.0.0"], response.parsed_body.pluck("number")
     refute_includes response.headers["Link"].to_s, 'rel="next"'
+  end
+
+  test "a late insert is included even when its sync timestamp precedes the snapshot" do
+    added = @package.versions.create!(registry: @registry, number: "2.0.0", published_at: "2025-01-05")
+    mirror(added)
+    sql(<<~SQL)
+      ALTER TABLE #{@db}.versions UPDATE _peerdb_synced_at = now() - INTERVAL 20 MINUTE
+      WHERE id = #{added.id} SETTINGS mutations_sync = 1
+    SQL
+    refresh("registry_version_changes")
+    get @path, params: {published_after: "2025-01-01"}
+    assert_equal "clickhouse", response.headers["X-Source"]
+    assert_equal %w[2.0.0 1.0.3 1.0.2], response.parsed_body.pluck("number")
+  end
+
+  test "a page spanning a snapshot swap falls back even when both views are fresh" do
+    sql("DROP VIEW #{@db}.registry_version_changes SYNC")
+    sql(<<~SQL)
+      CREATE VIEW #{@db}.registry_version_changes AS
+      SELECT *, refreshed_at + INTERVAL 1 SECOND AS snapshot_at, 1 AS visible
+      FROM #{@db}.registry_versions WHERE published_at < '2025-01-03'
+    SQL
+    get @path, params: {published_after: "2025-01-01"}
+    assert_equal "postgresql", response.headers["X-Source"]
+    assert_equal %w[1.0.3 1.0.2], response.parsed_body.pluck("number")
   end
 
   test "a missed daily snapshot falls back before the change window can leave a gap" do
@@ -103,11 +129,25 @@ class ClickhouseRegistryVersionsTest < ActionDispatch::IntegrationTest
     assert_equal %w[1.0.3 1.0.2], response.parsed_body.pluck("number")
   end
 
+  test "a successful refresh keeps quiet and empty change windows on ClickHouse" do
+    ["10 MINUTE", "1 DAY"].each do |age|
+      sql(<<~SQL)
+        ALTER TABLE #{@db}.versions UPDATE _peerdb_synced_at = now() - INTERVAL #{age}
+        WHERE _peerdb_version > 0 SETTINGS mutations_sync = 1
+      SQL
+      refresh("registry_version_changes")
+      get @path, params: {published_after: "2025-01-01"}
+      assert_equal "clickhouse", response.headers["X-Source"], age
+      assert_equal %w[1.0.3 1.0.2], response.parsed_body.pluck("number")
+    end
+  end
+
   test "stale changes fall back even with a fresh snapshot" do
     sql("DROP VIEW #{@db}.registry_version_changes SYNC")
     sql(<<~SQL)
       CREATE VIEW #{@db}.registry_version_changes AS
-      SELECT *, now() - INTERVAL 6 MINUTE AS synced_at, 1 AS visible FROM #{@db}.registry_versions
+      SELECT base.* EXCEPT refreshed_at, base.refreshed_at AS snapshot_at, now() - INTERVAL 6 MINUTE AS refreshed_at,
+             1 AS visible FROM #{@db}.registry_versions AS base
     SQL
     get @path, params: {published_after: "2025-01-01"}
     assert_equal "postgresql", response.headers["X-Source"]
