@@ -324,12 +324,14 @@ class Registry < ApplicationRecord
     package_metadata[:packagist_package_id] = existing_package.id if maintenance
 
     package = ecosystem_instance.with_package_sync_lock(package_metadata) do
-      # clean up incorrectly named package records
-      unless sync_in_batches? || maintenance
-        if package_metadata[:name] != name
-          # example: request 'aracnid_utils' from pypi but get 'aracnid-utils' back
-          packages.find_by_name(name).try(:destroy)
+      if ecosystem_instance.is_a?(Ecosystem::Huggingface)
+        package = ecosystem_instance.package_for_sync(name, package_metadata)
+        unless package
+          logger.warn "Skipping ambiguous Hugging Face sync for #{name} as #{package_metadata[:name]}"
+          return false
         end
+      elsif !sync_in_batches? && !maintenance && package_metadata[:name] != name
+        packages.find_by_name(name).try(:destroy)
       end
 
       normalized_name = ecosystem_class.normalized_package_name(package_metadata[:name])
@@ -341,7 +343,7 @@ class Registry < ApplicationRecord
       end
       package ||= packages.find_or_initialize_by(name: package_metadata[:name])
 
-      if !force && package.next_sync_at && package.next_sync_at > Time.current
+      if !force && !package.will_save_change_to_name? && package.next_sync_at && package.next_sync_at > Time.current
         unless sync_in_batches?
           SyncPackageWorker.perform_at(package.next_sync_at, id, name)
         end

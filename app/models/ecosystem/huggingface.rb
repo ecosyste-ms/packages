@@ -84,7 +84,86 @@ module Ecosystem
       metadata = fetch_package_metadata(package.name)
       return "removed" if metadata == false
       return false if metadata.nil?
+      return false unless current_model?(package, map_package_metadata(metadata))
 
+      nil
+    end
+
+    def current_model?(package, data)
+      return false unless data && package.name == data[:name]
+
+      stored = package.metadata.to_h["huggingface_id"]
+      incoming = data.dig(:metadata, :huggingface_id)
+      stored.blank? || incoming.blank? || stored == incoming
+    end
+
+    def with_package_sync_lock(data)
+      Package.transaction do
+        # A new name has no row to lock until the first sync commits.
+        if (key = data.dig(:metadata, :normalized_name))
+          connection = Package.connection
+          lock = connection.quote("huggingface:#{registry.id}:#{key}")
+          connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(#{lock}, 0))")
+        end
+        yield
+      end
+    end
+
+    def after_package_sync(&block)
+      ActiveRecord.after_all_transactions_commit(&block)
+    end
+
+    def backfill_normalized_names(batch_size: 500)
+      # Model IDs were first stored on 2026-12-15.
+      cursor = [Time.utc(2026, 12, 15, 9), 0]
+      packages = registry.packages
+      updated = 0
+      loop do
+        rows = packages.where("(updated_at, id) > (?, ?)", *cursor)
+                       .order(:updated_at, :id).limit(batch_size).pluck(:updated_at, :id)
+        break if rows.empty?
+
+        missing = packages.where(id: rows.map(&:last))
+                          .where("metadata->>'normalized_name' IS NULL")
+                          .where("json_typeof(metadata->'huggingface_id') = 'string'")
+                          .where("metadata->>'huggingface_id' ~ '[^[:space:]]'")
+        updated += missing.update_all(<<~SQL.squish)
+          metadata = jsonb_set(metadata::jsonb, '{normalized_name}', to_jsonb('hf:' || (metadata->>'huggingface_id')))::json
+        SQL
+        cursor = rows.last
+      end
+      updated
+    end
+
+    def package_for_sync(requested, data)
+      canonical = data.fetch(:name)
+      records = registry.packages.where(name: [requested, canonical]).order(:id).lock.index_by(&:name)
+      source = records[requested]
+      target = records[canonical]
+      return skip_sync(source) if source && target && source != target
+      return skip_sync(target) if target && !current_model?(target, data)
+
+      package = source || target
+      identifier = data.dig(:metadata, :huggingface_id)
+      if (key = data.dig(:metadata, :normalized_name))
+        return target if target && target.metadata.to_h["huggingface_id"] == identifier
+
+        matches = registry.packages.where("metadata->>'normalized_name' = ?", key).limit(2).lock.to_a
+        return skip_sync(package) if matches.size > 1
+        return skip_sync(package) if package && matches.any? && matches.first != package
+
+        package ||= matches.first
+      end
+      return registry.packages.new(name: canonical) unless package
+      return package if package.name == canonical
+      return skip_sync(package) unless identifier && package.metadata.to_h["huggingface_id"] == identifier
+
+      package.name = canonical
+      package
+    end
+
+    def skip_sync(package)
+      package&.update_columns(last_synced_at: Time.current)
       nil
     end
 
@@ -133,6 +212,7 @@ module Ecosystem
       return false if name.blank?
 
       namespace = name.split("/", 2).first if name.include?("/")
+      identifier = model["_id"].presence if model["_id"].is_a?(String)
 
       {
         name: name,
@@ -143,7 +223,8 @@ module Ecosystem
         downloads_period: "last-month",
         versions: [model],
         metadata: {
-          huggingface_id: model["_id"].presence,
+          huggingface_id: identifier,
+          normalized_name: identifier && "hf:#{identifier}",
           author: model["author"],
           created_at: model["createdAt"],
           last_modified: model["lastModified"],
@@ -160,7 +241,7 @@ module Ecosystem
     end
 
     def merge_existing_metadata(existing, metadata)
-      existing.slice("huggingface_id").merge(metadata)
+      existing.slice("huggingface_id", "normalized_name").merge(metadata)
     end
 
     def dependencies_metadata(_name, version, package)

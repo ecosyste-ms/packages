@@ -195,6 +195,201 @@ class HuggingfaceTest < ActiveSupport::TestCase
     assert_equal model[:sha], package.versions.sole.number
   end
 
+  test "a model transfer preserves the package, revisions and dependencies through the scheduled worker" do
+    registry = @registry.tap(&:save!)
+    old_name = "facebook/esmfold_v1"
+    new_name = "biohub/esmfold_v1"
+    identifier = "6361644e19e7e4bf45733f2a"
+    original = sync_model(registry, old_name, identifier)
+    revision = original.versions.sole
+    dependency = revision.dependencies.sole
+    redirect_model(old_name, new_name, identifier)
+
+    SyncPackageByIdWorker.new.perform(registry.id, original.id)
+
+    assert_equal new_name, original.reload.name
+    assert_equal "biohub", original.namespace
+    assert_equal identifier, original.metadata["huggingface_id"]
+    assert_equal ["a" * 40, "b" * 40], original.versions.order(:number).pluck(:number)
+    assert_equal dependency.id, revision.reload.dependencies.sole.id
+    assert_equal original.id, registry.packages.sole.id
+    assert_equal "pkg:huggingface/biohub/esmfold_v1", original.purl
+  end
+
+  test "syncing the new name first retains the original package and revision history" do
+    registry = @registry.tap(&:save!)
+    original = sync_model(registry, "old/tool", "model-id")
+    revision = original.versions.sole
+    dependency = revision.dependencies.sole
+    redirect_model(original.name, "new/tool", "model-id")
+
+    SyncPackageWorker.new.perform(registry.id, "new/tool")
+    assert_equal original.id, registry.packages.sole.id
+    assert_equal "new/tool", original.reload.name
+    assert_equal ["a" * 40, "b" * 40], original.versions.order(:number).pluck(:number)
+    assert_equal dependency.id, revision.reload.dependencies.sole.id
+  end
+
+  test "backfilling a stored ID preserves revision history when the new name syncs first" do
+    registry = @registry.tap(&:save!)
+    original = sync_model(registry, "old/tool", "model-id")
+    original.update_columns(metadata: { huggingface_id: "model-id" }, updated_at: Time.utc(2026, 12, 15, 10))
+    revision = original.versions.sole
+    redirect_model(original.name, "new/tool", "model-id")
+
+    assert_equal 1, registry.ecosystem_instance.backfill_normalized_names
+    SyncPackageWorker.new.perform(registry.id, "new/tool")
+
+    assert_equal original.id, registry.packages.sole.id
+    assert_equal "new/tool", original.reload.name
+    assert_equal ["a" * 40, "b" * 40], original.versions.order(:number).pluck(:number)
+    assert_equal original.id, revision.reload.package_id
+  end
+
+  test "backfill handles tied timestamps, preserves metadata and skips existing keys" do
+    registry = @registry.tap(&:save!)
+    timestamp = Time.utc(2026, 12, 15, 10)
+    packages = %w[first second third].map do |name|
+      registry.packages.create!(name: name, ecosystem: "huggingface", updated_at: timestamp,
+                                metadata: { huggingface_id: name, likes: 42 })
+    end
+    packages.last.update_columns(metadata: { huggingface_id: "third", normalized_name: "existing" })
+
+    assert_equal 2, registry.ecosystem_instance.backfill_normalized_names(batch_size: 1)
+    assert_equal 0, registry.ecosystem_instance.backfill_normalized_names
+    assert_equal ["hf:first", "hf:second", "existing"], packages.map { |package| package.reload.metadata["normalized_name"] }
+    assert_equal 42, packages.first.metadata["likes"]
+    assert_equal timestamp, packages.first.updated_at
+  end
+
+  test "ambiguous model IDs cannot claim a new name" do
+    registry = @registry.tap(&:save!)
+    first = sync_model(registry, "first/tool", "duplicate")
+    second = sync_model(registry, "second/tool", "different")
+    second.update_columns(metadata: first.metadata)
+    redirect_model(first.name, "new/tool", "duplicate")
+
+    SyncPackageWorker.new.perform(registry.id, "new/tool", true)
+
+    assert_equal [first.name, second.name], registry.packages.order(:id).pluck(:name)
+    assert_equal [1, 1], [first.versions.count, second.versions.count]
+  end
+
+  test "a case-only rename keeps the package ID and is idempotent" do
+    registry = @registry.tap(&:save!)
+    old_name = "Comfy-Org/flux1-dev"
+    new_name = "Comfy-Org/Flux-1-Dev"
+    original = sync_model(registry, old_name, "model-id")
+    redirect_model(old_name, new_name, "model-id")
+
+    2.times { SyncPackageWorker.new.perform(registry.id, old_name, true) }
+
+    assert_equal new_name, original.reload.name
+    assert_equal 2, original.versions.count
+    assert_equal original.id, registry.packages.sole.id
+  end
+
+  test "missing and conflicting IDs never transfer a model or attach unrelated revisions" do
+    registry = @registry.tap(&:save!)
+    [[nil, "incoming"], ["no-response-id", nil], ["original", "different"]].each_with_index do |(stored, incoming), i|
+      old_name = "old/model#{i}"
+      new_name = "new/model#{i}"
+      original = sync_model(registry, old_name, stored)
+      original.update_columns(last_synced_at: 2.months.ago)
+      before = original.attributes.except("last_synced_at")
+      redirect_model(old_name, new_name, incoming)
+
+      SyncPackageWorker.new.perform(registry.id, old_name, true)
+      refute Package.active.outdated.exists?(original.id)
+      UpdateVersionsWorker.new.perform(original.id)
+      SyncPackageByIdWorker.new.perform(registry.id, original.id)
+
+      assert_equal before, original.reload.attributes.except("last_synced_at")
+      assert_equal "a" * 40, original.versions.sole.number
+      refute registry.packages.exists?(name: new_name)
+    end
+  end
+
+  test "a reused name cannot replace an existing model ID" do
+    registry = @registry.tap(&:save!)
+    original = sync_model(registry, "owner/tool", "first")
+    before = original.attributes.except("last_synced_at")
+    stub_request(:get, "https://huggingface.co/api/models/owner/tool")
+      .to_return(body: { id: original.name, _id: "second", sha: "b" * 40 }.to_json)
+
+    SyncPackageWorker.new.perform(registry.id, original.name, true)
+    UpdateVersionsWorker.new.perform(original.id)
+
+    assert_equal before, original.reload.attributes.except("last_synced_at")
+    assert_equal "a" * 40, original.versions.sole.number
+  end
+
+  test "a redirect can backfill the ID of a destination without an old package" do
+    registry = @registry.tap(&:save!)
+    target = sync_model(registry, "new/tool", nil)
+    redirect_model("old/tool", target.name, "incoming")
+
+    SyncPackageWorker.new.perform(registry.id, "old/tool", true)
+
+    assert_equal target.id, registry.packages.sole.id
+    assert_equal "incoming", target.reload.metadata["huggingface_id"]
+    assert_equal 2, target.versions.count
+  end
+
+  test "a redirected status check advances the cooldown without changing status or identity" do
+    registry = @registry.tap(&:save!)
+    original = sync_model(registry, "first/tool", "first")
+    original.update_columns(last_synced_at: 2.months.ago)
+    before = original.attributes.except("last_synced_at")
+    redirect_model(original.name, "second/tool", "second")
+
+    CheckPackageStatusWorker.new.perform(registry.id, original.id)
+
+    refute Package.active.outdated.exists?(original.id)
+    assert_equal before, original.reload.attributes.except("last_synced_at")
+  end
+
+  test "an occupied destination preserves both packages and advances only the source cooldown" do
+    registry = @registry.tap(&:save!)
+    original = sync_model(registry, "first/tool", "same-id")
+    target = sync_model(registry, "second/tool", "different")
+    target.update_columns(metadata: original.metadata)
+    original.update_columns(last_synced_at: 2.months.ago)
+    before = [original.attributes.except("last_synced_at"), target.attributes]
+    redirect_model(original.name, target.name, "same-id")
+
+    SyncPackageWorker.new.perform(registry.id, original.name, true)
+
+    refute Package.active.outdated.exists?(original.id)
+    assert_equal before, [original.reload.attributes.except("last_synced_at"), target.reload.attributes]
+    assert_equal [1, 1], [original.versions.count, target.versions.count]
+  end
+
+  test "access failures do not rename or delete a model" do
+    registry = @registry.tap(&:save!)
+    original = sync_model(registry, "owner/tool", "first")
+    revision = original.versions.sole
+    [401, 404].each do |status|
+      stub_request(:get, "https://huggingface.co/api/models/owner/tool").to_return(status: status)
+      SyncPackageWorker.new.perform(registry.id, original.name, true)
+      assert_equal "owner/tool", original.reload.name
+      assert_equal revision.id, original.versions.sole.id
+    end
+  end
+
+  def sync_model(registry, name, identifier)
+    model = { id: name, _id: identifier, sha: "a" * 40, tags: ["base_model:example/base"] }
+    stub_request(:get, "https://huggingface.co/api/models/#{name}").to_return(body: model.compact.to_json)
+    SyncPackageWorker.new.perform(registry.id, name, true)
+    registry.packages.find_by!(name: name)
+  end
+
+  def redirect_model(old_name, new_name, identifier)
+    url = "https://huggingface.co/api/models/#{new_name}"
+    stub_request(:get, "https://huggingface.co/api/models/#{old_name}").to_return(status: 307, headers: { "Location" => url })
+    stub_request(:get, url).to_return(body: { id: new_name, _id: identifier, sha: "b" * 40 }.compact.to_json)
+  end
+
   test "sync_package records base models as dependencies of the current revision" do
     registry = Registry.create!(default: true, name: "Hugging Face deps", url: "https://huggingface.co", ecosystem: "huggingface")
     stub_request(:get, "https://huggingface.co/api/models/unsloth/Qwen3-8B-GGUF")
