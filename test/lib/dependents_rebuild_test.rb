@@ -35,18 +35,40 @@ class DependentsRebuildTest < ActiveSupport::TestCase
   end
 
   test "aliases survive missing metadata and exact spellings win over ambiguous aliases" do
+    query = "SELECT target, source FROM rebuild_data WHERE section = 'ranked' ORDER BY target FORMAT TabSeparated"
+    assert_equal ["2\t1", "4\t3", "5\t1"], rebuild_rows(setup_sql, query)
+  end
+
+  test "historical links resolve in the owning registry and count each source once" do
+    fixture = setup_sql + <<~SQL
+      INSERT INTO snapshot.registries VALUES (3,'Alpine',0),(4,'alpine',0),(5,'Conda',0),(6,'conda',0);
+      INSERT INTO snapshot.packages (id,registry_id,name) VALUES
+        (8,3,'subversion-libs'),(9,3,'serf'),(10,4,'serf'),(11,5,'client'),(12,6,'redis'),
+        (13,3,'other-client');
+      INSERT INTO snapshot.versions VALUES (21,8,false,0),(22,8,true,0),(23,11,true,0),(24,13,false,0);
+      INSERT INTO snapshot.dependencies VALUES
+        (6,21,10,'serf','alpine','install',0,0),(7,22,9,'serf','alpine','install',0,0),
+        (8,23,12,'redis','conda','runtime',0,0),(11,24,10,'serf','alpine','install',0,0);
+    SQL
+    query = <<~SQL
+      SELECT target, registry_id, historical, current_count FROM rebuild_data
+      WHERE section = 'counts' AND target IN (9,10,12) ORDER BY target FORMAT TabSeparated
+    SQL
+    assert_equal ["9\t3\t2\t1", "10\t4\t0\t0", "12\t6\t0\t0"], rebuild_rows(fixture, query)
+  end
+
+  def rebuild_rows(fixture, query)
     skip "Set CLICKHOUSE_BIN to run the local ClickHouse rebuild" unless ENV["CLICKHOUSE_BIN"]
 
     directory = Rails.root.join("lib/dependents")
-    query = "SELECT target, source FROM rebuild_data WHERE section = 'ranked' ORDER BY target FORMAT TabSeparated"
-    sql = [setup_sql, "USE candidate;", directory.join("prepare.sql").read, directory.join("resolve.sql").read,
+    sql = [fixture, "USE candidate;", directory.join("prepare.sql").read, directory.join("resolve.sql").read,
            directory.join("rebuild.sql").read, query].join("\n")
     output, errors, status = Dir.mktmpdir do |path|
       Open3.capture3(ENV.fetch("CLICKHOUSE_BIN"), "local", "--path=#{path}", "--multiquery",
-        "--param_snapshot=snapshot", "--param_low=1", "--param_high=10", stdin_data: sql)
+        "--param_snapshot=snapshot", "--param_low=1", "--param_high=11", stdin_data: sql)
     end
     assert status.success?, errors
-    assert_equal ["2\t1", "4\t3", "5\t1"], output.lines.map(&:chomp).grep(/\t/)
+    output.lines.map(&:chomp).grep(/\t/)
   end
 
   test "refreshes across ranges, publishes all three views and rolls back after a failed build" do

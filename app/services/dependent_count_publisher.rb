@@ -1,5 +1,4 @@
 class DependentCountPublisher
-  REVIEW = %w[alpine conda postmarketos].freeze
   BATCH_SIZE = 5_000
 
   def run(first, last, apply: nil)
@@ -38,7 +37,8 @@ class DependentCountPublisher
     return [] if packages.empty?
 
     rows = ClickhouseDependents.query(<<~SQL, low: low, high: high)
-      SELECT id, historical FROM all_counts WHERE id BETWEEN {low:UInt64} AND {high:UInt64}
+      SELECT target AS id, registry_id, historical FROM serving
+      WHERE section = 'counts' AND target BETWEEN {low:UInt64} AND {high:UInt64}
     SQL
     differences(packages, rows, groups)
   end
@@ -47,13 +47,12 @@ class DependentCountPublisher
     counts = rows.to_h do |row|
       count = Integer(row.fetch("historical"))
       raise "invalid dependent count" unless count.between?(0, 2_147_483_647)
-      [Integer(row.fetch("id")), count]
+      [Integer(row.fetch("id")), [row.fetch("registry_id")&.to_i, count]]
     end
     raise "duplicate package counts" unless counts.size == rows.size
 
     packages.filter_map do |id, registry_id, old, ecosystem|
-      eco = ecosystem.to_s.downcase
-      group = eco.blank? ? "unknown" : REVIEW.include?(eco) ? eco : "eligible"
+      group = ecosystem.blank? ? "unknown" : "eligible"
       stats = groups[group]
       stats[:packages] += 1
       unless counts.key?(id)
@@ -61,7 +60,12 @@ class DependentCountPublisher
         next
       end
 
-      value = counts.fetch(id)
+      counted_registry, value = counts.fetch(id)
+      unless counted_registry && counted_registry == registry_id
+        stats[:registry_mismatch] += 1
+        next
+      end
+
       if old == value
         stats[:unchanged] += 1
         next

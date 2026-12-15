@@ -13,7 +13,7 @@ class DailyDependentCountPublisher < DependentCountPublisher
 
     # Compare against the mirror so missed writes are candidates again on the next rebuild.
     candidates = ClickhouseDependents.query(<<~SQL)
-      SELECT target AS id, historical, stored_count FROM serving
+      SELECT target AS id, registry_id, historical, stored_count FROM serving
       WHERE section = 'counts' AND (stored_count IS NULL OR historical != stored_count)
       ORDER BY target LIMIT #{MAX_CANDIDATES + 1}
     SQL
