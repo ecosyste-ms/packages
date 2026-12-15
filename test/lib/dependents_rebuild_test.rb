@@ -11,6 +11,7 @@ class DependentsRebuildTest < ActiveSupport::TestCase
         ENGINE = ReplacingMergeTree ORDER BY id;
       CREATE TABLE snapshot.packages (id Int64, registry_id Int32, name Nullable(String),
         metadata Nullable(String), downloads Int64, latest_release_published_at Nullable(DateTime64(6)),
+        dependent_packages_count Nullable(Int32) DEFAULT 0,
         _peerdb_version UInt64, _peerdb_is_deleted UInt8)
         ENGINE = ReplacingMergeTree(_peerdb_version) ORDER BY id;
       CREATE TABLE snapshot.versions (id Int64, package_id Int32, latest Bool, _peerdb_is_deleted UInt8)
@@ -64,6 +65,7 @@ class DependentsRebuildTest < ActiveSupport::TestCase
         end
         connection.headers["X-ClickHouse-Database"] = destination
         builder.run
+        assert_equal "2\n4\n5", builder.query("SELECT target FROM serving WHERE section='counts' AND historical != stored_count AND counted_at > now() - INTERVAL 1 HOUR ORDER BY target").strip
         assert_equal "1\t1", builder.query("SELECT historical, current_count FROM all_counts WHERE id=2").strip
         assert_equal "dev\t0\nruntime\t1", builder.query("SELECT kind, current_edge FROM edges WHERE target=2 ORDER BY kind").strip
         assert_equal "1", builder.query("SELECT count() FROM ranked WHERE target=2").strip
