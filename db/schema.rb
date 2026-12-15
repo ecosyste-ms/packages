@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_28_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_15_090000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "pg_stat_statements"
@@ -141,7 +141,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_28_120000) do
     t.index "registry_id, (((repo_metadata ->> 'stargazers_count'::text))::integer)", name: "index_packages_on_stargazers_count"
     t.index "registry_id, ((metadata ->> 'normalized_name'::text))", name: "index_packages_on_registry_id_and_normalized_name", where: "((metadata ->> 'normalized_name'::text) IS NOT NULL)"
     t.index ["critical"], name: "index_packages_on_critical", where: "(critical = true)"
-    t.index ["first_release_published_at"], name: "index_packages_on_first_release_published_at"
     t.index ["keywords"], name: "index_packages_on_keywords", using: :gin
     t.index ["latest_release_published_at"], name: "index_packages_on_latest_release_published_at"
     t.index ["registry_id", "dependent_packages_count"], name: "index_packages_on_registry_dependent_packages_desc", order: { dependent_packages_count: "DESC NULLS LAST" }
@@ -154,7 +153,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_28_120000) do
     t.index ["registry_id", "name"], name: "index_packages_on_registry_id_and_name", unique: true
     t.index ["registry_id", "namespace"], name: "index_packages_on_registry_id_and_namespace"
     t.index ["registry_id", "updated_at"], name: "index_packages_on_registry_id_and_updated_at"
-    t.index ["repository_url"], name: "index_packages_on_repository_url"
     t.index ["status", "last_synced_at"], name: "index_packages_on_status_and_last_synced_at"
   end
 
