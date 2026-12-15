@@ -1,8 +1,15 @@
 class PackagesController < ApplicationController
   include DependentPackageReads
+  include RegistryPackageReads
 
   def index
     @registry = Registry.find_by_name!(params[:registry_id])
+    if (page = registry_package_page(html: true))
+      @pagy, @packages = page
+      fresh_when @packages, public: true
+      return
+    end
+
     scope = @registry.packages
 
     if params[:keyword]
