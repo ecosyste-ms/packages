@@ -230,6 +230,38 @@ class HuggingfaceTest < ActiveSupport::TestCase
     assert_equal dependency.id, revision.reload.dependencies.sole.id
   end
 
+  test "backfilling a stored ID preserves revision history when the new name syncs first" do
+    registry = @registry.tap(&:save!)
+    original = sync_model(registry, "old/tool", "model-id")
+    original.update_columns(metadata: { huggingface_id: "model-id" }, updated_at: Time.utc(2026, 12, 15, 10))
+    revision = original.versions.sole
+    redirect_model(original.name, "new/tool", "model-id")
+
+    assert_equal 1, registry.ecosystem_instance.backfill_normalized_names
+    SyncPackageWorker.new.perform(registry.id, "new/tool")
+
+    assert_equal original.id, registry.packages.sole.id
+    assert_equal "new/tool", original.reload.name
+    assert_equal ["a" * 40, "b" * 40], original.versions.order(:number).pluck(:number)
+    assert_equal original.id, revision.reload.package_id
+  end
+
+  test "backfill handles tied timestamps, preserves metadata and skips existing keys" do
+    registry = @registry.tap(&:save!)
+    timestamp = Time.utc(2026, 12, 15, 10)
+    packages = %w[first second third].map do |name|
+      registry.packages.create!(name: name, ecosystem: "huggingface", updated_at: timestamp,
+                                metadata: { huggingface_id: name, likes: 42 })
+    end
+    packages.last.update_columns(metadata: { huggingface_id: "third", normalized_name: "existing" })
+
+    assert_equal 2, registry.ecosystem_instance.backfill_normalized_names(batch_size: 1)
+    assert_equal 0, registry.ecosystem_instance.backfill_normalized_names
+    assert_equal ["hf:first", "hf:second", "existing"], packages.map { |package| package.reload.metadata["normalized_name"] }
+    assert_equal 42, packages.first.metadata["likes"]
+    assert_equal timestamp, packages.first.updated_at
+  end
+
   test "ambiguous model IDs cannot claim a new name" do
     registry = @registry.tap(&:save!)
     first = sync_model(registry, "first/tool", "duplicate")

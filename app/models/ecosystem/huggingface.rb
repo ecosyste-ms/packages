@@ -113,6 +113,28 @@ module Ecosystem
       ActiveRecord.after_all_transactions_commit(&block)
     end
 
+    def backfill_normalized_names(batch_size: 500)
+      # Model IDs were first stored on 2026-12-15.
+      cursor = [Time.utc(2026, 12, 15, 9), 0]
+      packages = registry.packages
+      updated = 0
+      loop do
+        rows = packages.where("(updated_at, id) > (?, ?)", *cursor)
+                       .order(:updated_at, :id).limit(batch_size).pluck(:updated_at, :id)
+        break if rows.empty?
+
+        missing = packages.where(id: rows.map(&:last))
+                          .where("metadata->>'normalized_name' IS NULL")
+                          .where("json_typeof(metadata->'huggingface_id') = 'string'")
+                          .where("metadata->>'huggingface_id' ~ '[^[:space:]]'")
+        updated += missing.update_all(<<~SQL.squish)
+          metadata = jsonb_set(metadata::jsonb, '{normalized_name}', to_jsonb('hf:' || (metadata->>'huggingface_id')))::json
+        SQL
+        cursor = rows.last
+      end
+      updated
+    end
+
     def package_for_sync(requested, data)
       canonical = data.fetch(:name)
       records = registry.packages.where(name: [requested, canonical]).order(:id).lock.index_by(&:name)

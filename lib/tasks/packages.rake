@@ -22,6 +22,14 @@ def with_rake_lock(task_name, ttl: 3600, renew: false)
 end
 
 namespace :packages do
+  desc 'Populate indexed names for Hugging Face packages with stored model IDs'
+  task backfill_huggingface_normalized_names: :environment do
+    Registry.where("lower(ecosystem) = ?", "huggingface").find_each do |registry|
+      count = registry.ecosystem_instance.backfill_normalized_names
+      puts "#{registry.name}: updated #{count} packages"
+    end
+  end
+
   desc 'sync Packagist malware flags'
   task sync_packagist_malware: :environment do
     with_rake_lock('packages:sync_packagist_malware') do
