@@ -44,21 +44,12 @@ class ClickhouseDependentReadsTest < ActionDispatch::IntegrationTest
     get dependent_packages_api_v1_registry_package_path(**args)
     assert_requested failure
     assert_equal "postgresql", response.headers["X-Source"]
-    get dependent_packages_api_v1_registry_package_path(**args, order: "asc")
+    get dependent_packages_api_v1_registry_package_path(**args, order: "asc", clickhouse: false)
     assert_response :unprocessable_content
   end
 
   test "star thresholds filter totals, kinds and pages while zero and missing counts sort separately" do
-    skip "Set CLICKHOUSE_TEST_URL for a disposable ClickHouse server" unless ENV["CLICKHOUSE_TEST_URL"]
-
-    database = "test_#{SecureRandom.hex(6)}"
-    ENV.update("CLICKHOUSE_DATABASE" => database, "CLICKHOUSE_URL" => ENV.fetch("CLICKHOUSE_TEST_URL"),
-               "CLICKHOUSE_USER" => "default", "CLICKHOUSE_PASSWORD" => "")
-    WebMock.disable_net_connect!(allow_localhost: true)
-    http = Faraday.new(url: ENV.fetch("CLICKHOUSE_TEST_URL"))
-    begin
-      load_repository_stats(http, database)
-      path = dependent_packages_api_v1_registry_package_path(**@params)
+    with_repository_stats do |path|
       get path, params: {clickhouse: true, sort: "stargazers_count", latest: false}
       assert_equal "clickhouse", response.headers["X-Source"]
       assert_equal %w[second first missing], response.parsed_body.pluck("name")
@@ -73,6 +64,51 @@ class ClickhouseDependentReadsTest < ActionDispatch::IntegrationTest
         kind: "runtime", latest: false, sort: "stargazers_count")
       assert_equal "clickhouse", response.headers["X-Source"]
       assert_select "a[href*='min_stars=42']", text: /runtime\s+1/
+    end
+  end
+
+  test "download and date filters apply to totals and kind membership" do
+    with_repository_stats do |path|
+      get path, params: {clickhouse: true, min_downloads: 20, sort: "downloads", order: "asc"}
+      assert_equal "2", response.headers["total-count"]
+      assert_equal %w[second first], response.parsed_body.pluck("name")
+      get path, params: {clickhouse: true, min_downloads: 20, min_stars: 1, kind: "runtime", latest: false}
+      assert_equal "1", response.headers["total-count"]
+      assert_equal ["second"], response.parsed_body.pluck("name")
+      get path, params: {clickhouse: true, sort: "created_at", order: "asc",
+        created_after: "2026-01-01T00:00:00.123456Z", updated_after: "2026-01-02T00:00:00+00:00"}
+      assert_equal "1", response.headers["total-count"]
+      assert_equal ["second"], response.parsed_body.pluck("name")
+      get path, params: {clickhouse: true, updated_after: "2026-01-03T00:00:00Z"}
+      assert_equal "0", response.headers["total-count"]
+      assert_empty response.parsed_body
+    end
+  end
+
+  test "ascending sorts use package IDs for ties and put missing values last" do
+    with_repository_stats do |path|
+      %w[dependent_repos_count dependent_packages_count maintainers_count versions_count
+         docker_downloads_count docker_dependents_count updated_at latest_release_published_at
+         stargazers_count forks_count].each do |sort|
+        get path, params: {clickhouse: true, sort: sort, order: "asc", latest: false}
+        assert_equal "clickhouse", response.headers["X-Source"], sort
+        expected = sort == "forks_count" ? %w[second first missing] : %w[first second missing]
+        assert_equal expected, response.parsed_body.pluck("name"), sort
+      end
+    end
+  end
+
+  def with_repository_stats
+    skip "Set CLICKHOUSE_TEST_URL for a disposable ClickHouse server" unless ENV["CLICKHOUSE_TEST_URL"]
+
+    database = "test_#{SecureRandom.hex(6)}"
+    ENV.update("CLICKHOUSE_DATABASE" => database, "CLICKHOUSE_URL" => ENV.fetch("CLICKHOUSE_TEST_URL"),
+               "CLICKHOUSE_USER" => "default", "CLICKHOUSE_PASSWORD" => "")
+    WebMock.disable_net_connect!(allow_localhost: true)
+    http = Faraday.new(url: ENV.fetch("CLICKHOUSE_TEST_URL"))
+    begin
+      load_repository_stats(http, database)
+      yield dependent_packages_api_v1_registry_package_path(**@params)
     ensure
       http.post("", "DROP DATABASE IF EXISTS #{database}")
       WebMock.disable_net_connect!
@@ -93,7 +129,14 @@ class ClickhouseDependentReadsTest < ActionDispatch::IntegrationTest
       INSERT INTO #{database}.edges VALUES
         (#{@target.id}, #{@a.id}, 1, 'runtime'), (#{@target.id}, #{@b.id}, 0, 'runtime'),
         (#{@target.id}, #{@b.id}, 1, 'test'), (#{@target.id}, #{missing.id}, 0, 'runtime');
-      CREATE VIEW #{database}.ranked AS SELECT target, source, max(current_edge) AS current_edge
+      CREATE VIEW #{database}.serving AS
+        SELECT 'ranked' AS section, target, source, max(current_edge) AS current_edge,
+               if(source = #{@a.id}, 40, if(source = #{@b.id}, 20, NULL)) AS downloads,
+               if(source = #{missing.id}, NULL, source) AS dependent_repos_count,
+               source AS versions_count, source AS maintainers_count, source AS by_count,
+               source AS docker_downloads_count, source AS docker_dependents_count,
+               toDateTime64('2026-01-01 00:00:00.123456', 6, 'UTC') + toIntervalMicrosecond(source - #{@a.id}) AS created_at,
+               toDateTime64('2026-01-03 00:00:00', 6, 'UTC') AS updated_at, created_at AS released
         FROM #{database}.edges GROUP BY target, source;
     SQL
     sql << Rails.root.join("lib/clickhouse/repository_stats.sql").read.gsub("dependents.", "#{database}.")
@@ -149,12 +192,12 @@ class ClickhouseDependentReadsTest < ActionDispatch::IntegrationTest
     assert_select "a[href*='clickhouse=true']", text: /runtime\s+153/
   end
 
-  test "unsupported filters and directions retain PostgreSQL semantics" do
+  test "unsupported dates and forced PostgreSQL retain PostgreSQL semantics" do
     ENV["CLICKHOUSE_DEPENDENTS_REGISTRIES"] = "*"
-    get dependent_packages_api_v1_registry_package_path(**@params, min_downloads: 20, clickhouse: true)
+    get dependent_packages_api_v1_registry_package_path(**@params, created_after: "January 1, 2025", clickhouse: true)
     assert_equal [], response.parsed_body
     assert_equal "postgresql", response.headers["X-Source"]
-    get dependent_packages_api_v1_registry_package_path(**@params, sort: "downloads", order: "asc")
+    get dependent_packages_api_v1_registry_package_path(**@params, sort: "downloads", order: "asc", clickhouse: false)
     assert_response :unprocessable_content
   end
 

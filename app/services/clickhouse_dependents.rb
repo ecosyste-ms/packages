@@ -1,14 +1,47 @@
 class ClickhouseDependents < ClickhouseReader
   STARS = "dictGetOrNull('repository_stats', 'stargazers_count', toUInt64(source))".freeze
   SORTS = {
-    id: "source",
-    stargazers_count: "#{STARS} DESC NULLS LAST, source",
-    forks_count: "dictGetOrNull('repository_stats', 'forks_count', toUInt64(source)) DESC NULLS LAST, source",
-    downloads: "downloads DESC NULLS LAST, source",
-    dependent_packages_count: "by_count DESC NULLS LAST, source",
-    latest_release_published_at: "released DESC NULLS FIRST, source",
-    release_nulls_last: "released DESC NULLS LAST, source"
+    stargazers_count: STARS,
+    forks_count: "dictGetOrNull('repository_stats', 'forks_count', toUInt64(source))",
+    downloads: "downloads",
+    dependent_packages_count: "by_count",
+    latest_release_published_at: "released",
+    created_at: "created_at",
+    updated_at: "updated_at",
+    dependent_repos_count: "dependent_repos_count",
+    versions_count: "versions_count",
+    maintainers_count: "maintainers_count",
+    docker_downloads_count: "docker_downloads_count",
+    docker_dependents_count: "docker_dependents_count"
   }.freeze
+
+  def self.page_options(params, html:)
+    sort = params[:sort].presence
+    if sort
+      return unless sort.is_a?(String) && SORTS.key?(sort.to_sym)
+      sort = sort.to_sym
+    elsif params[:order].present?
+      sort = :updated_at
+    else
+      sort = html ? :default_release : :id
+    end
+
+    filters = {}
+    %i[min_downloads min_stars].each do |key|
+      next if params[key].blank?
+      return unless params[key].is_a?(String)
+
+      filters[key] = params[key].to_i
+    end
+    unless html
+      %i[created_after updated_after].each do |key|
+        next if params[key].blank?
+        filters[key] = timestamp(params[key])
+        return unless filters[key]
+      end
+    end
+    { sort: sort, ascending: params[:order] == "asc", filters: filters }
+  end
 
   def initialize(package_id)
     @package_id = Integer(package_id)
@@ -22,34 +55,46 @@ class ClickhouseDependents < ClickhouseReader
     { historical: Integer(row.fetch("historical")), latest: Integer(row.fetch("current_count")) }
   end
 
-  def kinds(latest: true, min_stars: nil)
-    filter, params = filters(latest, min_stars)
-    rows = query(<<~SQL, params)
+  def kinds(latest: true, **filters)
+    where = conditions(latest)
+    if filters.any?
+      where += " AND source IN (SELECT source FROM serving WHERE #{ranked_conditions(latest, filters)})"
+    end
+    rows = query(<<~SQL, filters)
       SELECT kind, count() AS total
-      FROM edges WHERE #{filter}
+      FROM edges WHERE #{where}
       GROUP BY kind
     SQL
     rows.to_h { |row| [row.fetch("kind"), Integer(row.fetch("total"))] }
   end
 
-  def filtered_count(latest:, min_stars:)
-    filter, params = filters(latest, min_stars)
-    Integer(query("SELECT count() AS total FROM ranked WHERE #{filter}", params).first.fetch("total"))
+  def filtered_count(latest:, **filters)
+    row = query("SELECT count() AS total FROM serving WHERE #{ranked_conditions(latest, filters)}", filters).first
+    Integer(row.fetch("total"))
   end
 
-  def filters(latest, min_stars)
-    filter = conditions(latest)
-    return [filter, {}] if min_stars.nil?
-
-    ["#{filter} AND #{STARS} >= {min_stars:Int64}", { min_stars: min_stars }]
+  def ranked_conditions(latest, filters)
+    clauses = ["section = 'ranked'", conditions(latest)]
+    clauses << "#{STARS} >= {min_stars:Int64}" if filters[:min_stars]
+    clauses << "downloads >= {min_downloads:Int64}" if filters[:min_downloads]
+    clauses << "created_at > {created_after:DateTime64(6, 'UTC')}" if filters[:created_after]
+    clauses << "updated_at > {updated_after:DateTime64(6, 'UTC')}" if filters[:updated_after]
+    clauses.join(" AND ")
   end
 
-  def ids(latest: true, kind: nil, sort: :id, page: 1, per_page: 100, min_stars: nil)
+  def ordering(sort, ascending)
+    return "source" if sort == :id
+    return "released DESC NULLS FIRST, source" if sort == :default_release
+
+    "#{SORTS.fetch(sort)} #{ascending ? 'ASC' : 'DESC'} NULLS LAST, source"
+  end
+
+  def ids(latest: true, kind: nil, sort: :id, ascending: false, page: 1, per_page: 100, **filters)
     raise ArgumentError, "invalid page" unless page.is_a?(Integer) && page.positive?
     raise ArgumentError, "invalid per_page" unless per_page.is_a?(Integer) && per_page.between?(1, 1000)
 
-    filter, params = filters(latest, min_stars)
-    params.merge!(limit: per_page, offset: (page - 1) * per_page)
+    filter = ranked_conditions(latest, filters)
+    params = filters.merge(limit: per_page, offset: (page - 1) * per_page)
     if kind.present?
       # ClickHouse parses backslash escapes in HTTP string parameters.
       params[:kind_hex] = kind.unpack1("H*")
@@ -57,8 +102,8 @@ class ClickhouseDependents < ClickhouseReader
     end
 
     rows = query(<<~SQL, params)
-      SELECT source FROM ranked WHERE #{filter}
-      ORDER BY #{SORTS.fetch(sort)}
+      SELECT source FROM serving WHERE #{filter}
+      ORDER BY #{ordering(sort, ascending)}
       LIMIT {limit:UInt64} OFFSET {offset:UInt64}
     SQL
     rows.map { |row| Integer(row.fetch("source")) }
