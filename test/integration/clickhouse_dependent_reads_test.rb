@@ -4,6 +4,7 @@ class ClickhouseDependentReadsTest < ActionDispatch::IntegrationTest
   setup do
     settings = {
       "CLICKHOUSE_DEPENDENTS_REGISTRIES" => "",
+      "CLICKHOUSE_DEPENDENT_REPOSITORY_REGISTRIES" => "",
       "CLICKHOUSE_URL" => "https://clickhouse.example.org",
       "CLICKHOUSE_DATABASE" => "dependents",
       "CLICKHOUSE_USER" => "reader",
@@ -29,6 +30,78 @@ class ClickhouseDependentReadsTest < ActionDispatch::IntegrationTest
 
   def counts
     query("FROM all_counts").to_return(body: {data: [{ historical: 5000, current_count: 201 }]}.to_json)
+  end
+
+  test "repository reads require opt-in and fall back when the dictionary is unavailable" do
+    ENV["CLICKHOUSE_DEPENDENTS_REGISTRIES"] = "*"
+    args = @params.merge(sort: "stargazers_count")
+    get dependent_packages_api_v1_registry_package_path(**args)
+    assert_equal "postgresql", response.headers["X-Source"]
+
+    ENV["CLICKHOUSE_DEPENDENT_REPOSITORY_REGISTRIES"] = "CRATES.IO"
+    counts
+    failure = query("dictGetOrNull", limit: 100, offset: 0).to_return(status: 403)
+    get dependent_packages_api_v1_registry_package_path(**args)
+    assert_requested failure
+    assert_equal "postgresql", response.headers["X-Source"]
+    get dependent_packages_api_v1_registry_package_path(**args, order: "asc")
+    assert_response :unprocessable_content
+  end
+
+  test "star thresholds filter totals, kinds and pages while zero and missing counts sort separately" do
+    skip "Set CLICKHOUSE_TEST_URL for a disposable ClickHouse server" unless ENV["CLICKHOUSE_TEST_URL"]
+
+    database = "test_#{SecureRandom.hex(6)}"
+    ENV.update("CLICKHOUSE_DATABASE" => database, "CLICKHOUSE_URL" => ENV.fetch("CLICKHOUSE_TEST_URL"),
+               "CLICKHOUSE_USER" => "default", "CLICKHOUSE_PASSWORD" => "")
+    WebMock.disable_net_connect!(allow_localhost: true)
+    http = Faraday.new(url: ENV.fetch("CLICKHOUSE_TEST_URL"))
+    begin
+      load_repository_stats(http, database)
+      path = dependent_packages_api_v1_registry_package_path(**@params)
+      get path, params: {clickhouse: true, sort: "stargazers_count", latest: false}
+      assert_equal "clickhouse", response.headers["X-Source"]
+      assert_equal %w[second first missing], response.parsed_body.pluck("name")
+      get path, params: {clickhouse: true, min_stars: 0, latest: false, sort: "forks_count", per_page: 1}
+      assert_equal "2", response.headers["total-count"]
+      assert_equal ["first"], response.parsed_body.pluck("name")
+      assert_includes response.headers["link"], "min_stars=0"
+      get path, params: {clickhouse: true, min_stars: 42, kind: "runtime"}
+      assert_equal "0", response.headers["total-count"]
+      assert_empty response.parsed_body
+      get dependent_packages_registry_package_path(**@params, clickhouse: true, min_stars: 42,
+        kind: "runtime", latest: false, sort: "stargazers_count")
+      assert_equal "clickhouse", response.headers["X-Source"]
+      assert_select "a[href*='min_stars=42']", text: /runtime\s+1/
+    ensure
+      http.post("", "DROP DATABASE IF EXISTS #{database}")
+      WebMock.disable_net_connect!
+    end
+  end
+
+  def load_repository_stats(http, database)
+    missing = @target.registry.packages.create!(name: "missing", ecosystem: "cargo")
+    sql = <<~SQL
+      CREATE DATABASE #{database};
+      CREATE TABLE #{database}.repository_counts (
+        id Int64, stargazers_count Nullable(Int32), forks_count Nullable(Int32), version Int64
+      ) ENGINE = ReplacingMergeTree(version) ORDER BY id;
+      INSERT INTO #{database}.repository_counts VALUES
+        (#{@a.id}, 0, 4, 0), (#{@b.id}, 1, 8, 0), (#{@b.id}, 42, 0, 10);
+      CREATE VIEW #{database}.all_counts AS SELECT #{@target.id} AS id, 3 AS historical, 2 AS current_count;
+      CREATE TABLE #{database}.edges (target Int64, source Int64, current_edge UInt8, kind String) ENGINE = Memory;
+      INSERT INTO #{database}.edges VALUES
+        (#{@target.id}, #{@a.id}, 1, 'runtime'), (#{@target.id}, #{@b.id}, 0, 'runtime'),
+        (#{@target.id}, #{@b.id}, 1, 'test'), (#{@target.id}, #{missing.id}, 0, 'runtime');
+      CREATE VIEW #{database}.ranked AS SELECT target, source, max(current_edge) AS current_edge
+        FROM #{database}.edges GROUP BY target, source;
+    SQL
+    sql << Rails.root.join("lib/clickhouse/repository_stats.sql").read.gsub("dependents.", "#{database}.")
+    sql.split(";").each do |statement|
+      next if statement.strip.empty?
+      result = http.post("", statement)
+      assert result.success?, result.body
+    end
   end
 
   test "URL override bypasses the top 100, preserves order and keeps the override on the next page" do
