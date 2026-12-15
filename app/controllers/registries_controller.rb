@@ -1,4 +1,7 @@
 class RegistriesController < ApplicationController
+  include KeywordReads
+  prepend_around_action :keyword_read_headers, only: %i[keywords keyword]
+
   def index
     redirect_to root_path
   end
@@ -13,7 +16,7 @@ class RegistriesController < ApplicationController
 
   def keywords
     @registry = Registry.find_by_name!(params[:id])
-    @scope = @registry.keywords || []
+    @scope = keyword_counts || @registry.keywords || []
     raise ActiveRecord::RecordNotFound if @scope.empty?
     @pagy, @keywords = pagy_array(@scope)
     @keywords ||= []
@@ -22,12 +25,16 @@ class RegistriesController < ApplicationController
   def keyword
     @registry = Registry.find_by_name!(params[:id])
     @keyword = params[:keyword]
+    scope = @registry.packages.keyword(@keyword)
+    if (page = keyword_page(scope))
+      @pagy, @packages, @related_keywords = page
+      return
+    end
 
     @related_keywords = Rails.cache.fetch(["related_keywords", @registry.id, @keyword], expires_in: 1.day) do
       @registry.packages.related_keywords(@keyword)
     end
 
-    scope = @registry.packages.keyword(@keyword)
     if params[:sort].present? || params[:order].present?
       scope = scope.order(package_sort_order)
     else

@@ -1,12 +1,15 @@
 class KeywordsController < ApplicationController
+  include KeywordReads
+  prepend_around_action :keyword_read_headers
+
   def index
-    @pagy, @keywords = pagy_array(Package.keywords)
+    @pagy, @keywords = pagy_array(keyword_counts || Package.keywords)
   end
 
   def show
     @keyword = params[:id]
 
-    @related_keywords = Rails.cache.fetch(["related_keywords", "html", @keyword], expires_in: 1.day) do
+    @related_keywords = read_keywords(active: true, source: "mixed", &:related) || Rails.cache.fetch(["related_keywords", "html", @keyword], expires_in: 1.day) do
       Package.active.related_keywords(@keyword)
     end
 
