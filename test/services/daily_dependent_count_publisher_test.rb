@@ -12,23 +12,34 @@ class DailyDependentCountPublisherTest < ActiveSupport::TestCase
   def snapshot(rows, fresh: 1)
     ClickhouseDependents.stubs(:query).with(regexp_matches(/min\(counted_at\)/)).returns([{ "fresh" => fresh }])
     ClickhouseDependents.stubs(:query).with(regexp_matches(/SELECT target AS id/)).returns(
-      rows.map { |pkg, old, count| { "id" => pkg.id.to_s, "stored_count" => old, "historical" => count.to_s } }
+      rows.map { |pkg, old, count| { "id" => pkg.id.to_s, "registry_id" => pkg.registry_id, "stored_count" => old, "historical" => count.to_s } }
     )
   end
 
-  test "the daily run handles decreases, conflicts, excluded registries and replays" do
+  test "the daily run handles decreases, conflicts, Alpine counts and replays" do
     changed = @registry.packages.create!(name: "serde", ecosystem: "cargo", dependent_packages_count: 9)
-    held = Registry.create!(name: "edge", ecosystem: "Alpine", url: "https://example.org")
+    alpine = Registry.create!(name: "edge", ecosystem: "Alpine", url: "https://example.org")
                    .packages.create!(name: "lib", ecosystem: "alpine", dependent_packages_count: 2)
-    snapshot([[@pkg, 5, 0], [changed, 3, 15], [held, 2, 8]])
+    snapshot([[@pkg, 5, 0], [changed, 3, 15], [alpine, 2, 8]])
     @publisher.expects(:check_replication!).once
     assert_equal 0, @publisher.run_daily[:written]
     assert_equal 5, @pkg.reload.dependent_packages_count
     report = @publisher.run_daily(apply: true)
-    assert_equal 1, report[:written]
+    assert_equal 2, report[:written]
     assert_equal 1, report[:conflicts]
-    assert_equal [0, 9, 2], [@pkg, changed, held].map { |pkg| pkg.reload.dependent_packages_count }
+    assert_equal [0, 9, 8], [@pkg, changed, alpine].map { |pkg| pkg.reload.dependent_packages_count }
     assert_equal 0, @publisher.run_daily(apply: true)[:written]
+  end
+
+  test "counts for a package that moved registries are skipped" do
+    snapshot([[@pkg, 5, 12]])
+    other = Registry.create!(name: "other", ecosystem: "cargo", url: "https://example.com")
+    @pkg.update_column(:registry_id, other.id)
+
+    report = @publisher.run_daily(apply: true)
+    assert_equal 1, report[:groups]["eligible"][:registry_mismatch]
+    assert_equal 0, report[:written]
+    assert_equal 5, @pkg.reload.dependent_packages_count
   end
 
   test "a stale or swapped generation cannot publish" do

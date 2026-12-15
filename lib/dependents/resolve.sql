@@ -14,7 +14,8 @@ WITH candidates AS (
         ON d.version_id = v.id
     INNER JOIN (SELECT id, registry_id, eco FROM rebuild_catalog) AS s ON v.package_id = s.id
 )
-SELECT multiIf(c.linked IN (SELECT id FROM rebuild_catalog), c.linked,
+-- Older importers linked by ecosystem, even across registries.
+SELECT multiIf((c.registry, c.linked) IN (SELECT registry_id, id FROM rebuild_catalog), c.linked,
                c.same_ecosystem AND n.exact, n.match_id,
                c.same_ecosystem, a.match_id, 0) AS resolved,
        c.src, c.dep_kind, max(c.active)

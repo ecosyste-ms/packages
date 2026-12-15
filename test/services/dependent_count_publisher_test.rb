@@ -13,27 +13,27 @@ class DependentCountPublisherTest < ActiveSupport::TestCase
   def stub_counts(rows, *generations)
     ClickhouseDependents.stubs(:query).with(regexp_matches(/system.tables/))
                          .returns(*generations.map { |uuid| [{ "uuid" => uuid }] })
-    ClickhouseDependents.stubs(:query).with(regexp_matches(/SELECT id, historical FROM all_counts/), anything)
-                         .returns(rows.map { |pkg, count| { "id" => pkg.id.to_s, "historical" => count.to_s } })
+    ClickhouseDependents.stubs(:query).with(regexp_matches(/SELECT target AS id, registry_id, historical FROM serving/), anything)
+                         .returns(rows.map { |pkg, count| { "id" => pkg.id.to_s, "registry_id" => pkg.registry_id, "historical" => count.to_s } })
   end
 
-  test "dry run and replay distinguish missing counts, zero and flagged registries" do
+  test "dry run and replay distinguish missing counts, zero and registry-specific counts" do
     first = package("npm", 0)
     reset = package("go", 12)
     missing = package("gem", 99)
-    held = %w[Alpine Conda postmarketOS].map { |eco| package(eco, 1) }
-    stub_counts([[first, 501], [reset, 0]] + held.map { |pkg| [pkg, 20] }, "generation")
+    distro_packages = %w[Alpine Conda postmarketOS].map { |eco| package(eco, 1) }
+    stub_counts([[first, 501], [reset, 0]] + distro_packages.map { |pkg| [pkg, 20] }, "generation")
 
-    report = run_counts(first, held.last)
+    report = run_counts(first, distro_packages.last)
     assert_equal 1, report[:groups]["eligible"][:missing]
     assert_equal 1, report[:groups]["eligible"][:reached_500]
     assert_equal 1, report[:groups]["eligible"][:resets]
-    %w[alpine conda postmarketos].each { |eco| assert_equal 1, report[:groups][eco][:increases] }
+    assert_equal 4, report[:groups]["eligible"][:increases]
     assert_equal [0, 12], [first.reload.dependent_packages_count, reset.reload.dependent_packages_count]
 
-    assert_equal 2, run_counts(first, held.last, apply: report[:serving_uuid])[:written]
-    assert_equal [501, 0, 99, 1, 1, 1], [first, reset, missing, *held].map { |pkg| pkg.reload.dependent_packages_count }
-    assert_equal 0, run_counts(first, held.last, apply: "generation")[:written]
+    assert_equal 5, run_counts(first, distro_packages.last, apply: report[:serving_uuid])[:written]
+    assert_equal [501, 0, 99, 20, 20, 20], [first, reset, missing, *distro_packages].map { |pkg| pkg.reload.dependent_packages_count }
+    assert_equal 0, run_counts(first, distro_packages.last, apply: "generation")[:written]
   end
 
   test "a refresh during comparison prevents publication" do
@@ -50,7 +50,7 @@ class DependentCountPublisherTest < ActiveSupport::TestCase
     ClickhouseDependents.expects(:query).with do |sql, params|
       pkg.update_column(:dependent_packages_count, 11)
       true
-    end.returns([{ "id" => pkg.id, "historical" => 17 }])
+    end.returns([{ "id" => pkg.id, "registry_id" => pkg.registry_id, "historical" => 17 }])
     assert_equal 1, publisher.run(pkg.id, pkg.id, apply: "generation")[:conflicts]
     assert_equal 11, pkg.reload.dependent_packages_count
   end

@@ -3,8 +3,8 @@ SELECT 'edges', target, source, kind, max(current_edge)
 FROM rebuild_ranges GROUP BY target, source, kind
 SETTINGS optimize_aggregation_in_order = 1, max_threads = 4, max_insert_threads = 1;
 
-INSERT INTO rebuild_data (section, target, historical, current_count, stored_count, counted_at)
-SELECT 'counts', p.id, t.historical, t.current_count, p.stored_count, now('UTC')
+INSERT INTO rebuild_data (section, target, historical, current_count, registry_id, stored_count, counted_at)
+SELECT 'counts', p.id, t.historical, t.current_count, p.registry_id, p.stored_count, now('UTC')
 FROM rebuild_catalog AS p LEFT JOIN (
     SELECT target, count() AS historical, countIf(active) AS current_count
     FROM (SELECT target, source, max(current_edge) AS active FROM rebuild_data
