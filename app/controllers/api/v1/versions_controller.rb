@@ -1,4 +1,13 @@
 class Api::V1::VersionsController < Api::V1::ApplicationController
+  include ClickhouseReads
+
+  prepend_around_action :version_read_headers, only: :recent
+
+  def version_read_headers(&block)
+    @clickhouse_versions = clickhouse_enabled?("CLICKHOUSE_VERSIONS_REGISTRIES", params[:id])
+    with_clickhouse_headers(@clickhouse_versions, &block)
+  end
+
   def index
     @registry = Registry.find_by_name!(params[:registry_id])
     @package = find_package_with_normalization!(@registry, params[:package_id])
@@ -40,14 +49,29 @@ class Api::V1::VersionsController < Api::V1::ApplicationController
     scope = scope.created_before(params[:created_before]) if params[:created_before].present?
     scope = scope.updated_before(params[:updated_before]) if params[:updated_before].present?
 
-    if params[:sort].present? || params[:order].present?
-      scope = scope.order(sanitize_sort(Version, default: 'published_at'))
+    if (page = clickhouse_version_page(scope))
+      @pagy, @versions = page
+      response.headers["X-Source"] = "clickhouse"
     else
-      scope = scope.order('published_at DESC nulls last, created_at DESC')
-    end
+      if params[:sort].present? || params[:order].present?
+        scope = scope.order(sanitize_sort(Version, default: 'published_at'))
+      else
+        scope = scope.order('published_at DESC nulls last, created_at DESC')
+      end
 
-    @pagy, @versions = pagy_countless(scope)
+      @pagy, @versions = pagy_countless(scope)
+    end
     fresh_when [*@versions, *@versions.map(&:package)], public: true
+  end
+
+  def clickhouse_version_page(scope)
+    return unless @clickhouse_versions
+
+    pagy = Pagy::Countless.new(page: pagy_get_page({}), limit: pagy_get_limit({}))
+    ClickhouseRegistryVersions.page(@registry, params, scope, pagy)
+  rescue ClickhouseReader::Unavailable => error
+    Rails.logger.warn("ClickHouse versions unavailable for registry #{@registry.id}: #{error.message}")
+    nil
   end
 
   def version_numbers
