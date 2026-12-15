@@ -172,6 +172,29 @@ class HuggingfaceTest < ActiveSupport::TestCase
     assert_equal ["pytorch_model.bin"], metadata[:metadata][:files]
   end
 
+  test "sync stores the model ID separately from the name and revision and retains it across partial responses" do
+    registry = Registry.create!(default: true, name: "huggingface.co", url: "https://huggingface.co", ecosystem: "huggingface")
+    model = { id: "biohub/esmfold_v1", sha: "75a3841ee059df2bf4d56688166c8fb459ddd97a" }
+    identifier = "6361644e19e7e4bf45733f2a"
+    url = "https://huggingface.co/api/models/biohub/esmfold_v1"
+    stub_request(:get, url).to_return(body: model.to_json)
+
+    worker = SyncPackageWorker.new
+    worker.perform(registry.id, model[:id], true)
+    package = registry.packages.find_by!(name: model[:id])
+    refute package.metadata.key?("huggingface_id")
+
+    stub_request(:get, url).to_return(body: model.merge(_id: identifier).to_json)
+    worker.perform(registry.id, model[:id], true)
+    assert_equal identifier, package.reload.metadata.fetch("huggingface_id")
+
+    stub_request(:get, url).to_return(body: model.merge(likes: 42).to_json)
+    worker.perform(registry.id, model[:id], true)
+    assert_equal identifier, package.reload.metadata.fetch("huggingface_id")
+    assert_equal 42, package.metadata.fetch("likes")
+    assert_equal model[:sha], package.versions.sole.number
+  end
+
   test "sync_package records base models as dependencies of the current revision" do
     registry = Registry.create!(default: true, name: "Hugging Face deps", url: "https://huggingface.co", ecosystem: "huggingface")
     stub_request(:get, "https://huggingface.co/api/models/unsloth/Qwen3-8B-GGUF")
