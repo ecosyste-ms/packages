@@ -85,6 +85,19 @@ class ClickhouseDependentReadsTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "name sorting needs an explicit ClickHouse override even for enabled registries" do
+    ENV["CLICKHOUSE_DEPENDENTS_REGISTRIES"] = "*"
+    with_repository_stats do |path|
+      get path, params: {sort: "name", order: "asc"}
+      assert_equal "postgresql", response.headers["X-Source"]
+      get path, params: {sort: "name", order: "asc", latest: false, per_page: 2, clickhouse: true}
+      assert_equal "clickhouse", response.headers["X-Source"]
+      assert_equal %w[first missing], response.parsed_body.pluck("name")
+      get path, params: {sort: "name", clickhouse: true}
+      assert_equal %w[second first], response.parsed_body.pluck("name")
+    end
+  end
+
   test "ascending sorts use package IDs for ties and put missing values last" do
     with_repository_stats do |path|
       %w[dependent_repos_count dependent_packages_count maintainers_count versions_count
@@ -133,6 +146,7 @@ class ClickhouseDependentReadsTest < ActionDispatch::IntegrationTest
         SELECT 'ranked' AS section, target, source, max(current_edge) AS current_edge,
                if(source = #{@a.id}, 40, if(source = #{@b.id}, 20, NULL)) AS downloads,
                if(source = #{missing.id}, NULL, source) AS dependent_repos_count,
+               multiIf(source = #{@a.id}, 'first', source = #{@b.id}, 'second', 'missing') AS source_name,
                source AS versions_count, source AS maintainers_count, source AS by_count,
                source AS docker_downloads_count, source AS docker_dependents_count,
                toDateTime64('2026-01-01 00:00:00.123456', 6, 'UTC') + toIntervalMicrosecond(source - #{@a.id}) AS created_at,

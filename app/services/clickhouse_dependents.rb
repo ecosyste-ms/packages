@@ -17,7 +17,10 @@ class ClickhouseDependents < ClickhouseReader
 
   def self.page_options(params, html:)
     sort = params[:sort].presence
-    if sort
+    # ICU and PostgreSQL's libc locale order punctuation differently.
+    if sort == "name" && params[:clickhouse] == "true"
+      sort = :name
+    elsif sort
       return unless sort.is_a?(String) && SORTS.key?(sort.to_sym)
       sort = sort.to_sym
     elsif params[:order].present?
@@ -84,6 +87,7 @@ class ClickhouseDependents < ClickhouseReader
 
   def ordering(sort, ascending)
     return "source" if sort == :id
+    return "source_name #{ascending ? 'ASC' : 'DESC'} NULLS LAST COLLATE 'en_US', source" if sort == :name
     return "released DESC NULLS FIRST, source" if sort == :default_release
 
     "#{SORTS.fetch(sort)} #{ascending ? 'ASC' : 'DESC'} NULLS LAST, source"

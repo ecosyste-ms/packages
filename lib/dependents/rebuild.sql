@@ -15,13 +15,13 @@ SETTINGS optimize_aggregation_in_order = 1;
 
 INSERT INTO rebuild_data (section, target, source, current_edge, downloads, released, by_count,
     created_at, updated_at, versions_count, maintainers_count, dependent_repos_count,
-    docker_downloads_count, docker_dependents_count)
+    docker_downloads_count, docker_dependents_count, source_name)
 SELECT 'ranked', e.target, e.source, e.active, p.downloads, p.released, p.historical,
        p.created_at, p.updated_at, p.versions_count, p.maintainers_count, p.dependent_repos_count,
-       p.docker_downloads_count, p.docker_dependents_count
+       p.docker_downloads_count, p.docker_dependents_count, p.name
 FROM (SELECT target, source, max(current_edge) AS active FROM rebuild_data
       WHERE section = 'edges' GROUP BY target, source) AS e
-INNER JOIN (SELECT id, downloads, released, historical, created_at, updated_at, versions_count,
+INNER JOIN (SELECT id, name, downloads, released, historical, created_at, updated_at, versions_count,
                    maintainers_count, dependent_repos_count, docker_downloads_count, docker_dependents_count
             FROM rebuild_catalog
             INNER JOIN (SELECT target AS id, historical FROM rebuild_data WHERE section = 'counts') AS counts USING (id)) AS p

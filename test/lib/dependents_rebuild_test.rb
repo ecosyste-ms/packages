@@ -52,10 +52,10 @@ class DependentsRebuildTest < ActiveSupport::TestCase
     SQL
     query = <<~SQL
       SELECT source, created_at, updated_at, downloads, dependent_repos_count, maintainers_count,
-             versions_count, docker_downloads_count, docker_dependents_count
+             versions_count, docker_downloads_count, docker_dependents_count, source_name
       FROM rebuild_data WHERE section = 'ranked' AND target = 2 FORMAT TabSeparated
     SQL
-    assert_equal ["1\t2025-01-02 00:00:00.123456\t2026-01-02 00:00:00.654321\t1000\t0\t\\N\t3\t4000000000\t5"],
+    assert_equal ["1\t2025-01-02 00:00:00.123456\t2026-01-02 00:00:00.654321\t1000\t0\t\\N\t3\t4000000000\t5\tclient"],
       rebuild_rows(fixture, query)
   end
 

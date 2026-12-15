@@ -39,7 +39,7 @@ CREATE TABLE rebuild_data (
     created_at DateTime64(6), updated_at DateTime64(6), versions_count Int32,
     maintainers_count Nullable(Int32), dependent_repos_count Nullable(Int32),
     docker_downloads_count Nullable(Int64), docker_dependents_count Nullable(Int32),
-    released Nullable(DateTime64(6)), by_count UInt64,
+    released Nullable(DateTime64(6)), by_count UInt64, source_name Nullable(String),
     registry_id Nullable(Int32), stored_count Nullable(Int32), counted_at DateTime('UTC')
 ) ENGINE = MergeTree PARTITION BY section ORDER BY (section, target, source, kind)
 SETTINGS allow_nullable_key = 1;
