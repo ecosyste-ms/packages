@@ -84,8 +84,47 @@ module Ecosystem
       metadata = fetch_package_metadata(package.name)
       return "removed" if metadata == false
       return false if metadata.nil?
+      return :skip unless current_model?(package, map_package_metadata(metadata))
 
       nil
+    end
+
+    def current_model?(package, data)
+      return false unless data && package.name == data[:name]
+
+      stored = package.metadata.to_h["huggingface_id"]
+      incoming = data.dig(:metadata, :huggingface_id)
+      stored.blank? || incoming.blank? || stored == incoming
+    end
+
+    def with_package_sync_lock(_metadata, &block)
+      Package.transaction(&block)
+    end
+
+    def after_package_sync(&block)
+      ActiveRecord.after_all_transactions_commit(&block)
+    end
+
+    def package_for_sync(requested, data)
+      canonical = data.fetch(:name)
+      records = registry.packages.where(name: [requested, canonical]).order(:id).lock.index_by(&:name)
+      source = records[requested]
+      target = records[canonical]
+      if requested != canonical && (source || target)
+        return if source && target
+
+        identifier = data.dig(:metadata, :huggingface_id)
+        return unless identifier.is_a?(String) && identifier.present?
+        package = source || target
+        return unless package.metadata.to_h["huggingface_id"] == identifier
+
+        package.name = canonical
+        return package
+      end
+
+      return registry.packages.new(name: canonical) unless target
+
+      target if current_model?(target, data)
     end
 
     def all_package_names

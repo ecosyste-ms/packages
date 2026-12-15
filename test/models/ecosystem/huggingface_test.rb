@@ -195,6 +195,112 @@ class HuggingfaceTest < ActiveSupport::TestCase
     assert_equal model[:sha], package.versions.sole.number
   end
 
+  test "a model transfer preserves the package, revisions and dependencies through the scheduled worker" do
+    registry = @registry.tap(&:save!)
+    old_name = "facebook/esmfold_v1"
+    new_name = "biohub/esmfold_v1"
+    identifier = "6361644e19e7e4bf45733f2a"
+    original = sync_model(registry, old_name, identifier)
+    revision = original.versions.sole
+    dependency = revision.dependencies.sole
+    redirect_model(old_name, new_name, identifier)
+
+    SyncPackageByIdWorker.new.perform(registry.id, original.id)
+
+    assert_equal new_name, original.reload.name
+    assert_equal "biohub", original.namespace
+    assert_equal identifier, original.metadata["huggingface_id"]
+    assert_equal ["a" * 40, "b" * 40], original.versions.order(:number).pluck(:number)
+    assert_equal dependency.id, revision.reload.dependencies.sole.id
+    assert_equal original.id, registry.packages.sole.id
+    assert_equal "pkg:huggingface/biohub/esmfold_v1", original.purl
+  end
+
+  test "a case-only rename keeps the package ID and is idempotent" do
+    registry = @registry.tap(&:save!)
+    old_name = "Comfy-Org/flux1-dev"
+    new_name = "Comfy-Org/Flux-1-Dev"
+    original = sync_model(registry, old_name, "model-id")
+    redirect_model(old_name, new_name, "model-id")
+
+    2.times { SyncPackageWorker.new.perform(registry.id, old_name, true) }
+
+    assert_equal new_name, original.reload.name
+    assert_equal 2, original.versions.count
+    assert_equal original.id, registry.packages.sole.id
+  end
+
+  test "missing and conflicting IDs never transfer a model or attach unrelated revisions" do
+    registry = @registry.tap(&:save!)
+    [[nil, "incoming"], ["original", nil], ["original", "different"]].each_with_index do |(stored, incoming), i|
+      old_name = "old/model#{i}"
+      new_name = "new/model#{i}"
+      original = sync_model(registry, old_name, stored)
+      before = original.attributes
+      redirect_model(old_name, new_name, incoming)
+
+      SyncPackageWorker.new.perform(registry.id, old_name, true)
+      UpdateVersionsWorker.new.perform(original.id)
+      SyncPackageByIdWorker.new.perform(registry.id, original.id)
+
+      assert_equal before, original.reload.attributes
+      assert_equal "a" * 40, original.versions.sole.number
+      refute registry.packages.exists?(name: new_name)
+    end
+  end
+
+  test "a reused name cannot replace an existing model ID" do
+    registry = @registry.tap(&:save!)
+    original = sync_model(registry, "owner/tool", "first")
+    before = original.attributes
+    stub_request(:get, "https://huggingface.co/api/models/owner/tool")
+      .to_return(body: { id: original.name, _id: "second", sha: "b" * 40 }.to_json)
+
+    SyncPackageWorker.new.perform(registry.id, original.name, true)
+    UpdateVersionsWorker.new.perform(original.id)
+
+    assert_equal before, original.reload.attributes
+    assert_equal "a" * 40, original.versions.sole.number
+  end
+
+  test "an occupied destination leaves both packages untouched" do
+    registry = @registry.tap(&:save!)
+    original = sync_model(registry, "first/tool", "same-id")
+    target = sync_model(registry, "second/tool", "same-id")
+    before = [original.attributes, target.attributes]
+    redirect_model(original.name, target.name, "same-id")
+
+    SyncPackageWorker.new.perform(registry.id, original.name, true)
+
+    assert_equal before, [original.reload.attributes, target.reload.attributes]
+    assert_equal [1, 1], [original.versions.count, target.versions.count]
+  end
+
+  test "access failures do not rename or delete a model" do
+    registry = @registry.tap(&:save!)
+    original = sync_model(registry, "owner/tool", "first")
+    revision = original.versions.sole
+    [401, 404].each do |status|
+      stub_request(:get, "https://huggingface.co/api/models/owner/tool").to_return(status: status)
+      SyncPackageWorker.new.perform(registry.id, original.name, true)
+      assert_equal "owner/tool", original.reload.name
+      assert_equal revision.id, original.versions.sole.id
+    end
+  end
+
+  def sync_model(registry, name, identifier)
+    model = { id: name, _id: identifier, sha: "a" * 40, tags: ["base_model:example/base"] }
+    stub_request(:get, "https://huggingface.co/api/models/#{name}").to_return(body: model.compact.to_json)
+    SyncPackageWorker.new.perform(registry.id, name, true)
+    registry.packages.find_by!(name: name)
+  end
+
+  def redirect_model(old_name, new_name, identifier)
+    url = "https://huggingface.co/api/models/#{new_name}"
+    stub_request(:get, "https://huggingface.co/api/models/#{old_name}").to_return(status: 307, headers: { "Location" => url })
+    stub_request(:get, url).to_return(body: { id: new_name, _id: identifier, sha: "b" * 40 }.compact.to_json)
+  end
+
   test "sync_package records base models as dependencies of the current revision" do
     registry = Registry.create!(default: true, name: "Hugging Face deps", url: "https://huggingface.co", ecosystem: "huggingface")
     stub_request(:get, "https://huggingface.co/api/models/unsloth/Qwen3-8B-GGUF")

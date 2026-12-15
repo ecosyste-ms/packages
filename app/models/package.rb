@@ -526,6 +526,10 @@ class Package < ApplicationRecord
     package_metadata = ecosystem.package_metadata(name)
     return ecosystem.handle_missing_package(name) unless package_metadata
     ecosystem.with_package_sync_lock(package_metadata) do
+      if ecosystem.is_a?(Ecosystem::Huggingface)
+        lock!
+        return unless ecosystem.current_model?(self, package_metadata)
+      end
       if ecosystem.is_a?(Ecosystem::Packagist)
         update!(status: package_metadata.fetch(:status), metadata: metadata.to_h.except('packagist_removed_at').merge(package_metadata.fetch(:metadata).slice('malware', 'packagist_snapshot', 'abandoned')))
       end
@@ -608,6 +612,8 @@ class Package < ApplicationRecord
     return registry.sync_package(name, force: true) if registry.ecosystem_instance.is_a?(Ecosystem::Packagist)
 
     result = registry.ecosystem_instance.check_status(self)
+    return if result == :skip
+
     if result == false
       update_columns(last_synced_at: Time.now)
     else
