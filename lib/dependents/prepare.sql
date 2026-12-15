@@ -1,11 +1,12 @@
 CREATE TABLE rebuild_catalog ENGINE = MergeTree ORDER BY id AS
 SELECT p.id AS id, p.registry_id AS registry_id, p.name AS name, p.downloads AS downloads,
+       p.dependent_packages_count AS stored_count,
        p.latest_release_published_at AS released, lowerUTF8(ifNull(r.ecosystem, '')) AS eco,
        -- Unchanged TOASTed metadata can be absent from a replicated update.
        multiIf(eco = 'pypi', replaceRegexpAll(lowerUTF8(p.name), '[-_.]+', '-'),
                eco = 'swiftpm' AND match(p.name, '(?i)^github[.]com/[^/]+/[^/]+$'), lowerUTF8(p.name),
                '') AS alias_name
-FROM (SELECT id, registry_id, name, downloads, latest_release_published_at
+FROM (SELECT id, registry_id, name, downloads, latest_release_published_at, dependent_packages_count
       FROM {snapshot:Identifier}.packages FINAL WHERE _peerdb_is_deleted = 0) AS p
 LEFT JOIN (SELECT id, ecosystem FROM {snapshot:Identifier}.registries FINAL WHERE _peerdb_is_deleted = 0) AS r
 ON p.registry_id = r.id;
@@ -31,6 +32,7 @@ CREATE TABLE rebuild_data (
     section Enum8('edges' = 1, 'counts' = 2, 'ranked' = 3),
     target Int64, source Int64, kind LowCardinality(Nullable(String)), current_edge UInt8,
     historical UInt64, current_count UInt64, downloads Nullable(Int64),
-    released Nullable(DateTime64(6)), by_count UInt64
+    released Nullable(DateTime64(6)), by_count UInt64,
+    stored_count Nullable(Int32), counted_at DateTime('UTC')
 ) ENGINE = MergeTree PARTITION BY section ORDER BY (section, target, source, kind)
 SETTINGS allow_nullable_key = 1;

@@ -40,6 +40,10 @@ class DependentCountPublisher
     rows = ClickhouseDependents.query(<<~SQL, low: low, high: high)
       SELECT id, historical FROM all_counts WHERE id BETWEEN {low:UInt64} AND {high:UInt64}
     SQL
+    differences(packages, rows, groups)
+  end
+
+  def differences(packages, rows, groups)
     counts = rows.to_h do |row|
       count = Integer(row.fetch("historical"))
       raise "invalid dependent count" unless count.between?(0, 2_147_483_647)
