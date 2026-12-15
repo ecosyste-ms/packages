@@ -84,7 +84,7 @@ module Ecosystem
       metadata = fetch_package_metadata(package.name)
       return "removed" if metadata == false
       return false if metadata.nil?
-      return :skip unless current_model?(package, map_package_metadata(metadata))
+      return false unless current_model?(package, map_package_metadata(metadata))
 
       nil
     end
@@ -97,8 +97,16 @@ module Ecosystem
       stored.blank? || incoming.blank? || stored == incoming
     end
 
-    def with_package_sync_lock(_metadata, &block)
-      Package.transaction(&block)
+    def with_package_sync_lock(data)
+      Package.transaction do
+        # A new name has no row to lock until the first sync commits.
+        if (key = data.dig(:metadata, :normalized_name))
+          connection = Package.connection
+          lock = connection.quote("huggingface:#{registry.id}:#{key}")
+          connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(#{lock}, 0))")
+        end
+        yield
+      end
     end
 
     def after_package_sync(&block)
@@ -110,21 +118,31 @@ module Ecosystem
       records = registry.packages.where(name: [requested, canonical]).order(:id).lock.index_by(&:name)
       source = records[requested]
       target = records[canonical]
-      if requested != canonical && (source || target)
-        return if source && target
+      return skip_sync(source) if source && target && source != target
+      return skip_sync(target) if target && !current_model?(target, data)
 
-        identifier = data.dig(:metadata, :huggingface_id)
-        return unless identifier.is_a?(String) && identifier.present?
-        package = source || target
-        return unless package.metadata.to_h["huggingface_id"] == identifier
+      package = source || target
+      identifier = data.dig(:metadata, :huggingface_id)
+      if (key = data.dig(:metadata, :normalized_name))
+        return target if target && target.metadata.to_h["huggingface_id"] == identifier
 
-        package.name = canonical
-        return package
+        matches = registry.packages.where("metadata->>'normalized_name' = ?", key).limit(2).lock.to_a
+        return skip_sync(package) if matches.size > 1
+        return skip_sync(package) if package && matches.any? && matches.first != package
+
+        package ||= matches.first
       end
+      return registry.packages.new(name: canonical) unless package
+      return package if package.name == canonical
+      return skip_sync(package) unless identifier && package.metadata.to_h["huggingface_id"] == identifier
 
-      return registry.packages.new(name: canonical) unless target
+      package.name = canonical
+      package
+    end
 
-      target if current_model?(target, data)
+    def skip_sync(package)
+      package&.update_columns(last_synced_at: Time.current)
+      nil
     end
 
     def all_package_names
@@ -172,6 +190,7 @@ module Ecosystem
       return false if name.blank?
 
       namespace = name.split("/", 2).first if name.include?("/")
+      identifier = model["_id"].presence if model["_id"].is_a?(String)
 
       {
         name: name,
@@ -182,7 +201,8 @@ module Ecosystem
         downloads_period: "last-month",
         versions: [model],
         metadata: {
-          huggingface_id: model["_id"].presence,
+          huggingface_id: identifier,
+          normalized_name: identifier && "hf:#{identifier}",
           author: model["author"],
           created_at: model["createdAt"],
           last_modified: model["lastModified"],
@@ -199,7 +219,7 @@ module Ecosystem
     end
 
     def merge_existing_metadata(existing, metadata)
-      existing.slice("huggingface_id").merge(metadata)
+      existing.slice("huggingface_id", "normalized_name").merge(metadata)
     end
 
     def dependencies_metadata(_name, version, package)

@@ -612,8 +612,6 @@ class Package < ApplicationRecord
     return registry.sync_package(name, force: true) if registry.ecosystem_instance.is_a?(Ecosystem::Packagist)
 
     result = registry.ecosystem_instance.check_status(self)
-    return if result == :skip
-
     if result == false
       update_columns(last_synced_at: Time.now)
     else
