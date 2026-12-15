@@ -143,6 +143,7 @@ module Ecosystem
         downloads_period: "last-month",
         versions: [model],
         metadata: {
+          huggingface_id: model["_id"].presence,
           author: model["author"],
           created_at: model["createdAt"],
           last_modified: model["lastModified"],
@@ -156,6 +157,10 @@ module Ecosystem
           files: Array(model["siblings"]).filter_map { |file| file["rfilename"] }.presence
         }.compact
       }
+    end
+
+    def merge_existing_metadata(existing, metadata)
+      existing.slice("huggingface_id").merge(metadata)
     end
 
     def dependencies_metadata(_name, version, package)
