@@ -20,6 +20,16 @@ jobs:
       contents: read
 
     services:
+      clickhouse:
+        image: clickhouse/clickhouse-server:26.8.64.6@sha256:f490c33d873962c6f0cd5284ae35cb4f1672d7509098d75870d79909f61a2f92
+        env:
+          CLICKHOUSE_SKIP_USER_SETUP: "1"
+        ports: ["127.0.0.1:8123:8123"]
+        options: >-
+          --health-cmd "clickhouse-client --query 'SELECT 1'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
       postgres:
         image: postgres:14@sha256:ca25035f7e6f74552655a1c5e4a9eb21f85e9d316f1f70371f790ef70095dd58
         env:
@@ -78,10 +88,19 @@ jobs:
 
       - name: Run tests
         env:
+          CLICKHOUSE_TEST_URL: http://127.0.0.1:8123
+          CLICKHOUSE_CONTAINER: ${{ job.services.clickhouse.id }}
+          CLICKHOUSE_BIN: ${{ runner.temp }}/clickhouse
           RAILS_ENV: test
           POSTGRES_DB: packages_test
           POSTGRES_USER: packages
           POSTGRES_PASSWORD: postgres
           POSTGRES_HOST: localhost
           POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
-        run: bundle exec rake db:schema:load test
+        run: |
+          cat > "$CLICKHOUSE_BIN" <<'SH'
+          #!/bin/sh
+          exec docker exec -i "$CLICKHOUSE_CONTAINER" clickhouse "$@"
+          SH
+          chmod +x "$CLICKHOUSE_BIN"
+          bundle exec rake db:schema:load test
