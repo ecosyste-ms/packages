@@ -14,7 +14,7 @@ module PackagistErrorReporting
   end
 
   def self.retries_exhausted(job, error)
-    return unless error.is_a?(Ecosystem::Packagist::RetryableError)
+    return unless error.is_a?(Ecosystem::Packagist::RetryableError) || error.is_a?(Ecosystem::Ollama::RegistryConflict)
 
     failure = RetriesExhausted.new("#{job['class']} exhausted retries: #{error.message}")
     failure.set_backtrace(error.backtrace)
