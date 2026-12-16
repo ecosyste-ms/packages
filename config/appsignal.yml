@@ -20,5 +20,6 @@ production:
     - Pagy::VariableError
     - Pagy::OverflowError 
     - ActiveRecord::StatementInvalid
-    - ActionDispatch::Http::MimeNegotiation::InvalidType 
+    - Ecosystem::Ollama::RegistryConflict
+    - ActionDispatch::Http::MimeNegotiation::InvalidType
     - ActionController::BadRequest

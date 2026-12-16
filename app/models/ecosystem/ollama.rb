@@ -7,6 +7,8 @@ module Ecosystem
     NAME_FORMAT = /\A[a-z0-9][a-z0-9._-]*\z/i
     PULL_MULTIPLIERS = { "K" => 1_000, "M" => 1_000_000, "B" => 1_000_000_000 }.freeze
 
+    class RegistryConflict < RuntimeError; end
+
     def self.purl_type
       "oci"
     end
@@ -182,6 +184,7 @@ module Ecosystem
     def fetch_manifest(name, tag)
       response = request(blob_url(name, "manifests", tag), headers: { "Accept" => "application/vnd.docker.distribution.manifest.v2+json" })
       return nil if response.status == 404
+      raise RegistryConflict, "Ollama registry returned 409 for #{name}:#{tag}" if response.status == 409
       raise "Ollama registry returned #{response.status} for #{name}:#{tag}" unless response.success?
 
       { "digest" => "sha256:#{Digest::SHA256.hexdigest(response.body)}", "manifest" => Oj.load(response.body) }

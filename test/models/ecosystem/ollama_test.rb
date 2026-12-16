@@ -199,5 +199,27 @@ class OllamaTest < ActiveSupport::TestCase
 
     error = assert_raises(RuntimeError) { registry.sync_package("all-minilm") }
     assert_match "503 for all-minilm:l12", error.message
+    assert_instance_of RuntimeError, error
+  end
+
+  test "a 409 for a manifest raises an ignored error through the sync worker and stores nothing" do
+    stub_model
+    stub_request(:get, "https://registry.ollama.ai/v2/library/all-minilm/manifests/l12").to_return(status: 409)
+    registry = Registry.create!(default: true, name: "ollama.com", url: "https://ollama.com", ecosystem: "ollama")
+
+    error = assert_raises(Ecosystem::Ollama::RegistryConflict) { SyncPackageWorker.new.perform(registry.id, "all-minilm") }
+
+    assert_match "409 for all-minilm:l12", error.message
+    assert_includes YAML.load_file(Rails.root.join("config/appsignal.yml")).fetch("production").fetch("ignore_errors"), error.class.name
+    assert_empty Version.all
+  end
+
+  test "a 409 that outlasts the retries is reported once the job dies" do
+    job = { "class" => "SyncPackageWorker", "jid" => "abc", "retry_count" => 24, "args" => [1, "all-minilm"] }
+    Appsignal.expects(:send_error).with do |error|
+      error.is_a?(PackagistErrorReporting::RetriesExhausted) && error.message.include?("409 for all-minilm:l12")
+    end
+
+    PackagistErrorReporting.retries_exhausted(job, Ecosystem::Ollama::RegistryConflict.new("Ollama registry returned 409 for all-minilm:l12"))
   end
 end
