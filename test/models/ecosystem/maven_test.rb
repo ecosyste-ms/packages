@@ -268,6 +268,23 @@ class MavenTest < ActiveSupport::TestCase
     assert_equal recent_packages, []
   end
 
+  test 'recent archetypes are matched by registry, package name and version' do
+    registry = Registry.create!(name: 'catalog', url: 'https://catalog.example.org', ecosystem: 'maven',
+                                metadata: { 'archetype_catalog' => true })
+    other = Registry.create!(name: 'other', url: 'https://other.example.org', ecosystem: 'maven')
+    registry.packages.create!(name: 'org.example:current', ecosystem: 'maven').versions.create!(number: '1')
+    registry.packages.create!(name: 'org.example:updated', ecosystem: 'maven').versions.create!(number: '2')
+    other.packages.create!(name: 'org.example:updated', ecosystem: 'maven').versions.create!(number: '1')
+
+    entries = %w[current updated new].map do |artifact|
+      "<archetype><groupId>org.example</groupId><artifactId>#{artifact}</artifactId><version>1</version></archetype>"
+    end
+    stub_request(:get, "#{registry.url}/archetype-catalog.xml")
+      .to_return(body: "<archetype-catalog><archetypes>#{entries.join}</archetypes></archetype-catalog>")
+
+    assert_equal %w[org.example:updated org.example:new], registry.recently_updated_package_names
+  end
+
   test 'apache_all_package_names_with_archetype_catalog' do
     apache_registry = Registry.new(default: true, name: 'repository.apache.org-releases', url: 'https://repository.apache.org/content/repositories/releases', ecosystem: 'maven', metadata: { 'archetype_catalog' => true })
     apache_ecosystem = Ecosystem::Maven.new(apache_registry)
