@@ -209,13 +209,61 @@ class OpamTest < ActiveSupport::TestCase
     assert_equal 'https://github.com/ocaml/ocaml', package.repository_url
   end
 
-  test 'a missing raw manifest aborts import rather than using flattened API dependencies' do
+  test 'a version whose manifest is missing everywhere is skipped and the rest of the package syncs' do
     stub_request(:post, 'https://ocaml.org/graphql').to_return(status: 200, body: @response.to_json)
     stub_request(:get, 'https://opam.ocaml.org/packages/lwt/lwt.5.9.2/opam').to_return(status: 404)
-    stub_request(:get, 'https://raw.githubusercontent.com/ocaml/opam-repository-archive/main/packages/lwt/lwt.5.9.2/opam').to_return(status: 404)
+    stub_request(:get, "#{Ecosystem::Opam::ARCHIVE_RAW_URL}/packages/lwt/lwt.5.9.2/opam").to_return(status: 404)
+
+    package = @registry.sync_package('lwt').reload
+
+    assert_equal %w[5.10.1 6.1.2], package.versions.pluck(:number).sort
+    assert_equal '6.1.2', package.latest_release_number
+    assert package.versions.find_by!(number: '6.1.2').dependencies.any?
+  end
+
+  test 'a missing version that the archive index still lists is skipped' do
+    stub_archive_index('lwt' => ['5.9.2'])
+    stub_request(:post, 'https://ocaml.org/graphql').to_return(status: 200, body: @response.to_json)
+    stub_request(:get, 'https://opam.ocaml.org/packages/lwt/lwt.5.9.2/opam').to_return(status: 404)
+    stub_request(:get, "#{Ecosystem::Opam::ARCHIVE_RAW_URL}/packages/lwt/lwt.5.9.2/opam").to_return(status: 404)
+
+    package = @registry.sync_package('lwt').reload
+
+    assert_equal %w[5.10.1 6.1.2], package.versions.pluck(:number).sort
+  end
+
+  test 'a skipped current version does not mark the package as archived' do
+    stub_archive_index('lwt' => %w[5.9.2 5.10.1])
+    %w[5.9.2 5.10.1].each { |number| stub_archived_manifest(number, file_fixture("opam/lwt.#{number}.opam").read) }
+    @response['data']['packageByVersions']['packages'].select! { |version| version['version'] == '6.1.2' }
+    stub_request(:post, 'https://ocaml.org/graphql').to_return(status: 200, body: @response.to_json)
+    stub_request(:get, 'https://opam.ocaml.org/packages/lwt/lwt.6.1.2/opam').to_return(status: 404)
+    stub_request(:get, "#{Ecosystem::Opam::ARCHIVE_RAW_URL}/packages/lwt/lwt.6.1.2/opam").to_return(status: 404)
+
+    package = @registry.sync_package('lwt').reload
+
+    assert_equal %w[5.10.1 5.9.2], package.versions.pluck(:number).sort
+    assert_equal false, package.metadata['archived']
+  end
+
+  test 'a package whose manifests are all missing is not imported' do
+    stub_request(:post, 'https://ocaml.org/graphql').to_return(status: 200, body: @response.to_json)
+    %w[5.9.2 5.10.1 6.1.2].each do |number|
+      stub_request(:get, "https://opam.ocaml.org/packages/lwt/lwt.#{number}/opam").to_return(status: 404)
+      stub_request(:get, "#{Ecosystem::Opam::ARCHIVE_RAW_URL}/packages/lwt/lwt.#{number}/opam").to_return(status: 404)
+    end
 
     assert_no_difference ['Package.count', 'Version.count'] do
-      assert_raises(RuntimeError) { @registry.sync_package('lwt') }
+      assert_raises(Ecosystem::Opam::PackageNotFound) { @registry.sync_package('lwt') }
+    end
+  end
+
+  test 'an unavailable manifest still aborts import' do
+    stub_request(:post, 'https://ocaml.org/graphql').to_return(status: 200, body: @response.to_json)
+    stub_request(:get, 'https://opam.ocaml.org/packages/lwt/lwt.5.9.2/opam').to_return(status: 503)
+
+    assert_no_difference ['Package.count', 'Version.count'] do
+      assert_raises(Ecosystem::Opam::ManifestUnavailable) { @registry.sync_package('lwt') }
     end
   end
 
