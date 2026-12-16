@@ -128,6 +128,11 @@ module Ecosystem
         @minimum_metadata_time = action.fetch('time') if action['type'] == 'delete'
       elsif action.fetch('package').end_with?('~dev')
         response = request("https://repo.packagist.org/p2/#{name}~dev.json")
+        if response.status == 404 && package_deleted?(name)
+          @package_not_found = true
+          @deletion_time = action.fetch('time')
+          return handle_missing_package(name)
+        end
         check_metadata_response(response, "Development metadata for #{name}")
         verify_metadata_time(response.headers['last-modified'], action.fetch('time'), name: "#{name}~dev")
       else
@@ -137,6 +142,12 @@ module Ecosystem
       retry_metadata("Failed to sync Packagist package #{name}") unless result || @package_not_found
     ensure
       @minimum_metadata_time = @tagged_response = @handling_metadata_change = @deletion_time = nil
+    end
+
+    # Deleted packages have neither tagged metadata nor a package page.
+    def package_deleted?(name)
+      request("https://repo.packagist.org/p2/#{name}.json").status == 404 &&
+        request("https://packagist.org/packages/#{name}.json").status == 404
     end
 
     def verify_metadata_time(last_modified, minimum, name:)
