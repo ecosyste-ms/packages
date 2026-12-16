@@ -35,7 +35,7 @@ module Ecosystem
     def metadata_changes(cursor)
       response = request("https://packagist.org/metadata/changes.json?since=#{cursor}")
       check_metadata_response(response, 'Metadata changes')
-      data = JSON.parse(response.body)
+      data = parse_metadata_json(response.body, 'Metadata changes')
       timestamp = data.fetch('timestamp')
       raise 'Invalid metadata changes cursor' unless timestamp.is_a?(Integer) && timestamp >= cursor
       actions = data.fetch('actions')
@@ -148,6 +148,13 @@ module Ecosystem
     def retry_metadata(message)
       Rails.logger.warn(message)
       raise RetryableError, message
+    end
+
+    # Packagist sometimes serves an HTML page with a success status
+    def parse_metadata_json(body, context)
+      JSON.parse(body)
+    rescue JSON::ParserError
+      retry_metadata("#{context} was not valid JSON")
     end
 
     def check_metadata_response(response, context)
@@ -294,7 +301,7 @@ module Ecosystem
         response = request("https://packagist.org/packages/#{name}.json")
         raise PackageNotFound, "Package metadata for #{name} returned HTTP 404" if response.status == 404
         check_metadata_response(response, "Package metadata for #{name}")
-        data = JSON.parse(response.body).fetch('package')
+        data = parse_metadata_json(response.body, "Package metadata for #{name}").fetch('package')
         data.except('versions').merge('package_version' => data.fetch('versions').values.first)
       end
     end
@@ -355,7 +362,7 @@ module Ecosystem
     end
 
     def parse_tagged_metadata(body, name)
-      data = JSON.parse(body)
+      data = parse_metadata_json(body, "Tagged metadata for #{name}")
       {'versions' => expand_tagged_versions(data, name), 'malware' => malware_flags(data)}
     end
 

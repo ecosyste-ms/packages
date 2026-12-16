@@ -68,9 +68,11 @@ class PackagistWarningsTest < ActiveSupport::TestCase
     assert_not_requested(:head, %r{packagist.org})
   end
 
-  test 'malformed enrichment is an actionable error rather than a failed sync result' do
-    stub_request(:get, 'https://packagist.org/packages/psr/log.json').to_return(body: 'invalid json')
-    assert_raises(JSON::ParserError) { perform('by_id') }
+  test 'malformed enrichment is a retryable error rather than a failed sync result' do
+    stub_request(:get, 'https://packagist.org/packages/psr/log.json').to_return(body: '<!DOCTYPE html><html></html>')
+    error = assert_raises(Ecosystem::Packagist::RetryableError) { perform('by_id') }
+    assert_ignored(error)
+    assert_equal 'Package metadata for psr/log was not valid JSON', error.message
     assert_not_requested(:head, %r{packagist.org})
     assert_equal [@version.id], @package.versions.pluck(:id)
   end

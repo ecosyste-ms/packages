@@ -235,7 +235,7 @@ class PackagistTest < ActiveSupport::TestCase
   test 'sync worker rejects invalid p2 snapshots without caching them' do
     registry = packagist_sync_registry
     invalid = [
-      ['not json', JSON::ParserError],
+      ['not json', Ecosystem::Packagist::RetryableError],
       [{packages: {}}, KeyError],
       [{packages: {'psr/log' => {}}}, RuntimeError],
       [{packages: {'psr/log' => [{'version' => ''}]}}, RuntimeError],
@@ -268,7 +268,7 @@ class PackagistTest < ActiveSupport::TestCase
     assert_equal synced_at, package.reload.last_synced_at
 
     request.to_return(status: 200, body: 'not json')
-    assert_raises(JSON::ParserError) { SyncPackageByIdWorker.new.perform(registry.id, package.id) }
+    assert_raises(Ecosystem::Packagist::RetryableError) { SyncPackageByIdWorker.new.perform(registry.id, package.id) }
     assert_equal synced_at, package.reload.last_synced_at
     assert_equal next_sync_at, package.next_sync_at
     assert_equal 'active', package[:status]
