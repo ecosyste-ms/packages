@@ -1,7 +1,9 @@
 class NamespacesController < ApplicationController
+  include NamespaceReads
+
   def index
     @registry = Registry.find_by_name!(params[:registry_id])
-    @pagy, @namespaces = pagy_array(@registry.packages.where.not(namespace: nil).group(:namespace).order('COUNT(id) desc').count.to_a)
+    @pagy, @namespaces = namespace_page
   end
 
   def show
