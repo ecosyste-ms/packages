@@ -18,7 +18,8 @@ module PackagistErrorReporting
 
     failure = RetriesExhausted.new("#{job['class']} exhausted retries: #{error.message}")
     failure.set_backtrace(error.backtrace)
-    Appsignal.report_error(failure) do |transaction|
+    # report_error would add to the job's open transaction, which AppSignal then reports once per error
+    Appsignal.send_error(failure) do |transaction|
       transaction.set_action("#{job['class']}#perform")
       transaction.set_namespace('background')
       transaction.add_tags(job_id: job['jid'], retry_count: job['retry_count'])

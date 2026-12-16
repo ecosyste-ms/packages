@@ -103,20 +103,21 @@ class PackagistWarningsTest < ActiveSupport::TestCase
     retryer = Sidekiq::JobRetry.new(config)
     worker = SyncPackagistChangeWorker.new
     job = {'class' => worker.class.name, 'args' => [@registry.id, @action], 'jid' => SecureRandom.hex(12), 'retry' => 1, 'queue' => 'critical'}
-    Appsignal.expects(:report_error).never
+    Appsignal.expects(:send_error).never
 
     assert_raises(Sidekiq::JobRetry::Handled) { retryer.local(worker, job.to_json, 'critical') { worker.perform(*job['args']) } }
     retry_job = Sidekiq::RetrySet.new.find_job(job['jid'])
     assert retry_job
     assert_equal 'Ecosystem::Packagist::RetryableError', retry_job['error_class']
     assert_equal 0, retry_job['retry_count']
-    Appsignal.unstub(:report_error)
+    Appsignal.unstub(:send_error)
+    Appsignal.expects(:report_error).never
     transaction = mock
     transaction.expects(:set_action).with('SyncPackagistChangeWorker#perform')
     transaction.expects(:set_namespace).with('background')
     transaction.expects(:add_tags).with(job_id: job['jid'], retry_count: 1)
     transaction.expects(:add_function_parameters)
-    Appsignal.expects(:report_error).with { |error| error.is_a?(PackagistErrorReporting::RetriesExhausted) && error.message.include?('psr/log') }.yields(transaction)
+    Appsignal.expects(:send_error).with { |error| error.is_a?(PackagistErrorReporting::RetriesExhausted) && error.message.include?('psr/log') }.yields(transaction)
     assert_raises(Sidekiq::JobRetry::Handled) { retryer.local(worker, retry_job.item.to_json, 'critical') { worker.perform(*job['args']) } }
     assert Sidekiq::DeadSet.new.find_job(job['jid'])
     assert_equal [@version.id], @package.versions.pluck(:id)
