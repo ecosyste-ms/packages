@@ -432,6 +432,8 @@ class HuggingfaceTest < ActiveSupport::TestCase
     worker = SyncPackageWorker.new
     error = assert_raises(Ecosystem::Huggingface::RetryableError) { worker.perform(@registry.id, @package.name) }
     assert_match(/429/, error.message)
+    config = YAML.load_file(Rails.root.join("config/appsignal.yml"))
+    assert_includes config.fetch("production").fetch("ignore_errors"), error.class.name
     assert_empty @registry.packages
 
     worker.perform(@registry.id, @package.name)
