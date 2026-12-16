@@ -116,6 +116,15 @@ class DebUpstreamRepositoryTest < ActiveSupport::TestCase
     assert_nil @package.reload.metadata['upstream_repository_checked']
   end
 
+  test 'update_upstream_repository raises a separate error for a 403 without marking the version checked' do
+    stub_request(:get, "#{@sources}/debian/upstream/metadata").to_return(status: 403)
+
+    error = assert_raises(Ecosystem::Deb::PackagingFileError) { @ecosystem.update_upstream_repository(@package) }
+
+    assert_instance_of Ecosystem::Deb::PackagingFileForbidden, error
+    assert_nil @package.reload.metadata['upstream_repository_checked']
+  end
+
   test 'update_upstream_repository encodes an epoch in the sources.debian.org path' do
     @package.update!(latest_release_number: '2:9.1.1230-2')
     stub_request(:get, 'https://sources.debian.org/data/main/r/ruby-rack/2%3A9.1.1230-2/debian/upstream/metadata').to_return(status: 200, body: UPSTREAM_METADATA)
