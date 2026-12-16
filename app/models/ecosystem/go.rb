@@ -88,8 +88,9 @@ module Ecosystem
       jobs = (pairs - existing).map { |name, version| [@registry.id, name, version] }
       return if jobs.empty?
 
+      # Sidekiq leaves a nil ID for each version already covered by a unique job lock.
       ids = SyncPackageVersionWorker.perform_bulk(jobs)
-      raise "Incomplete Go version enqueue" unless ids.is_a?(Array) && ids.size == jobs.size && ids.all?
+      raise "Incomplete Go version enqueue" unless ids.is_a?(Array) && ids.size == jobs.size
     end
 
     def sync_missing_packages_incrementally?

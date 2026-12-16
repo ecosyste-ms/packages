@@ -232,7 +232,7 @@ class GoTest < ActiveSupport::TestCase
     assert_equal 1, @registry.rate_limit
   end
 
-  test 'recent sync follows a full page and resumes after the last successful batch' do
+  test 'recent sync follows a full page and advances past a duplicate job' do
     @registry.rate_limit = 5
     @registry.save!
     rows = Ecosystem::Go::INDEX_PAGE_SIZE.times.map do |i|
@@ -242,13 +242,46 @@ class GoTest < ActiveSupport::TestCase
     stub_request(:get, %r{\Ahttps://index\.golang\.org/index\?}).to_return(body: rows.map(&:to_json).join("\n"))
     stub_request(:get, "https://index.golang.org/index?since=#{rows.last['Timestamp']}&limit=2000")
       .to_return(body: last.to_json)
-    SyncPackageVersionWorker.stubs(:perform_bulk).returns(Array.new(1_000, 'jid'), Array.new(1_000, 'jid'), [nil])
+    SyncPackageVersionWorker.expects(:perform_bulk).times(3).returns(Array.new(1_000, 'jid'), Array.new(1_000, 'jid'), [nil])
 
-    assert_raises(RuntimeError) { @registry.sync_recently_updated_packages_async }
-    assert_equal rows.last['Path'], @registry.reload.metadata.dig('sync_recent_packages_cursor', 'path')
-    SyncPackageVersionWorker.expects(:perform_bulk).with([[@registry.id, last['Path'], last['Version']]]).returns(['jid'])
     @registry.sync_recently_updated_packages_async
     assert_equal last['Path'], @registry.reload.metadata.dig('sync_recent_packages_cursor', 'path')
+  end
+
+  test 'recent sync advances past a mix of newly queued and duplicate versions' do
+    @registry.save!
+    rows = %w[v1.0.0 v1.0.1].each_with_index.map do |version, i|
+      { 'Path' => 'example.com/module', 'Version' => version, 'Timestamp' => Time.utc(2026, 8, 9, 1, 0, i).iso8601 }
+    end
+    @registry.ecosystem_instance.stubs(:index_versions).returns(rows)
+    SyncPackageVersionWorker.expects(:perform_bulk).with([
+      [@registry.id, 'example.com/module', 'v1.0.0'], [@registry.id, 'example.com/module', 'v1.0.1']
+    ]).returns(['jid', nil])
+
+    @registry.sync_recently_updated_packages_async
+    assert_equal 'v1.0.1', @registry.reload.metadata.dig('sync_recent_packages_cursor', 'version')
+  end
+
+  test 'recent sync retries the same batch after an invalid bulk response or Redis error' do
+    cursor = { 'timestamp' => '2026-08-09T00:00:00Z' }
+    @registry.update!(metadata: { 'sync_recent_packages_cursor' => cursor })
+    row = { 'Path' => 'example.com/next', 'Version' => 'v1.0.1', 'Timestamp' => '2026-08-09T00:01:00Z' }
+    @registry.ecosystem_instance.stubs(:index_versions).with(cursor).returns([row])
+    jobs = [[@registry.id, row['Path'], row['Version']]]
+
+    [nil, [], %w[jid1 jid2]].each do |result|
+      SyncPackageVersionWorker.expects(:perform_bulk).with(jobs).returns(result)
+      assert_raises(RuntimeError) { @registry.sync_recently_updated_packages_async }
+      assert_equal cursor, @registry.reload.metadata['sync_recent_packages_cursor']
+    end
+
+    SyncPackageVersionWorker.expects(:perform_bulk).with(jobs).raises(Redis::CannotConnectError)
+    assert_raises(Redis::CannotConnectError) { @registry.sync_recently_updated_packages_async }
+    assert_equal cursor, @registry.reload.metadata['sync_recent_packages_cursor']
+
+    SyncPackageVersionWorker.expects(:perform_bulk).with(jobs).returns(['jid'])
+    @registry.sync_recently_updated_packages_async
+    assert_equal row['Path'], @registry.reload.metadata.dig('sync_recent_packages_cursor', 'path')
   end
 
   test 'recent and missing scans preserve both cursors even on stale registry instances' do
