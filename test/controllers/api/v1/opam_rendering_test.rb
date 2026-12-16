@@ -2,6 +2,7 @@ require 'test_helper'
 
 class OpamRenderingTest < ActionDispatch::IntegrationTest
   test 'package and version JSON render current and archived opam metadata without network requests' do
+    WebMock.reset_executed_requests!
     registry = Registry.create!(name: 'opam.ocaml.org', url: 'https://opam.ocaml.org', ecosystem: 'opam', default: true)
     package = registry.packages.create!(name: 'lwt', ecosystem: 'opam', metadata: { archived: false })
     current = package.versions.create!(number: '6.1.2', registry: registry, metadata: {
