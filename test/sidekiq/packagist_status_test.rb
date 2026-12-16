@@ -78,7 +78,7 @@ class PackagistStatusTest < ActiveSupport::TestCase
       assert_raises(Ecosystem::Packagist::RetryableError) { perform(path) }
       assert_equal original, state
       stub_request(:get, @enrichment_url).to_return(body: 'invalid json')
-      assert_raises(JSON::ParserError) { perform(path) }
+      assert_raises(Ecosystem::Packagist::RetryableError) { perform(path) }
       assert_equal original, state
       stub_request(:get, @enrichment_url).to_return(body: @enrichment.to_json)
       stub_request(:get, @tagged_url).to_return(status: 404)
