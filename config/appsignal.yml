@@ -2,8 +2,11 @@ production:
   ignore_errors:
     - Ecosystem::Packagist::RetryableError
     - Ecosystem::Opam::ManifestUnavailable
+    - Ecosystem::Opam::PackageNotFound
+    - Ecosystem::Snap::RateLimited
     - ActiveRecord::RecordNotFound
     - ActionController::RoutingError
+    - ActionController::UnknownFormat
     - ActiveRecord::QueryCanceled
     - Rack::Timeout::RequestTimeoutException
     - Faraday::ConnectionFailed 
