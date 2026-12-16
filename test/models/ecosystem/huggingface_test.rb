@@ -423,6 +423,40 @@ class HuggingfaceTest < ActiveSupport::TestCase
     }], versions
   end
 
+  test "a rate limited detail request fails the job and the model can be synced on retry" do
+    @registry.save!
+    url = "https://huggingface.co/api/models/#{@package.name}"
+    stub_request(:get, url).to_return(status: 429, headers: { "Retry-After" => "60" })
+      .then.to_return(status: 200, body: file_fixture("huggingface/openai-community-gpt2.json"))
+
+    worker = SyncPackageWorker.new
+    error = assert_raises(Ecosystem::Huggingface::RetryableError) { worker.perform(@registry.id, @package.name) }
+    assert_match(/429/, error.message)
+    assert_empty @registry.packages
+
+    worker.perform(@registry.id, @package.name)
+    assert_equal ["0123456789abcdef0123456789abcdef01234567"], @registry.packages.find_by!(name: @package.name).versions.pluck(:number)
+  end
+
+  test "transient failures are not cached as missing model metadata" do
+    url = "https://huggingface.co/api/models/#{@package.name}"
+    stub_request(:get, url).to_return(status: 503)
+    assert_raises(Ecosystem::Huggingface::RetryableError) { @ecosystem.package_metadata(@package.name) }
+
+    stub_model_request
+    assert_equal @package.name, @ecosystem.package_metadata(@package.name)[:name]
+  end
+
+  test "an exhausted connection failure is retryable but a missing model is not" do
+    @ecosystem.stubs(:request).raises(Faraday::ConnectionFailed.new("connection refused"))
+    assert_raises(Faraday::ConnectionFailed) { @ecosystem.package_metadata(@package.name) }
+    assert_equal false, @ecosystem.check_status(@package)
+
+    @ecosystem.unstub(:request)
+    stub_request(:get, "https://huggingface.co/api/models/#{@package.name}").to_return(status: 404)
+    assert_equal false, @ecosystem.package_metadata(@package.name)
+  end
+
   test "check_status returns removed for a missing model" do
     stub_request(:get, "https://huggingface.co/api/models/openai-community/gpt2").to_return(status: 404)
 
