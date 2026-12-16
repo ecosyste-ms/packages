@@ -12,6 +12,8 @@ module EcosystemsApiClient
     end
   end
 
+  class ServerError < RequestError; end
+
   class_methods do
     def ecosystems_api_get(url, options = {})
       response = Faraday.get(url) do |req|
@@ -22,7 +24,7 @@ module EcosystemsApiClient
       end
       
       unless response.success?
-        raise RequestError.new(url, response.status) if options[:raise_on_error]
+        raise (response.status >= 500 ? ServerError : RequestError).new(url, response.status) if options[:raise_on_error]
         return nil
       end
       

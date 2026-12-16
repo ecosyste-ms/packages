@@ -1,5 +1,6 @@
 production:
   ignore_errors:
+    - EcosystemsApiClient::ServerError
     - Ecosystem::Packagist::RetryableError
     - Ecosystem::Opam::ManifestUnavailable
     - ActiveRecord::RecordNotFound
