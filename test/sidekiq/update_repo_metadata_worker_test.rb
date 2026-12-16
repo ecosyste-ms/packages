@@ -14,6 +14,25 @@ class UpdateRepoMetadataWorkerTest < ActiveSupport::TestCase
     assert_equal "repo_metadata", UpdateRepoMetadataWorker.get_sidekiq_options["queue"].to_s
   end
 
+  test "a repository lookup server error raises an ignored error and leaves the package due for refresh" do
+    registry = Registry.create!(name: 'pkgsrc.se', url: 'https://pkgsrc.se', ecosystem: 'pkgsrc')
+    previous_update = 2.days.ago
+    package = registry.packages.create!(name: 'devel/example', ecosystem: 'pkgsrc',
+      repository_url: 'https://github.com/example/example', repo_metadata_updated_at: previous_update)
+    ignored = YAML.load_file(Rails.root.join('config/appsignal.yml')).fetch('production').fetch('ignore_errors')
+
+    stub_request(:get, 'https://repos.ecosyste.ms/api/v1/repositories/lookup')
+      .with(query: { url: package.repository_url }).to_return(status: 500)
+    error = assert_raises(EcosystemsApiClient::RequestError) { UpdateRepoMetadataWorker.new.perform(package.id) }
+    assert_includes ignored, error.class.name
+    assert_in_delta previous_update, package.reload.repo_metadata_updated_at, 1.second
+
+    stub_request(:get, 'https://repos.ecosyste.ms/api/v1/repositories/lookup')
+      .with(query: { url: package.repository_url }).to_return(status: 403)
+    error = assert_raises(EcosystemsApiClient::RequestError) { UpdateRepoMetadataWorker.new.perform(package.id) }
+    assert_not_includes ignored, error.class.name
+  end
+
   test "completes a metadata update when the fallback homepage query is not UTF-8" do
     registry = Registry.create!(name: 'pkgsrc.se', url: 'https://pkgsrc.se', ecosystem: 'pkgsrc')
     homepage = 'http://openlab.ring.gr.jp/skk/wiki/wiki.cgi?page=SKK%BC%AD%BD%F1'
