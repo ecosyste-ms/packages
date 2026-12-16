@@ -4,6 +4,7 @@ module Ecosystem
     INDEX_API = "https://index.golang.org/index"
     INDEX_PAGE_SIZE = 2_000
     SYNC_MISSING_CURSOR_KEY = "sync_missing_packages_cursor"
+    SYNC_RECENT_CURSOR_KEY = "sync_recent_packages_cursor"
     DEFAULT_PROXY_URL = "https://proxy.golang.org/cached-only"
 
     def proxy_url
@@ -48,6 +49,48 @@ module Ecosystem
     def download_url(package, version)
       return nil unless version.present?
       "#{proxy_url}/#{encode_for_proxy(module_path_for(package))}/@v/#{encode_for_proxy(version.to_s)}.zip"
+    end
+
+    def sync_recent_packages_incrementally?
+      true
+    end
+
+    def sync_recently_updated_packages_async(period: 15.minutes)
+      remaining = @registry.sync_budget(period) || INDEX_PAGE_SIZE
+      cursor = @registry.metadata.to_h[SYNC_RECENT_CURSOR_KEY]
+      unless cursor
+        # Keep the first window available if the initial request fails.
+        cursor = { "timestamp" => period.ago.utc.iso8601(9) }
+        save_index_cursor(SYNC_RECENT_CURSOR_KEY, cursor)
+      end
+
+      while remaining.positive?
+        rows = index_versions(cursor)
+        events = index_versions_after_cursor(rows, cursor).first(remaining)
+        break if events.empty?
+
+        events.each_slice(1_000) do |batch|
+          enqueue_recent_versions(batch)
+          cursor = index_cursor_for(batch.last)
+          save_index_cursor(SYNC_RECENT_CURSOR_KEY, cursor)
+        end
+        remaining -= events.size
+        break if rows.size < INDEX_PAGE_SIZE
+      end
+    end
+
+    def enqueue_recent_versions(rows)
+      pairs = rows.map { |row| [row.fetch("Path"), row.fetch("Version")] }.uniq
+      names, numbers = pairs.transpose
+      existing = @registry.packages.joins(:versions)
+        .where(name: names.uniq, versions: { number: numbers.uniq })
+        .pluck(:name, 'versions.number')
+      jobs = (pairs - existing).map { |name, version| [@registry.id, name, version] }
+      return if jobs.empty?
+
+      # Sidekiq leaves a nil ID for each version already covered by a unique job lock.
+      ids = SyncPackageVersionWorker.perform_bulk(jobs)
+      raise "Incomplete Go version enqueue" unless ids.is_a?(Array) && ids.size == jobs.size
     end
 
     def sync_missing_packages_incrementally?
@@ -135,8 +178,14 @@ module Ecosystem
     end
 
     def save_sync_missing_packages_cursor(cursor)
-      metadata = @registry.metadata.to_h.merge(SYNC_MISSING_CURSOR_KEY => cursor)
-      @registry.update!(metadata: metadata)
+      save_index_cursor(SYNC_MISSING_CURSOR_KEY, cursor)
+    end
+
+    def save_index_cursor(key, cursor)
+      # The recent and missing tasks can hold different snapshots of registry metadata.
+      @registry.with_lock do
+        @registry.update!(metadata: @registry.metadata.to_h.merge(key => cursor))
+      end
     end
 
     def all_package_names
@@ -243,6 +292,8 @@ module Ecosystem
         return false
       end
 
+      # Dependency extraction can reuse the manifest just validated for this exact version.
+      @indexed_mod = { [name, version] => resp.body }
       package = fetch_package_metadata_from_pkgsite(name)
       package ||= { name: name, repository_url: UrlParser.try_all(name) }
       package.merge(version: version)
@@ -391,22 +442,24 @@ module Ecosystem
     def dependencies_metadata(name, version, package_metadata)
       # Go proxy spec: https://golang.org/cmd/go/#hdr-Module_proxy_protocol
       name = module_path_for(package_metadata) if package_metadata
-      resp = request("#{proxy_url}/#{encode_for_proxy(name)}/@v/#{encode_for_proxy(version)}.mod")
-      if resp.status == 200
+      go_mod_file = @indexed_mod&.fetch([name, version], nil)
+      unless go_mod_file
+        resp = request("#{proxy_url}/#{encode_for_proxy(name)}/@v/#{encode_for_proxy(version)}.mod")
+        return [] unless resp.status == 200
+
         go_mod_file = resp.body
-        result = Bibliothecary::Parsers::Go.parse_go_mod(go_mod_file)
-        dependencies = result.is_a?(Bibliothecary::ParserResult) ? result.dependencies : result
-        dependencies.map do |dep|
-          dep_hash = dep.is_a?(Bibliothecary::Dependency) ? dep.to_h : dep
-          {
-            package_name: dep_hash[:name],
-            requirements: dep_hash[:requirement].try(:delete, "\u0000"),
-            kind: dep_hash[:type],
-            ecosystem: self.class.name.demodulize.downcase,
-          }
-        end
-      else
-        []
+      end
+
+      result = Bibliothecary::Parsers::Go.parse_go_mod(go_mod_file)
+      dependencies = result.is_a?(Bibliothecary::ParserResult) ? result.dependencies : result
+      dependencies.map do |dep|
+        dep_hash = dep.is_a?(Bibliothecary::Dependency) ? dep.to_h : dep
+        {
+          package_name: dep_hash[:name],
+          requirements: dep_hash[:requirement].try(:delete, "\u0000"),
+          kind: dep_hash[:type],
+          ecosystem: self.class.name.demodulize.downcase,
+        }
       end
     end
 

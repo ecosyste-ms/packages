@@ -14,6 +14,7 @@ The primary mechanism. Each ecosystem class implements `recently_updated_package
 - **PyPI** parses `rss/updates.xml` and `rss/packages.xml` for updated and newly published packages. ([`Ecosystem::Pypi#recently_updated_package_names`](../app/models/ecosystem/pypi.rb#L45))
 - **RubyGems** hits the `activity/just_updated.json` and `activity/latest.json` API endpoints. ([`Ecosystem::Rubygems#recently_updated_package_names`](../app/models/ecosystem/rubygems.rb#L38))
 - **Maven** combines Sonatype's search API with a Libraries.io recent updates feed (or, for non-Maven Central registries, an archetype catalog). ([`Ecosystem::Maven#recently_updated_package_names`](../app/models/ecosystem/maven.rb#L66))
+- **Go** polls the [Go module index](https://index.golang.org/) from a separate `sync_recent_packages_cursor` in registry metadata. The first poll looks back one scheduling period. Later polls resume after the last queued batch, including new versions of known modules. The cursor tracks discovery progress. It does not verify that workers have fetched every dependency.
 - Other registries use similar approaches: RSS feeds, changelog APIs, git commit diffs, or API search endpoints sorted by update time.
 
 [`Registry#recently_updated_package_names_excluding_recently_synced`](../app/models/registry.rb#L70) filters the results. It drops any package already synced in the last 10 minutes and adds packages that exist in the registry feed but are missing from the database. This prevents redundant work when the same package appears in consecutive poll cycles.
