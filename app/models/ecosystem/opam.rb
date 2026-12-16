@@ -112,19 +112,13 @@ module Ecosystem
       end
 
       versions = data.fetch('packageByVersions').fetch('packages')
-      versions.each do |version|
-        begin
-          version['manifest'] = fetch_manifest(name, version.fetch('version'))
-          version['archived'] = false
-        rescue PackageNotFound
-          manifest = fetch_manifest(name, version.fetch('version'), archived: true)
-          version.merge!(archived_package(name, version.fetch('version'), manifest))
-        end
-      end
-      (archived_numbers - versions.map { |version| version['version'] }).each do |number|
+      listed_numbers = versions.map { |version| version['version'] }
+      versions.select! { |version| attach_manifest(name, version) }
+      (archived_numbers - listed_numbers).each do |number|
         manifest = fetch_manifest(name, number, archived: true)
         versions << archived_package(name, number, manifest)
       end
+      raise PackageNotFound, "Opam package has no version manifests: #{name}" if versions.empty?
 
       latest = data['package']
       if latest && (release = versions.find { |version| version['version'] == latest['version'] }) && !release['archived']
@@ -134,8 +128,26 @@ module Ecosystem
         release = (candidates.presence || versions).max { |left, right| self.class.compare_versions(left['version'], right['version']) }
         data['package'] = archived_package(name, release.fetch('version'), release.fetch('manifest'))
       end
-      data['archived'] = versions.all? { |version| version['archived'] }
+      # A skipped version is in neither place yet, so it cannot show that the whole package is archived
+      skipped = listed_numbers - versions.map { |version| version['version'] }
+      data['archived'] = skipped.empty? && versions.all? { |version| version['archived'] }
       data
+    end
+
+    # False when the listed version has no manifest in the registry or the archive.
+    def attach_manifest(name, version)
+      number = version.fetch('version')
+      version['manifest'] = fetch_manifest(name, number)
+      version['archived'] = false
+      true
+    rescue PackageNotFound
+      begin
+        version.merge!(archived_package(name, number, fetch_manifest(name, number, archived: true)))
+        true
+      rescue PackageNotFound
+        Rails.logger.info "Skipping opam version without a manifest: #{name}.#{number}"
+        false
+      end
     end
 
     def archived_package(name, number, manifest)
