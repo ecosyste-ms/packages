@@ -353,6 +353,41 @@ class GoTest < ActiveSupport::TestCase
     assert_equal versions_metadata, [{ number: "v0.9.0", published_at: "2020-12-01T00:00:00Z", status: "retracted" }]
   end
 
+  test 'syncing an indexed version reads its dependencies from the validated go.mod' do
+    @registry.save!
+    name = @package.name
+    version = 'v1.9.0'
+    url = "https://proxy.golang.org/cached-only/#{name}/@v/#{version}.mod"
+    stub_request(:get, url).to_return(body: file_fixture('go/v1.9.0.mod')).then.to_return(status: 503)
+    ecosystem = @registry.ecosystem_instance
+    ecosystem.stubs(:fetch_package_metadata_from_pkgsite).returns(nil)
+    ecosystem.stubs(:fetch_all_versions).returns([
+      { 'modulePath' => name, 'version' => version, 'commitTime' => '2022-01-01T00:00:00Z' }
+    ])
+    Package.any_instance.stubs(:check_status)
+
+    package = @registry.sync_package(name, version: version)
+
+    dependencies = package.versions.find_by!(number: version).dependencies
+    assert_equal [['github.com/google/go-cmp', 'v0.5.4']], dependencies.pluck(:package_name, :requirements)
+    assert_requested(:get, url, times: 1)
+  end
+
+  test 'the indexed manifest is scoped to both the module path and version' do
+    name = @package.name
+    stub_request(:get, "https://proxy.golang.org/cached-only/#{name}/@v/v1.9.0.mod")
+      .to_return(body: file_fixture('go/v1.9.0.mod'))
+    @ecosystem.stubs(:fetch_package_metadata_from_pkgsite).returns(nil)
+    @ecosystem.package_metadata(name, version: 'v1.9.0')
+
+    [[name, 'v1.8.0'], ['example.com/other', 'v1.9.0']].each do |path, version|
+      url = "https://proxy.golang.org/cached-only/#{path}/@v/#{version}.mod"
+      stub_request(:get, url).to_return(body: "module #{path}\n")
+      assert_empty @ecosystem.dependencies_metadata(path, version, nil)
+      assert_requested(:get, url, times: 1)
+    end
+  end
+
   test 'dependencies_metadata' do
     stub_request(:get, "https://proxy.golang.org/cached-only/github.com/aws/smithy-go/@v/v1.9.0.mod")
       .to_return({ status: 200, body: file_fixture('go/v1.9.0.mod') })

@@ -291,6 +291,8 @@ module Ecosystem
         return false
       end
 
+      # Dependency extraction can reuse the manifest just validated for this exact version.
+      @indexed_mod = { [name, version] => resp.body }
       package = fetch_package_metadata_from_pkgsite(name)
       package ||= { name: name, repository_url: UrlParser.try_all(name) }
       package.merge(version: version)
@@ -439,22 +441,24 @@ module Ecosystem
     def dependencies_metadata(name, version, package_metadata)
       # Go proxy spec: https://golang.org/cmd/go/#hdr-Module_proxy_protocol
       name = module_path_for(package_metadata) if package_metadata
-      resp = request("#{proxy_url}/#{encode_for_proxy(name)}/@v/#{encode_for_proxy(version)}.mod")
-      if resp.status == 200
+      go_mod_file = @indexed_mod&.fetch([name, version], nil)
+      unless go_mod_file
+        resp = request("#{proxy_url}/#{encode_for_proxy(name)}/@v/#{encode_for_proxy(version)}.mod")
+        return [] unless resp.status == 200
+
         go_mod_file = resp.body
-        result = Bibliothecary::Parsers::Go.parse_go_mod(go_mod_file)
-        dependencies = result.is_a?(Bibliothecary::ParserResult) ? result.dependencies : result
-        dependencies.map do |dep|
-          dep_hash = dep.is_a?(Bibliothecary::Dependency) ? dep.to_h : dep
-          {
-            package_name: dep_hash[:name],
-            requirements: dep_hash[:requirement].try(:delete, "\u0000"),
-            kind: dep_hash[:type],
-            ecosystem: self.class.name.demodulize.downcase,
-          }
-        end
-      else
-        []
+      end
+
+      result = Bibliothecary::Parsers::Go.parse_go_mod(go_mod_file)
+      dependencies = result.is_a?(Bibliothecary::ParserResult) ? result.dependencies : result
+      dependencies.map do |dep|
+        dep_hash = dep.is_a?(Bibliothecary::Dependency) ? dep.to_h : dep
+        {
+          package_name: dep_hash[:name],
+          requirements: dep_hash[:requirement].try(:delete, "\u0000"),
+          kind: dep_hash[:type],
+          ecosystem: self.class.name.demodulize.downcase,
+        }
       end
     end
 
