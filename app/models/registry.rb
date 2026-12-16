@@ -1,4 +1,6 @@
 class Registry < ApplicationRecord
+  class ConcurrentPackageSync < StandardError; end
+
   validates_presence_of :name, :url, :ecosystem
 
   validates_uniqueness_of :name, :url
@@ -364,7 +366,12 @@ class Registry < ApplicationRecord
       update_repo_metadata_after_save = package.changed?
       new_package = package.new_record?
 
-      package.save!
+      begin
+        package.save!
+      rescue ActiveRecord::RecordNotUnique => error
+        raise unless new_package && error.message.include?('index_packages_on_registry_id_and_name')
+        raise ConcurrentPackageSync, "#{self.name} package #{package.name} was created by another sync"
+      end
 
       ecosystem_instance.after_package_sync do
         package.emit_new_package_event if new_package && !maintenance
