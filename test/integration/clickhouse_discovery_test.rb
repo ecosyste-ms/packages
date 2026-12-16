@@ -16,7 +16,7 @@ class ClickhouseDiscoveryTest < ActionDispatch::IntegrationTest
       CREATE TABLE #{@db}.registry_packages (id Int64, registry_id Int32, downloads Nullable(Int64),
         critical Nullable(Bool), dependent_repos_count Nullable(Int32), dependent_packages_count Nullable(Int32),
         docker_downloads_count Nullable(Int64), docker_dependents_count Nullable(Int32),
-        refreshed_at DateTime DEFAULT now()) ENGINE=MergeTree ORDER BY (registry_id,id)
+        updated_at DateTime64(6) DEFAULT now64(6), refreshed_at DateTime DEFAULT now()) ENGINE=MergeTree ORDER BY (registry_id,id)
     SQL
     sql("CREATE TABLE #{@db}.repository_counts (id Int64, stargazers_count Nullable(Int32), forks_count Nullable(Int32), version Int64) ENGINE=ReplacingMergeTree(version) ORDER BY id")
     @registry = Registry.create!(name: "crates.io", url: "https://crates.io", ecosystem: "cargo")
@@ -26,6 +26,8 @@ class ClickhouseDiscoveryTest < ActionDispatch::IntegrationTest
     add_package(@registry, "boundary", 100000, 100, nil)
     add_package(other, "another", 140000, 30, 20)
     sql(Rails.root.join("lib/clickhouse/repository_stats.sql").read.split(";").first.gsub("dependents.", "#{@db}."))
+    sql("SYSTEM RELOAD DICTIONARY #{@db}.repository_stats")
+    sql(Rails.root.join("lib/clickhouse/repository_stats_health.sql").read.gsub("dependents", @db))
   end
 
   teardown do
@@ -43,7 +45,7 @@ class ClickhouseDiscoveryTest < ActionDispatch::IntegrationTest
     package = registry.packages.create!(name: name, ecosystem: registry.ecosystem, downloads: downloads,
       critical: true, repo_metadata: {"stargazers_count" => stars, "forks_count" => forks})
     sql("INSERT INTO #{@db}.registry_packages (id,registry_id,downloads,critical) VALUES (#{package.id},#{registry.id},#{downloads},true)")
-    sql("INSERT INTO #{@db}.repository_counts VALUES (#{package.id},#{stars},#{forks || 'NULL'},1)")
+    sql("INSERT INTO #{@db}.repository_counts VALUES (#{package.id},#{stars},#{forks || 'NULL'},toUnixTimestamp64Nano(now64(9)))")
   end
 
   test "unseen paginates by star count and filters registries" do
@@ -62,7 +64,7 @@ class ClickhouseDiscoveryTest < ActionDispatch::IntegrationTest
   test "unseen breaks star ties by package ID across both sources" do
     package = @registry.packages.find_by!(name: "high-star")
     package.update!(repo_metadata: {"stargazers_count" => 1})
-    sql("INSERT INTO #{@db}.repository_counts VALUES (#{package.id},1,0,2)")
+    sql("INSERT INTO #{@db}.repository_counts VALUES (#{package.id},1,0,toUnixTimestamp64Nano(now64(9)))")
     sql("SYSTEM RELOAD DICTIONARY #{@db}.repository_stats")
 
     [true, false].each do |enabled|
@@ -119,5 +121,53 @@ class ClickhouseDiscoveryTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_equal "postgresql", response.headers["X-Source"]
     assert_equal %w[another high-star], assigns(:packages).map(&:name)
+  end
+
+  test "a fresh catalog with no recent upstream package changes falls back for scatter and unseen" do
+    sql("ALTER TABLE #{@db}.registry_packages UPDATE updated_at = now() - INTERVAL 1 HOUR WHERE 1 SETTINGS mutations_sync=1")
+    get critical_registry_scatter_path, params: {registry: @registry.name}
+    assert_response :success
+    assert_equal "postgresql", response.headers["X-Source"]
+    get unseen_path
+    assert_response :success
+    assert_equal "postgresql", response.headers["X-Source"]
+  end
+
+  test "interrupted replay only blocks reads that need repository stats" do
+    sql("TRUNCATE TABLE #{@db}.repository_counts")
+    sql("INSERT INTO #{@db}.repository_counts VALUES (1,1,1,toUnixTimestamp64Nano(now64(9) - INTERVAL 1 HOUR))")
+    get unseen_path
+    assert_response :success
+    assert_equal "postgresql", response.headers["X-Source"]
+    get critical_registry_scatter_path, params: {registry: @registry.name, comparison_field: "forks_count"}
+    assert_equal "postgresql", response.headers["X-Source"]
+    get critical_registry_scatter_path, params: {registry: @registry.name}
+    assert_equal "clickhouse", response.headers["X-Source"]
+  end
+
+  test "missing dictionary entries cannot silently remove unseen packages or chart points" do
+    id = @registry.packages.find_by!(name: "low-star").id
+    sql("ALTER TABLE #{@db}.repository_counts DELETE WHERE id = #{id} SETTINGS mutations_sync=1")
+    sql("SYSTEM RELOAD DICTIONARY #{@db}.repository_stats")
+    get unseen_path
+    assert_response :success
+    assert_equal "postgresql", response.headers["X-Source"]
+    assert_includes assigns(:packages).map(&:id), id
+    get critical_registry_scatter_path, params: {registry: @registry.name, comparison_field: "stargazers_count"}
+    assert_equal "postgresql", response.headers["X-Source"]
+    assert_includes assigns(:points), [110000, 1]
+
+    sql("INSERT INTO #{@db}.repository_counts VALUES (#{id},1,NULL,toUnixTimestamp64Nano(now64(9)))")
+    sql("SYSTEM RELOAD DICTIONARY #{@db}.repository_stats")
+    get unseen_path
+    assert_equal "clickhouse", response.headers["X-Source"]
+  end
+
+  test "a stale dictionary falls back even when all keys exist and replay is current" do
+    sql("DROP VIEW #{@db}.repository_stats_health")
+    sql("CREATE VIEW #{@db}.repository_stats_health AS SELECT now() - INTERVAL 1 HOUR AS loaded_at")
+    get unseen_path
+    assert_response :success
+    assert_equal "postgresql", response.headers["X-Source"]
   end
 end

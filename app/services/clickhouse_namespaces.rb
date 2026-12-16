@@ -1,5 +1,6 @@
 class ClickhouseNamespaces < ClickhouseReader
   def self.page(registry_id, page, limit)
+    ClickhousePackageFeed.check!
     offset = (page - 1) * limit
     # Keep the total available even when the requested page is out of range.
     rows = query(<<~SQL, registry: registry_id, first: offset + 1, last: offset + limit)

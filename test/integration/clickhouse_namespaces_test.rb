@@ -13,6 +13,8 @@ class ClickhouseNamespacesTest < ActionDispatch::IntegrationTest
     @registry = Registry.create!(name: "crates.io", url: "https://crates.io", ecosystem: "cargo")
     @path = api_v1_registry_namespaces_path(registry_id: @registry.name)
     sql("CREATE DATABASE #{@db}")
+    sql("CREATE TABLE #{@db}.registry_packages (updated_at DateTime64(6)) ENGINE=Memory")
+    sql("INSERT INTO #{@db}.registry_packages VALUES (now64(6))")
     sql(<<~SQL)
       CREATE TABLE #{@db}.packages (id Int64, registry_id Nullable(Int32), namespace Nullable(String),
         _peerdb_is_deleted UInt8, _peerdb_version UInt64) ENGINE=ReplacingMergeTree(_peerdb_version) ORDER BY id
@@ -79,5 +81,17 @@ class ClickhouseNamespacesTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_equal "postgresql", response.headers["X-Source"]
     assert_equal 3, response.parsed_body.size
+  end
+
+  test "a newly refreshed namespace view does not hide a stalled package mirror" do
+    sql("TRUNCATE TABLE #{@db}.registry_packages")
+    sql("INSERT INTO #{@db}.registry_packages VALUES (now64(6) - INTERVAL 1 HOUR)")
+    get @path
+    assert_response :success
+    assert_equal "postgresql", response.headers["X-Source"]
+    assert_equal "3", response.headers["total-count"]
+    get registry_namespaces_path(@registry.name)
+    assert_response :success
+    assert_equal "postgresql", response.headers["X-Source"]
   end
 end
