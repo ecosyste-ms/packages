@@ -339,12 +339,14 @@ module Ecosystem
       packaging_file_urls(package, version, path).each do |url|
         response = request(url)
         return response.body if response.success? && response.body.present?
+        raise PackagingFileForbidden, "#{url} returned HTTP 403" if response.status == 403
         raise PackagingFileError, "#{url} returned HTTP #{response.status}" unless response.success? || response.status == 404
       end
       nil
     end
 
     class PackagingFileError < StandardError; end
+    class PackagingFileForbidden < PackagingFileError; end
 
     # salsa.debian.org packaging repositories serve raw files at their default branch. Projects can sit in nested
     # groups (python-team/packages/foo) and Vcs-Browser sometimes points at a page inside the project (/-/tree/...)
