@@ -2,6 +2,8 @@
 
 module Ecosystem
   class Huggingface < Base
+    class RetryableError < RuntimeError; end
+
     API_URL = "https://huggingface.co/api/models"
     PAGE_SIZE = 1_000
     MAX_PAGES_PER_SYNC = 50
@@ -87,6 +89,8 @@ module Ecosystem
       return false unless current_model?(package, map_package_metadata(metadata))
 
       nil
+    rescue RetryableError, Faraday::TimeoutError, Faraday::ConnectionFailed
+      false
     end
 
     def current_model?(package, data)
@@ -197,9 +201,14 @@ module Ecosystem
       response = request("#{API_URL}/#{encoded_model_name(name)}")
       # Anonymous requests for missing or private models get 401, not 404
       return false if [400, 401, 404, 410].include?(response.status)
+      if response.status == 429 || response.status.between?(500, 599)
+        raise RetryableError, "Hugging Face model #{name} returned HTTP #{response.status}"
+      end
       return nil unless response.success?
 
       Oj.load(response.body)
+    rescue RetryableError, Faraday::TimeoutError, Faraday::ConnectionFailed
+      raise
     rescue => e
       Rails.logger.warn("Error fetching Hugging Face model #{name}: #{e.message}")
       nil
