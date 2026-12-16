@@ -849,6 +849,21 @@ class PackageTest < ActiveSupport::TestCase
     Package.check_statuses_async
   end
 
+  test 'scheduled syncs and status checks leave the read-only deno registry alone' do
+    Sidekiq::Queue.any_instance.stubs(:size).returns(0)
+    deno = Registry.create!(name: 'deno.land', url: 'https://deno.land/x', ecosystem: 'deno')
+    deno.packages.create!(name: 'oak', ecosystem: 'deno', status: 'active', last_synced_at: 6.weeks.ago)
+    CheckPackageStatusWorker.stubs(:perform_async)
+    SyncPackageByIdWorker.stubs(:perform_async)
+    CheckPackageStatusWorker.expects(:perform_async).with(deno.id, anything).never
+    SyncPackageByIdWorker.expects(:perform_async).with(deno.id, anything).never
+
+    Package.check_statuses_async
+    Package.sync_least_recent_async
+
+    assert_not_includes Registry.frequently_synced, deno
+  end
+
   test 'check_statuses_async skips when default queue is backed up' do
     Sidekiq::Queue.expects(:new).with('default').returns(stub(size: 30_000))
     @package.update!(last_synced_at: 6.weeks.ago, status: 'active')

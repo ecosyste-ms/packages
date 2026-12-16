@@ -11,7 +11,7 @@ class Registry < ApplicationRecord
   has_many :registry_growth_stats
 
   scope :not_docker, -> { where.not(ecosystem: 'docker') }
-  scope :frequently_synced, -> { where.not(ecosystem: ['docker', 'cocoapods', 'bower']) }
+  scope :frequently_synced, -> { where.not(ecosystem: ['docker', 'cocoapods', 'bower', 'deno']) }
 
   THROTTLE_CACHE_TTL = 60
 
