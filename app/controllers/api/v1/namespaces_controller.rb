@@ -1,7 +1,9 @@
 class Api::V1::NamespacesController < Api::V1::ApplicationController
+  include NamespaceReads
+
   def index
     @registry = Registry.find_by_name!(params[:registry_id])
-    @pagy, @namespaces = pagy_array(@registry.packages.where.not(namespace: nil).group(:namespace).order('COUNT(id) desc').count.to_a)
+    @pagy, @namespaces = namespace_page
     fresh_when(etag: @namespaces, public: true)
   end
 
