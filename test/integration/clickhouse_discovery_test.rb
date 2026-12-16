@@ -59,6 +59,23 @@ class ClickhouseDiscoveryTest < ActionDispatch::IntegrationTest
     assert_equal %w[low-star high-star], assigns(:packages).map(&:name)
   end
 
+  test "unseen breaks star ties by package ID across both sources" do
+    package = @registry.packages.find_by!(name: "high-star")
+    package.update!(repo_metadata: {"stargazers_count" => 1})
+    sql("INSERT INTO #{@db}.repository_counts VALUES (#{package.id},1,0,2)")
+    sql("SYSTEM RELOAD DICTIONARY #{@db}.repository_stats")
+
+    [true, false].each do |enabled|
+      names = [1, 2].flat_map do |page|
+        get unseen_path, params: {registry: @registry.name, per_page: 1, page: page, clickhouse: enabled}
+        assert_response :success
+        assert_equal(enabled ? "clickhouse" : "postgresql", response.headers["X-Source"])
+        assigns(:packages).map(&:name)
+      end
+      assert_equal %w[high-star low-star], names
+    end
+  end
+
   test "scatter keeps zeroes on the chart, skips missing values and excludes docker" do
     get critical_registry_scatter_path, params: {comparison_field: "forks_count", clickhouse: true}
     assert_response :success

@@ -17,7 +17,7 @@ class ClickhouseNamespacesTest < ActionDispatch::IntegrationTest
       CREATE TABLE #{@db}.packages (id Int64, registry_id Nullable(Int32), namespace Nullable(String),
         _peerdb_is_deleted UInt8, _peerdb_version UInt64) ENGINE=ReplacingMergeTree(_peerdb_version) ORDER BY id
     SQL
-    %w[z z a b].each_with_index do |namespace, i|
+    %w[z z a B].each_with_index do |namespace, i|
       @registry.packages.create!(name: "test-#{i}", namespace: namespace, ecosystem: "cargo")
       sql("INSERT INTO #{@db}.packages VALUES (#{i},#{@registry.id},'#{namespace}',0,1)")
     end
@@ -53,8 +53,15 @@ class ClickhouseNamespacesTest < ActionDispatch::IntegrationTest
     assert_equal "3", response.headers["total-pages"]
     assert_includes response.headers["link"], 'rel="next"'
 
-    get @path, params: {per_page: 2, page: 2}
-    assert_equal [["b", 1]], response.parsed_body.pluck("name", "packages_count")
+    [true, false].each do |enabled|
+      entries = [1, 2].flat_map do |page|
+        get @path, params: {per_page: 2, page: page, clickhouse: enabled}
+        assert_response :success
+        assert_equal(enabled ? "clickhouse" : "postgresql", response.headers["X-Source"])
+        response.parsed_body.pluck("name", "packages_count")
+      end
+      assert_equal [["z", 2], ["B", 1], ["a", 1]], entries
+    end
     get @path, params: {per_page: 2, page: 3}
     assert_equal [], response.parsed_body
     assert_equal "3", response.headers["total-count"]
@@ -65,7 +72,7 @@ class ClickhouseNamespacesTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_equal "clickhouse", response.headers["X-Source"]
     assert_equal "no-store", response.headers["Cache-Control"]
-    assert_equal [["a", 1]], assigns(:namespaces)
+    assert_equal [["B", 1]], assigns(:namespaces)
 
     sql("DROP VIEW #{@db}.registry_namespaces SYNC")
     get @path

@@ -14,6 +14,10 @@ module NamespaceReads
     page = clickhouse_result do
       ClickhouseNamespaces.page(@registry.id, pagy_get_page({}), pagy_get_limit({}))
     end
-    page || pagy_array(@registry.packages.where.not(namespace: nil).group(:namespace).order('COUNT(id) desc').count.to_a)
+    return page if page
+
+    counts = @registry.packages.where.not(namespace: nil).group(:namespace)
+                      .order(Arel.sql('COUNT(id) DESC, namespace COLLATE "C" ASC')).count
+    pagy_array(counts.to_a)
   end
 end

@@ -20,7 +20,7 @@ class UnseenController < ApplicationController
       @pagy, @packages, counts = page
     else
       counts = Rails.cache.fetch("unseen_registry_counts", expires_in: 1.hour) { scope.pluck(:registry_id).tally }
-      @pagy, @packages = pagy_countless(filtered.order(Arel.sql("(repo_metadata ->> 'stargazers_count')::text::integer ASC")))
+      @pagy, @packages = pagy_countless(filtered.order(Arel.sql("(repo_metadata ->> 'stargazers_count')::text::integer ASC"), :id))
     end
     @registries = Registry.where(id: counts.keys).map { |r| [r, counts.fetch(r.id)] }.sort_by { |_, count| -count }
   end
