@@ -186,6 +186,84 @@ class GoTest < ActiveSupport::TestCase
     assert_nil registry.reload.metadata[Ecosystem::Go::SYNC_MISSING_CURSOR_KEY]
   end
 
+  test 'recent sync queues versions past the first 100 names and retries the initial window' do
+    @registry.save!
+    @registry.packages.create!(name: 'example.com/101', ecosystem: 'go')
+    rows = (1..101).map do |i|
+      { 'Path' => "example.com/#{i}", 'Version' => 'v1.0.0', 'Timestamp' => (Time.utc(2026, 8, 9) + i.seconds).iso8601 }
+    end
+    rows << rows.last.merge('Version' => 'v0.0.0-20260809000000-123456789abc', 'Timestamp' => '2026-08-09T00:02:00Z')
+    url = 'https://index.golang.org/index?since=2026-08-09T00:00:00.000000000Z&limit=2000'
+    stub_request(:get, url).to_return(status: 503).then.to_return(body: rows.map(&:to_json).join("\n"))
+
+    travel_to Time.utc(2026, 8, 9, 0, 15) do
+      assert_raises(RuntimeError) { @registry.sync_recently_updated_packages_async }
+    end
+    travel_to Time.utc(2026, 8, 9, 0, 30) do
+      @registry.reload.sync_recently_updated_packages_async
+    end
+
+    jobs = SyncPackageVersionWorker.jobs.map { |job| job['args'] }.select { |args| args.first == @registry.id }
+    assert_equal rows.map { |row| [@registry.id, row['Path'], row['Version']] }, jobs
+  ensure
+    SyncPackageVersionWorker.clear
+  end
+
+  test 'recent sync resumes at the budget boundary and keeps distinct versions of known paths' do
+    @registry.rate_limit = 1
+    @registry.save!
+    package = @registry.packages.create!(name: 'example.com/known', ecosystem: 'go')
+    package.versions.create!(number: 'v1.0.0')
+    rows = %w[v1.0.0 v1.0.1 v1.0.2 v1.0.3].each_with_index.map do |version, i|
+      { 'Path' => package.name, 'Version' => version, 'Timestamp' => Time.utc(2026, 8, 9, 1, 0, i).iso8601 }
+    end
+    # Some responses repeat the event at the cursor.
+    @registry.ecosystem_instance.stubs(:index_versions).returns(rows, rows.last(2), [rows.last])
+    SyncPackageVersionWorker.expects(:perform_bulk).with([
+      [@registry.id, package.name, 'v1.0.1'], [@registry.id, package.name, 'v1.0.2']
+    ]).returns(%w[job1 job2])
+    SyncPackageVersionWorker.expects(:perform_bulk).with([[@registry.id, package.name, 'v1.0.3']]).returns(['job3'])
+
+    @registry.sync_recently_updated_packages_async(period: 3.seconds)
+    assert_equal 'v1.0.2', @registry.metadata.dig('sync_recent_packages_cursor', 'version')
+    @registry.sync_recently_updated_packages_async(period: 3.seconds)
+    @registry.sync_recently_updated_packages_async(period: 3.seconds)
+    assert_equal 'v1.0.3', @registry.reload.metadata.dig('sync_recent_packages_cursor', 'version')
+    assert_equal 1, @registry.rate_limit
+  end
+
+  test 'recent sync follows a full page and resumes after the last successful batch' do
+    @registry.rate_limit = 5
+    @registry.save!
+    rows = Ecosystem::Go::INDEX_PAGE_SIZE.times.map do |i|
+      { 'Path' => "example.com/#{i}", 'Version' => 'v1.0.0', 'Timestamp' => (Time.utc(2026, 8, 9) + i.seconds).iso8601 }
+    end
+    last = { 'Path' => 'example.com/next', 'Version' => 'v1.0.1', 'Timestamp' => '2026-08-10T00:00:00Z' }
+    stub_request(:get, %r{\Ahttps://index\.golang\.org/index\?}).to_return(body: rows.map(&:to_json).join("\n"))
+    stub_request(:get, "https://index.golang.org/index?since=#{rows.last['Timestamp']}&limit=2000")
+      .to_return(body: last.to_json)
+    SyncPackageVersionWorker.stubs(:perform_bulk).returns(Array.new(1_000, 'jid'), Array.new(1_000, 'jid'), [nil])
+
+    assert_raises(RuntimeError) { @registry.sync_recently_updated_packages_async }
+    assert_equal rows.last['Path'], @registry.reload.metadata.dig('sync_recent_packages_cursor', 'path')
+    SyncPackageVersionWorker.expects(:perform_bulk).with([[@registry.id, last['Path'], last['Version']]]).returns(['jid'])
+    @registry.sync_recently_updated_packages_async
+    assert_equal last['Path'], @registry.reload.metadata.dig('sync_recent_packages_cursor', 'path')
+  end
+
+  test 'recent and missing scans preserve both cursors even on stale registry instances' do
+    @registry.save!
+    other = Registry.find(@registry.id)
+    row = { 'Path' => 'example.com/a', 'Version' => 'v1.0.0', 'Timestamp' => '2026-08-10T01:00:00Z' }
+    @registry.ecosystem_instance.stubs(:index_versions).returns([row])
+    SyncPackageVersionWorker.expects(:perform_bulk).returns(['job'])
+    @registry.sync_recently_updated_packages_async
+    other.ecosystem_instance.save_sync_missing_packages_cursor({ 'timestamp' => '2026-08-09T00:00:00Z' })
+
+    assert_equal row['Timestamp'], @registry.reload.metadata.dig('sync_recent_packages_cursor', 'timestamp')
+    assert_equal '2026-08-09T00:00:00Z', @registry.metadata.dig('sync_missing_packages_cursor', 'timestamp')
+  end
+
   test 'recently_updated_package_names' do
     stub_request(:get, "https://index.golang.org/index?since=#{Time.now.utc.beginning_of_day.to_fs(:iso8601)}")
       .to_return({ status: 200, body: file_fixture('go/index') })
