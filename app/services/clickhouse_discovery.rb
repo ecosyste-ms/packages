@@ -8,7 +8,8 @@ class ClickhouseDiscovery < ClickhouseReader
     "docker_downloads_count" => "docker_downloads_count",
     "docker_dependents_count" => "docker_dependents_count"
   }.freeze
-  UNSEEN = "PREWHERE downloads > 100000 WHERE #{STARS} BETWEEN 1 AND 99".freeze
+  HIGH_DOWNLOADS = "PREWHERE downloads > 100000".freeze
+  UNSEEN = "#{HIGH_DOWNLOADS} WHERE #{STARS} BETWEEN 1 AND 99".freeze
   FRESH = <<~SQL.squish.freeze
     throwIf(ifNull((SELECT refreshed_at FROM registry_packages LIMIT 1), toDateTime(0))
             < now() - INTERVAL 5 MINUTE, 'Registry catalog is stale') = 0
@@ -23,6 +24,7 @@ class ClickhouseDiscovery < ClickhouseReader
   end
 
   def self.unseen(registry, scope, pagy)
+    ClickhousePackageFeed.check!(coverage: HIGH_DOWNLOADS)
     bindings = {limit: pagy.limit + 1, offset: pagy.offset}
     bindings[:registry] = registry.id if registry
     rows = query(<<~SQL, bindings)
@@ -34,8 +36,7 @@ class ClickhouseDiscovery < ClickhouseReader
     packages = scope.where(id: ids).index_by(&:id)
     return unless packages.size == ids.size
 
-    totals = Rails.cache.fetch("clickhouse_unseen_registry_counts", expires_in: 1.hour) { counts(UNSEEN) }
-    [pagy.finalize(ids.size), packages.values_at(*ids.first(pagy.limit)), totals]
+    [pagy.finalize(ids.size), packages.values_at(*ids.first(pagy.limit)), counts(UNSEEN)]
   end
 
   def self.scatter(registry, excluded, field)
@@ -43,9 +44,14 @@ class ClickhouseDiscovery < ClickhouseReader
     bindings = {excluded: excluded.to_json}
     page = bindings.dup
     page[:registry] = registry.id if registry
+    selection = registry ? "#{filter} AND registry_id = {registry:Int32}" : filter
+    if %w[stargazers_count forks_count].include?(field)
+      ClickhousePackageFeed.check!(coverage: selection, bindings: page)
+    else
+      ClickhousePackageFeed.check!
+    end
     rows = query(<<~SQL, page)
-      SELECT downloads, #{FIELDS.fetch(field)} AS comparison FROM registry_packages #{filter} AND #{FRESH}
-      #{"AND registry_id = {registry:Int32}" if registry}
+      SELECT downloads, #{FIELDS.fetch(field)} AS comparison FROM registry_packages #{selection} AND #{FRESH}
       ORDER BY downloads DESC, id LIMIT 9000
     SQL
     points = rows.filter_map do |row|
