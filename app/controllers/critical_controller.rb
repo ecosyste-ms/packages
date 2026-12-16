@@ -48,7 +48,11 @@ class CriticalController < ApplicationController
       packages = scope.order(package_sort_order(default: 'downloads')).limit(9000)
       @points = packages.select(:downloads, :dependent_repos_count, :dependent_packages_count, :docker_downloads_count,
                                :docker_dependents_count, :repo_metadata).filter_map do |pkg|
-        value = pkg.public_send(@comparison_field)
+        value = case @comparison_field
+                when "stargazers_count" then pkg.stargazers_count
+                when "forks_count" then pkg.forks_count
+                else pkg[@comparison_field]
+                end
         [pkg.downloads, value] unless value.nil?
       end
     end
