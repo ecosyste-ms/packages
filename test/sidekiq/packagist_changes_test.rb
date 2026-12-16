@@ -170,6 +170,25 @@ class PackagistChangesTest < ActiveSupport::TestCase
     assert_equal ['3.0.0'], @package.versions.pluck(:number)
   end
 
+  test 'a development update for a deleted package marks it removed' do
+    stub_request(:get, 'https://repo.packagist.org/p2/psr/log~dev.json').to_return(status: 404)
+    stub_request(:get, 'https://repo.packagist.org/p2/psr/log.json').to_return(status: 404)
+    stub_request(:get, 'https://packagist.org/packages/psr/log.json').to_return(status: 404)
+    SyncPackagistChangeWorker.new.perform(@registry.id, action('psr/log~dev'))
+    assert_equal 'removed', @package.reload[:status]
+    assert_equal @time.to_i, @package.metadata['packagist_removed_at']
+    assert_equal ['3.0.0'], @package.versions.pluck(:number)
+  end
+
+  test 'missing development metadata is retried while the package page exists' do
+    stub_request(:get, 'https://repo.packagist.org/p2/psr/log~dev.json').to_return(status: 404)
+    stub_request(:get, 'https://repo.packagist.org/p2/psr/log.json').to_return(status: 404)
+    assert_raises(Ecosystem::Packagist::RetryableError) do
+      SyncPackagistChangeWorker.new.perform(@registry.id, action('psr/log~dev'))
+    end
+    assert_equal 'active', @package.reload[:status]
+  end
+
   test 'delete events mark existing packages removed and retain their versions' do
     changes([action.merge('type' => 'delete')])
     poll
