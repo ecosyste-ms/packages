@@ -127,7 +127,7 @@ class Package < ApplicationRecord
   scope :order_by_maintainer_count_asc, -> { order(Arel.sql("json_array_length(issue_metadata->'maintainers') ASC NULLS LAST")) }
 
   scope :not_docker, -> { joins(:registry).where.not(registries: { ecosystem: 'docker' }) }
-  scope :frequently_synced, -> { joins(:registry).where.not(registries: { ecosystem: ['docker', 'cocoapods', 'bower'] }) }
+  scope :frequently_synced, -> { joins(:registry).where.not(registries: { ecosystem: ['docker', 'cocoapods', 'bower', 'deno'] }) }
 
   scope :repository_owner, ->(owner) { where("repo_metadata->'owner_record'->>'login' = ?", owner) }
 
