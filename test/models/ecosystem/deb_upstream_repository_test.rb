@@ -146,6 +146,48 @@ class DebUpstreamRepositoryTest < ActiveSupport::TestCase
     assert_not_requested :get, /sources\.debian\.org/
   end
 
+  test 'parse_source_entry drops clone arguments and unexpanded templates from Vcs-Browser' do
+    entry = "Package: ruby-rack\nVersion: 3.0.8-2\nVcs-Browser: %s\n"
+
+    with_arguments = @ecosystem.parse_source_entry(format(entry, 'https://salsa.debian.org/ruby-team/ruby-rack -b debian/sid'), 'main')
+    template = @ecosystem.parse_source_entry(format(entry, 'https://salsa.debian.org/debian/{{source}}'), 'main')
+    bad_component = @ecosystem.parse_source_entry(format(entry, 'mailto:/foo'), 'main')
+
+    assert_equal 'https://salsa.debian.org/ruby-team/ruby-rack', with_arguments[:repository_url]
+    assert_nil template[:repository_url]
+    assert_nil bad_component[:repository_url]
+  end
+
+  test 'update_upstream_repository reads salsa when the stored repository url has clone arguments' do
+    @package.update!(repository_url: 'https://salsa.debian.org/ruby-team/ruby-rack -b debian/sid')
+    stub_request(:get, %r{sources\.debian\.org}).to_return(status: 404)
+    stub_request(:get, "#{@salsa}/debian/upstream/metadata").to_return(status: 200, body: UPSTREAM_METADATA)
+
+    @ecosystem.update_upstream_repository(@package)
+
+    assert_equal 'https://github.com/rack/rack', @package.reload.metadata['upstream_repository_url']
+  end
+
+  test 'update_upstream_repository reads salsa when only the page path after the project is a template' do
+    @package.update!(repository_url: 'https://salsa.debian.org/ruby-team/ruby-rack/-/tree/{{branch}}')
+    stub_request(:get, %r{sources\.debian\.org}).to_return(status: 404)
+    stub_request(:get, "#{@salsa}/debian/upstream/metadata").to_return(status: 200, body: UPSTREAM_METADATA)
+
+    @ecosystem.update_upstream_repository(@package)
+
+    assert_equal 'https://github.com/rack/rack', @package.reload.metadata['upstream_repository_url']
+  end
+
+  test 'update_upstream_repository marks the version checked when the stored repository url is an unexpanded template' do
+    @package.update!(repository_url: 'https://salsa.debian.org/debian/{{source}}')
+    stub_request(:get, %r{sources\.debian\.org}).to_return(status: 404)
+
+    @ecosystem.update_upstream_repository(@package)
+
+    assert_equal '3.1.20-0+deb13u2', @package.reload.metadata['upstream_repository_checked']
+    assert_not_requested :get, /salsa\.debian\.org/
+  end
+
   test 'merge_existing_metadata keeps a packaging value and the checked version over the homepage' do
     existing = { 'component' => 'main', 'upstream_repository_url' => 'https://github.com/rack/rack',
                  'upstream_repository_source' => 'debian/upstream/metadata', 'upstream_repository_checked' => '1.0-1' }

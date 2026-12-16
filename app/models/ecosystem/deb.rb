@@ -198,7 +198,7 @@ module Ecosystem
         version: data['Version'],
         source_files: source_files,
         homepage: data['Homepage'],
-        repository_url: data['Vcs-Browser'],
+        repository_url: vcs_browser_url(data['Vcs-Browser']),
         section: data['Section'],
         metadata: {
           component: component,
@@ -217,6 +217,19 @@ module Ecosystem
           end
         end
       }
+    end
+
+    # Vcs-Browser can carry clone arguments after the url ("https://... -b branch") or an unexpanded
+    # template ("https://.../{{source}}")
+    def vcs_browser_url(value)
+      url = value.to_s.split.first
+      return if url.nil?
+
+      URI.parse(url)
+      url
+    rescue URI::Error
+      Appsignal.increment_counter('deb_invalid_vcs_browser', 1)
+      nil
     end
 
     def packages
@@ -353,7 +366,7 @@ module Ecosystem
     SALSA_PROJECT = %r{\Ahttps://salsa\.debian\.org/[^/]+(?:/[^/]+)+\z}
 
     def packaging_file_urls(package, version, path)
-      repo = package.read_attribute(:repository_url).to_s.sub(%r{/-/.*\z}, '').chomp('/').delete_suffix('.git')
+      repo = vcs_browser_url(package.read_attribute(:repository_url).to_s.sub(%r{/-/.*\z}, '')).to_s.chomp('/').delete_suffix('.git')
       repo.match?(SALSA_PROJECT) ? ["#{repo}/-/raw/HEAD/#{path}"] : []
     end
 
