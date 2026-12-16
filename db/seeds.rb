@@ -27,7 +27,7 @@ default_registries = [
   {name: 'repo1.maven.org', url: 'https://maven-central.storage-download.googleapis.com/maven2', ecosystem: 'maven', github: 'maven-central', default: true, rate_limit: 2, metadata: {'aliases' => ['https://repo.maven.apache.org/maven2', 'https://repo1.maven.org/maven2']}},
   {name: 'repository.jboss.org', url: 'https://repository.jboss.org/nexus/content/repositories/releases', ecosystem: 'maven', github: 'jboss-eap', default: false, metadata: {'archetype_catalog' => true}},
   {name: 'repository.apache.org-releases', url: 'https://repository.apache.org/content/repositories/releases', ecosystem: 'maven', github: 'apache', default: false, metadata: {'archetype_catalog' => true}},
-  {name: 'repository.apache.org-snapshots', url: 'https://repository.apache.org/content/repositories/snapshots', ecosystem: 'maven', github: 'apache', default: false, metadata: {'archetype_catalog' => true}},
+  {name: 'repository.apache.org-snapshots', url: 'https://repository.apache.org/content/repositories/snapshots', ecosystem: 'maven', github: 'apache', default: false},
   {name: 'artifacts.alfresco.com', url: 'https://artifacts.alfresco.com/nexus/content/repositories/public', ecosystem: 'maven', github: 'alfresco', default: false, metadata: {'archetype_catalog' => true}},
   {name: 'repository.cloudera.com', url: 'https://repository.cloudera.com/repository/cloudera-repos', ecosystem: 'maven', github: 'cloudera', default: false, rate_limit: 2, metadata: {'aliases' => ['https://repository.cloudera.com/artifactory/cloudera-repos', 'https://repository.cloudera.com/content/repositories/public']}},
   {name: 'packages.confluent.io', url: 'https://packages.confluent.io/maven', ecosystem: 'maven', github: 'confluentinc', default: false, rate_limit: 2},
