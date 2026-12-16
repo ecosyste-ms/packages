@@ -1,6 +1,30 @@
 require "test_helper"
 
 class SyncPackageWorkerTest < ActiveSupport::TestCase
+  test 'a package created by another sync between lookup and insert raises an ignored error and syncs on retry' do
+    registry = Registry.create!(name: 'Rubygems.org', url: 'https://rubygems.org', ecosystem: 'rubygems')
+    stub_request(:get, 'https://rubygems.org/api/v1/gems/graphql-client.json')
+      .to_return(status: 200, body: { name: 'graphql-client', licenses: ['MIT'] }.to_json)
+    stub_request(:get, 'https://rubygems.org/api/v1/versions/graphql-client.json').to_return(status: 200, body: '[]')
+    other_sync = lambda do |package|
+      Package.insert_all!([package.attributes.slice('registry_id', 'name', 'ecosystem').merge(created_at: Time.current, updated_at: Time.current)])
+    end
+
+    Package.set_callback(:create, :before, other_sync)
+    begin
+      error = assert_raises(Registry::ConcurrentPackageSync) { SyncPackageWorker.new.perform(registry.id, 'graphql-client') }
+    ensure
+      Package.skip_callback(:create, :before, other_sync)
+    end
+    assert_includes YAML.load_file(Rails.root.join('config/appsignal.yml')).fetch('production').fetch('ignore_errors'), error.class.name
+
+    # the failed save rolled the callback's row back with it
+    competing = registry.packages.create!(name: 'graphql-client', ecosystem: 'rubygems')
+
+    SyncPackageWorker.new.perform(registry.id, 'graphql-client')
+    assert_equal [[competing.id, 'MIT']], registry.packages.pluck(:id, :licenses)
+  end
+
   {
     'empty error response' => { status: 402, body: '' },
     'null response' => { status: 200, body: 'null' },
