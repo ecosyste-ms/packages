@@ -753,7 +753,7 @@ class Package < ApplicationRecord
   end
 
   def each_version_tag
-    tags = repo_metadata && repo_metadata['tags']
+    tags = has_attribute?(:recent_tags) ? recent_tags : repo_metadata && repo_metadata['tags']
     return unless tags.is_a?(Array)
 
     tags.each do |tag|

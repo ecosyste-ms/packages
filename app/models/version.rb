@@ -29,12 +29,12 @@ class Version < ApplicationRecord
     end
     # Preserve repository order when both 1.0 and v1.0 match the same release.
     Arel.sql(<<~SQL, JSON.generate(names))
-      (SELECT json_build_object('tags', json_agg(tag ORDER BY position))
-       FROM (SELECT packages.repo_metadata -> 'tags' AS tags OFFSET 0) repo
+      (SELECT json_agg(tag ORDER BY position)
+       FROM (SELECT packages.repo_metadata -> 'tags' AS tags, ?::jsonb -> packages.id::text AS names OFFSET 0) repo
        CROSS JOIN LATERAL json_array_elements(CASE WHEN json_typeof(tags) = 'array' THEN tags END)
          WITH ORDINALITY AS entries(tag, position)
-       WHERE jsonb_exists(?::jsonb -> packages.id::text, tag ->> 'name')
-      ) AS repo_metadata
+       WHERE jsonb_exists(repo.names, tag ->> 'name')
+      ) AS recent_tags
     SQL
   end
 
