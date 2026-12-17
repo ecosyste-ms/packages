@@ -23,20 +23,6 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_equal [], response.parsed_body.fetch('advisories')
   end
 
-  test 'package JSON uses unsaved changes instead of stored fragments' do
-    text = 'a' * 20_000
-    @package.update_columns(advisories: [{ 'description' => text }], issue_metadata: { 'title' => text })
-    @package.reload
-    @package.advisories.first['description'] = 'edited'
-    @package.issue_metadata = text
-    Api::V1::PackagesController.any_instance.stubs(:find_package_with_normalization!).returns(@package)
-
-    get api_v1_registry_package_path(@registry, @package)
-    assert_response :success
-    assert_equal 'edited', response.parsed_body.fetch('advisories').first.fetch('description')
-    assert_equal text, response.parsed_body.fetch('issue_metadata')
-  end
-
   test 'package links and maintainer fields match the nested routes' do
     @package.update_columns(name: '@scope/a.b+c %?#')
     maintainer = @registry.maintainers.create!(login: 'a+b', uuid: 'user-1')

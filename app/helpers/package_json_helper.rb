@@ -4,7 +4,6 @@ module PackageJsonHelper
   def package_json_field(package, field)
     raw = package.read_attribute_before_type_cast(field)
     return package.public_send(field) unless raw.is_a?(String) && raw.bytesize >= MIN_FRAGMENT_SIZE
-    return package.public_send(field) if package.public_send(:"#{field}_came_from_user?") || package.attribute_changed_in_place?(field)
 
     JSON::Fragment.new(raw)
   end
