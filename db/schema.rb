@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_15_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_17_164000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "pg_stat_statements"
@@ -210,6 +210,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_120000) do
     t.index ["registry_id"], name: "index_registry_growth_stats_on_registry_id"
   end
 
+  create_table "repositories", id: :bigint, default: nil, force: :cascade do |t|
+    t.json "metadata", default: {}, null: false
+    t.datetime "tags_synced_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+  end
+
   create_table "sources", force: :cascade do |t|
     t.integer "advisories_count", default: 0
     t.datetime "created_at", null: false
@@ -218,6 +225,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_120000) do
     t.string "name"
     t.datetime "updated_at", null: false
     t.string "url"
+  end
+
+  create_table "tags", primary_key: ["repository_id", "position"], force: :cascade do |t|
+    t.bigint "repository_id", null: false
+    t.integer "position", null: false
+    t.json "metadata", null: false
+    t.virtual "version_number", type: :string, as: "\nCASE\n    WHEN (json_typeof((metadata -> 'name'::text)) = 'string'::text) THEN regexp_replace((metadata ->> 'name'::text), '^v'::text, ''::text)\n    ELSE NULL::text\nEND", stored: true
+    t.index ["repository_id", "version_number", "position"], name: "index_tags_on_repository_id_and_version_number_and_position", where: "(octet_length((version_number)::text) <= 2048)"
   end
 
   create_table "top_dependent_packages", force: :cascade do |t|
@@ -250,4 +265,5 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_120000) do
 
   add_foreign_key "advisories", "sources"
   add_foreign_key "registry_growth_stats", "registries"
+  add_foreign_key "tags", "repositories", on_delete: :cascade
 end
