@@ -65,7 +65,11 @@ class ApiV1PurlsControllerTest < ActionDispatch::IntegrationTest
     response = Oj.load(@response.body)
     assert_equal "matched", response["match_status"]
     assert_equal "0.8.0", response.dig("version", "version")
-    assert_equal "serde", response.dig("version", "dependencies", 0, "package_name")
+    version = response.fetch("version")
+    assert_equal version.fetch("purl"), version.dig("identifiers", "purl")
+    assert_equal [{
+      "ecosystem" => "cargo", "package_name" => "serde", "requirements" => "^1.0", "kind" => "runtime", "optional" => false
+    }], version.fetch("dependencies")
   end
 
   test "falls back when a package has no persisted latest version" do
