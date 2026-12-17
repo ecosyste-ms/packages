@@ -12,11 +12,30 @@ class Version < ApplicationRecord
   has_many :runtime_dependencies, -> { where kind: %w[runtime normal] }, class_name: "Dependency"
 
   def self.preload_recent_packages(versions)
+    columns = %i[id registry_id name namespace ecosystem repository_url metadata advisories updated_at]
     ActiveRecord::Associations::Preloader.new(
       records: versions,
       associations: :package,
-      scope: Package.select(Package.column_names - %w[issue_metadata]).preload(:registry)
+      scope: Package.select(*columns, recent_tag_projection(versions)).readonly.preload(:registry)
     ).call
+  end
+
+  def self.recent_tag_projection(versions)
+    names = versions.group_by(&:package_id).transform_values do |releases|
+      releases.flat_map do |release|
+        number = release.number.to_s.delete_prefix("v")
+        number.start_with?("v") ? [release.number] : [number, "v#{number}"]
+      end
+    end
+    # Preserve repository order when both 1.0 and v1.0 match the same release.
+    Arel.sql(<<~SQL, JSON.generate(names))
+      (SELECT json_agg(tag ORDER BY position)
+       FROM (SELECT packages.repo_metadata -> 'tags' AS tags, ?::jsonb -> packages.id::text AS names OFFSET 0) repo
+       CROSS JOIN LATERAL json_array_elements(CASE WHEN json_typeof(tags) = 'array' THEN tags END)
+         WITH ORDINALITY AS entries(tag, position)
+       WHERE jsonb_exists(repo.names, tag ->> 'name')
+      ) AS recent_tags
+    SQL
   end
 
   def self.sortable_columns

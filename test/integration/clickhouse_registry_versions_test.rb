@@ -155,6 +155,8 @@ class ClickhouseRegistryVersionsTest < ActionDispatch::IntegrationTest
   end
 
   test "published pages exclude orphaned and deleted versions and use PostgreSQL metadata" do
+    tag = { "name" => "v1.0.3", "sha" => "first" }
+    @package.update_columns(repo_metadata: { tags: [tag, { name: "1.0.3", sha: "second" }] })
     options = {published_after: "2025-01-01", published_before: "2025-01-10", per_page: 1}
     get @path, params: options.merge(clickhouse: false)
     expected = response.parsed_body
@@ -162,6 +164,7 @@ class ClickhouseRegistryVersionsTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_equal "clickhouse", response.headers["X-Source"]
     assert_equal expected, response.parsed_body
+    assert_equal tag, response.parsed_body.sole.fetch("related_tag")
     assert_equal 3, response.parsed_body.sole.dig("metadata", "n")
     assert_includes response.headers["Link"], 'rel="next"'
     get @path, params: options.merge(page: 2)

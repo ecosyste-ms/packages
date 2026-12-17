@@ -396,6 +396,43 @@ class ApiV1VersionsControllerTest < ActionDispatch::IntegrationTest
     assert package.association(:registry).loaded?
   end
 
+  test 'recent versions load only matching tags per package and preserve the first match' do
+    first = { 'name' => 'v1.0.0', 'commit' => { 'sha' => 'abc123' } }
+    second = { 'name' => '2.0.0', 'html_url' => 'https://example.org/tag/2' }
+    @package.update_columns(repo_metadata: { 'tags' => [first, { 'name' => '1.0.0' }, second, { 'name' => '3.0.0' }] })
+    @package.versions.create!(number: 'v2.0.0', registry: @registry)
+    other = @registry.packages.create!(name: 'other', ecosystem: 'cargo', repo_metadata: { 'tags' => [first] })
+    other.versions.create!(number: '3.0.0', registry: @registry)
+
+    get versions_api_v1_registry_path(@registry)
+    assert_response :success
+    tags = response.parsed_body.to_h { |row| [row.fetch('number'), row.fetch('related_tag')] }
+    assert_equal({ '1.0.0' => first, 'v2.0.0' => second, '3.0.0' => nil }, tags)
+    packages = assigns(:versions).map(&:package).index_by(&:id)
+    refute packages.fetch(@package.id).has_attribute?(:repo_metadata)
+    assert_equal %w[v1.0.0 1.0.0 2.0.0], packages.fetch(@package.id).recent_tags.pluck('name')
+    assert_empty Array(packages.fetch(other.id).recent_tags)
+  end
+
+  test 'recent versions ignore missing or non-array repository tags' do
+    [nil, {}, { tags: 'broken' }, { tags: { name: '1.0.0' } }].each do |metadata|
+      @package.update_columns(repo_metadata: metadata)
+      get versions_api_v1_registry_path(@registry)
+      assert_response :success
+      assert_nil response.parsed_body.sole.fetch('related_tag')
+    end
+  end
+
+  test 'recent versions skip malformed tags and strip only one v prefix' do
+    @version.update_columns(number: 'vv1.0')
+    tag = { 'name' => 'vv1.0', 'sha' => 'abc123' }
+    @package.update_columns(repo_metadata: { tags: [nil, 'broken', {}, { name: 42 }, { name: 'v1.0' }, tag] })
+
+    get versions_api_v1_registry_path(@registry)
+    assert_response :success
+    assert_equal tag, response.parsed_body.sole.fetch('related_tag')
+  end
+
   test 'get recent versions excludes versions with invalid package_id' do
     dangling_version = @registry.versions.new(number: '2.0.0', package_id: 999_999, registry_id: @registry.id)
     dangling_version.save(validate: false)
