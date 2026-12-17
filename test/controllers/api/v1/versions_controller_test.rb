@@ -331,6 +331,21 @@ class ApiV1VersionsControllerTest < ActionDispatch::IntegrationTest
     assert_nil first_version.fetch('registry_published_at')
   end
 
+  test 'recent versions preload packages without issue metadata and retain advisories' do
+    @package.update_columns(issue_metadata: { 'past_year_committers_count' => 12 }, advisories: [{
+      'uuid' => 'cargo-advisory',
+      'packages' => [{ 'ecosystem' => 'cargo', 'package_name' => @package.name,
+        'versions' => [{ 'vulnerable_version_range' => '< 2.0.0' }] }]
+    }])
+
+    get versions_api_v1_registry_path(@registry)
+    assert_response :success
+    assert_equal ['cargo-advisory'], response.parsed_body.sole.fetch('advisories').pluck('uuid')
+    package = assigns(:versions).sole.package
+    refute package.has_attribute?(:issue_metadata)
+    assert package.association(:registry).loaded?
+  end
+
   test 'get recent versions excludes versions with invalid package_id' do
     dangling_version = @registry.versions.new(number: '2.0.0', package_id: 999_999, registry_id: @registry.id)
     dangling_version.save(validate: false)
