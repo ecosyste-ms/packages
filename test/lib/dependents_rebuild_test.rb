@@ -105,10 +105,11 @@ class DependentsRebuildTest < ActiveSupport::TestCase
         setup_sql.gsub("snapshot", source).gsub("candidate", destination).split(";").each do |statement|
           builder.query(statement) unless statement.strip.empty?
         end
+        builder.query("INSERT INTO #{source}.packages (id,registry_id,name) SELECT number+100,1,toString(number) FROM numbers(20000)")
         connection.headers["X-ClickHouse-Database"] = destination
         builder.run
         assert_equal "2\n4\n5", builder.query("SELECT target FROM serving WHERE section='counts' AND historical != stored_count AND counted_at > now() - INTERVAL 1 HOUR ORDER BY target").strip
-        assert_equal "1\t1", builder.query("SELECT historical, current_count FROM all_counts WHERE id=2").strip
+        assert_equal "1\t1", builder.query("SELECT historical, current_count FROM all_counts WHERE id=2 SETTINGS max_rows_to_read=2048").strip
         assert_equal "dev\t0\nruntime\t1", builder.query("SELECT kind, current_edge FROM edges WHERE target=2 ORDER BY kind").strip
         assert_equal "1", builder.query("SELECT count() FROM ranked WHERE target=2").strip
 
