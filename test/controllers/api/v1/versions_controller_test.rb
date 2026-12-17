@@ -15,6 +15,26 @@ class ApiV1VersionsControllerTest < ActionDispatch::IntegrationTest
     @pypi_version = @pypi_package.versions.create(number: '1.0.0', registry_id: @pypi_registry.id)
   end
 
+  test 'version responses skip malformed repository tags and keep the first valid match' do
+    first = { 'name' => 'v1.0.0', 'sha' => 'first' }
+    tags = [nil, 'broken', {}, { name: 42 }, first, { name: '1.0.0', sha: 'second' }]
+    @package.update_columns(repo_metadata: { tags: tags })
+
+    get api_v1_registry_package_version_path(@registry, @package, @version)
+    assert_response :success
+    assert_equal first, response.parsed_body.fetch('related_tag')
+
+    get api_v1_registry_package_versions_path(@registry, @package)
+    assert_response :success
+    assert_equal first, response.parsed_body.sole.fetch('related_tag')
+
+    @package.versions.create!(registry: @registry, number: '2.0.0')
+    get api_v1_registry_package_versions_path(@registry, @package)
+    assert_response :success
+    matches = response.parsed_body.to_h { |v| [v.fetch('number'), v.fetch('related_tag')] }
+    assert_equal({ '1.0.0' => first, '2.0.0' => nil }, matches)
+  end
+
   test 'version lists keep the first matching tag for each package' do
     first = { 'name' => 'v1.0.0', 'sha' => 'first' }
     @package.update_columns(repo_metadata: { tags: [first, { name: '1.0.0', sha: 'second' }, { name: '2.0.0' }] })
