@@ -6,6 +6,41 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     @package = @registry.packages.create(ecosystem: 'cargo', name: 'rand', metadata: {foo: 'bar'})
   end
 
+  test 'large package JSON fields retain escaping and reflect subsequent updates' do
+    path = api_v1_registry_package_path(@registry, @package)
+    text = "example <>&\u2028\u2029" * 2000
+    issues = { 'maintainers' => [{ 'login' => text }] }
+    advisories = [{ 'description' => text, 'withdrawn_at' => nil }]
+    @package.update_columns(issue_metadata: issues, advisories: advisories)
+    2.times do
+      get path
+      assert_response :success
+      assert_includes response.body, %("issue_metadata":#{issues.to_json})
+      assert_includes response.body, %("advisories":#{advisories.to_json})
+    end
+
+    @package.update_columns(issue_metadata: nil, advisories: [])
+    get path
+    assert_nil response.parsed_body.fetch('issue_metadata')
+    assert_equal [], response.parsed_body.fetch('advisories')
+  end
+
+  test 'large JSON read from PostgreSQL retains Rails normalization' do
+    description = 'a' * 20_000
+    raw = %Q({"description": "#{description}", "score": 1.00, "name":"old","name":"new"})
+    Package.where(id: @package.id).update_all(['issue_metadata = ?::json, advisories = ?::json', raw, "[#{raw}]"])
+    stored = @package.reload
+    expected_issues = stored.issue_metadata.to_json
+    expected_advisories = stored.advisories.to_json
+
+    2.times do
+      get api_v1_registry_packages_path(@registry)
+      assert_response :success
+      assert_includes response.body, %("issue_metadata":#{expected_issues})
+      assert_includes response.body, %("advisories":#{expected_advisories})
+    end
+  end
+
   test 'package links and maintainer fields match the nested routes' do
     @package.update_columns(name: '@scope/a.b+c %?#')
     maintainer = @registry.maintainers.create!(login: 'a+b', uuid: 'user-1')
