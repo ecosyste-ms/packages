@@ -15,11 +15,41 @@ class ApiV1VersionsControllerTest < ActionDispatch::IntegrationTest
     @pypi_version = @pypi_package.versions.create(number: '1.0.0', registry_id: @pypi_registry.id)
   end
 
+  test 'version lists keep the first matching tag for each package' do
+    first = { 'name' => 'v1.0.0', 'sha' => 'first' }
+    @package.update_columns(repo_metadata: { tags: [first, { name: '1.0.0', sha: 'second' }, { name: '2.0.0' }] })
+    @package.versions.create!(registry: @registry, number: 'v2.0.0')
+    @package.versions.create!(registry: @registry, number: '3.0.0')
+    other = @registry.packages.create!(ecosystem: 'cargo', name: 'serde', repo_metadata: { tags: [{ name: '1.0.0' }] })
+    other.versions.create!(registry: @registry, number: '1.0.0')
+    other.versions.create!(registry: @registry, number: '2.0.0')
+
+    get api_v1_registry_package_versions_path(@registry, @package)
+    assert_response :success
+    tags = response.parsed_body.to_h { |v| [v.fetch('number'), v.fetch('related_tag')] }
+    assert_equal({ '1.0.0' => first, 'v2.0.0' => { 'name' => '2.0.0' }, '3.0.0' => nil }, tags)
+
+    get versions_api_v1_registry_path(@registry)
+    assert_response :success
+    packages = response.parsed_body.group_by { |v| v.fetch('package_url') }
+    rand = packages.fetch(api_v1_registry_package_url(@registry, @package))
+    serde = packages.fetch(api_v1_registry_package_url(@registry, other))
+    assert_equal first, rand.find { |v| v['number'] == '1.0.0' }.fetch('related_tag')
+    assert_equal({ 'name' => '1.0.0' }, serde.find { |v| v['number'] == '1.0.0' }.fetch('related_tag'))
+    assert_nil serde.find { |v| v['number'] == '2.0.0' }.fetch('related_tag')
+  end
+
   test 'version list links escape each version as a single route segment' do
     @version.update_columns(number: '1.0+foo/bar %?#é')
     get api_v1_registry_package_versions_path(@registry, @package)
     assert_response :success
-    assert_equal api_v1_registry_package_version_url(@registry, @package, @version), response.parsed_body.sole['version_url']
+    expected = api_v1_registry_package_version_url(@registry, @package, @version)
+    assert_equal expected, response.parsed_body.sole.fetch('version_url')
+    refute response.parsed_body.sole.key?('package_url')
+
+    get versions_api_v1_registry_path(@registry)
+    assert_response :success
+    assert_equal expected, response.parsed_body.sole.fetch('version_url')
   end
 
   test 'list versions for a package' do

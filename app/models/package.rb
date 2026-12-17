@@ -752,6 +752,17 @@ class Package < ApplicationRecord
     false
   end
 
+  def tags_by_version
+    tags = repo_metadata && repo_metadata['tags']
+    return {} unless tags.is_a?(Array)
+
+    tags.each_with_object({}) do |tag, index|
+      next unless tag.is_a?(Hash) && tag['name'].is_a?(String)
+
+      index[tag['name'].delete_prefix('v')] ||= tag
+    end
+  end
+
   def fetch_tags
     return if repository_or_homepage_url.blank?
     return if repo_metadata['host'].blank?
