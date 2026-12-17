@@ -67,18 +67,18 @@ class ApplicationController < ActionController::Base
     end
   end
 
-  def find_package_with_normalization!(registry, name)
-    package = registry.packages.find_by_name(name)
+  def find_package_with_normalization!(registry, name, packages: registry.packages)
+    package = packages.find_by_name(name)
     return package if package
 
     if registry.ecosystem == 'pypi'
-      registry.packages.find_by_normalized_name!(name)
+      packages.find_by_normalized_name!(name)
     elsif normalized_name = registry.ecosystem_class.normalized_package_name(name)
-      registry.packages.find_by_normalized_name!(name, normalized_name: normalized_name)
+      packages.find_by_normalized_name!(name, normalized_name: normalized_name)
     elsif registry.ecosystem == 'docker' && !name.include?('/')
-      registry.packages.find_by_name!("library/#{name}")
+      packages.find_by_name!("library/#{name}")
     else
-      registry.packages.find_by_name!(name.downcase)
+      packages.find_by_name!(name.downcase)
     end
   end
 

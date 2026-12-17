@@ -925,6 +925,28 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_equal 'npm', actual_response.first['ecosystem']
   end
 
+  test 'pings respect ranked cooldowns and enqueue refreshes without loading full packages' do
+    @package.update_columns(last_synced_at: 13.hours.ago, rankings: {average: 0.5}, homepage: 'https://example.org/rand')
+    SyncPackageByIdWorker.expects(:perform_async).with(@registry.id, @package.id).once
+    UpdateRepoMetadataWorker.expects(:perform_async).with(@package.id).once
+
+    assert_no_queries_match(/SELECT "packages"\.\*/) do
+      get ping_api_v1_registry_package_path(@registry, @package), headers: {'User-Agent' => 'repos.ecosyste.ms'}
+      assert_response :success
+    end
+  end
+
+  test 'ping all uses the same cooldown and enqueues advisories independently' do
+    @package.update_columns(repository_url: 'https://github.com/rust-random/rand', last_synced_at: 13.hours.ago)
+    SyncPackageByIdWorker.expects(:perform_async).never
+    UpdateAdvisoriesWorker.expects(:perform_async).with(@package.id).once
+
+    assert_no_queries_match(/SELECT "packages"\.\*/) do
+      get ping_api_v1_packages_path(repository_url: @package.repository_url), headers: {'User-Agent' => 'advisories.ecosyste.ms'}
+      assert_response :success
+    end
+  end
+
   test 'ping package' do
     get ping_api_v1_registry_package_path(registry_id: @registry.name, id: @package.name)
     assert_response :success

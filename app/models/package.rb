@@ -82,6 +82,10 @@ class Package < ApplicationRecord
   end
 
   scope :ecosystem, ->(ecosystem) { where(ecosystem: ecosystem.downcase) }
+  scope :for_ping, -> { select(:id, :registry_id, :last_synced_at, :rankings, :repository_url, :homepage) }
+  scope :for_version_response, ->(tags = "packages.repo_metadata -> 'tags' AS recent_tags") {
+    select(:id, :registry_id, :name, :namespace, :ecosystem, :repository_url, :metadata, :advisories, :updated_at, tags)
+  }
   scope :declaring_repository, ->(key, urls) {
     where("json_typeof(packages.metadata->:key) = 'array' AND EXISTS (SELECT 1 FROM json_array_elements_text(packages.metadata->:key) u WHERE #{normalized_repository_sql} IN (:urls))",
           key: key, urls: Array(urls).map { |url| Ecosystem::Base.normalize_repository_url(url) })
