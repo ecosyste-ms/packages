@@ -11,6 +11,14 @@ class Version < ApplicationRecord
   has_many :dependencies, dependent: :delete_all
   has_many :runtime_dependencies, -> { where kind: %w[runtime normal] }, class_name: "Dependency"
 
+  def self.preload_recent_packages(versions)
+    ActiveRecord::Associations::Preloader.new(
+      records: versions,
+      associations: :package,
+      scope: Package.select(Package.column_names - %w[issue_metadata]).preload(:registry)
+    ).call
+  end
+
   def self.sortable_columns
     {
       'published_at' => 'published_at',
