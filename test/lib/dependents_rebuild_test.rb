@@ -106,8 +106,16 @@ class DependentsRebuildTest < ActiveSupport::TestCase
           builder.query(statement) unless statement.strip.empty?
         end
         builder.query("INSERT INTO #{source}.packages (id,registry_id,name) SELECT number+100,1,toString(number) FROM numbers(20000)")
+        password = SecureRandom.hex
+        builder.query("CREATE USER #{prefix} IDENTIFIED BY '#{password}'")
+        builder.query("GRANT ALL ON #{destination}.* TO #{prefix}")
+        builder.query("GRANT SELECT ON #{source}.* TO #{prefix}")
         connection.headers["X-ClickHouse-Database"] = destination
-        builder.run
+        restricted = Faraday.new(url: ENV.fetch("CLICKHOUSE_TEST_URL")) do |http|
+          http.request :authorization, :basic, prefix, password
+          http.headers["X-ClickHouse-Database"] = destination
+        end
+        Dependents::Rebuild.new(restricted, source: source, range_size: 4).run
         assert_equal "2\n4\n5", builder.query("SELECT target FROM serving WHERE section='counts' AND historical != stored_count AND counted_at > now() - INTERVAL 1 HOUR ORDER BY target").strip
         assert_equal "1\t1", builder.query("SELECT historical, current_count FROM all_counts WHERE id=2 SETTINGS max_rows_to_read=2048").strip
         assert_equal "dev\t0\nruntime\t1", builder.query("SELECT kind, current_edge FROM edges WHERE target=2 ORDER BY kind").strip
@@ -141,6 +149,7 @@ class DependentsRebuildTest < ActiveSupport::TestCase
     ensure
       connection.headers.delete("X-ClickHouse-Database")
       capture_io do
+        builder.query("DROP USER IF EXISTS #{prefix}")
         builder.query("DROP DATABASE IF EXISTS #{destination}")
         builder.query("DROP DATABASE IF EXISTS #{source}")
       end

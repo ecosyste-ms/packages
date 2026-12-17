@@ -38,6 +38,5 @@ FROM rebuild_data WHERE section = 'counts';
 OPTIMIZE TABLE rebuild_data FINAL;
 
 -- A skipped merge can leave overlapping parts for each target lookup.
-SELECT throwIf(count() != 3 OR uniqExact(partition) != 3, 'Incomplete dependents compaction')
-FROM system.parts
-WHERE database = currentDatabase() AND table = 'rebuild_data' AND active;
+SELECT throwIf(uniqExact(_part) != 3 OR uniqExact(_partition_id) != 3, 'Incomplete dependents compaction')
+FROM rebuild_data;
