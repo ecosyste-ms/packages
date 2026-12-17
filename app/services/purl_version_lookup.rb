@@ -9,8 +9,12 @@ class PurlVersionLookup
 
   def call
     @purl = Purl.parse(@purl_string.gsub("npm/@", "npm/%40"))
-    versions = matching_versions(package_scope)
-    versions = deb_binary_versions if versions.empty? && deb_binary_lookup?
+    versions = []
+    registry_id_groups.each do |registry_ids|
+      versions = matching_versions(package_scope(registry_ids))
+      versions = deb_binary_versions(registry_ids) if versions.empty? && deb_binary_lookup?
+      break if versions.any?
+    end
 
     if versions.empty?
       result("missing")
@@ -25,19 +29,27 @@ class PurlVersionLookup
 
   private
 
-  def package_scope
+  def resolver
+    @resolver ||= PurlLookupResolver.new(@purl)
+  end
+
+  # github purls look packages up by repository instead of registry
+  def registry_id_groups
+    @purl.type == "github" ? [nil] : resolver.registry_id_groups
+  end
+
+  def package_scope(registry_ids)
     namespace = @purl.type == "docker" && @purl.namespace.nil? ? "library" : @purl.namespace
 
     if @purl.type == "github"
       return Package.repository_url("https://github.com/#{@purl.namespace}/#{@purl.name}")
     end
 
-    resolver = PurlLookupResolver.new(@purl)
     ecosystem = resolver.ecosystem
     name = resolver.package_name(namespace: namespace)
     return Package.none if ecosystem.blank? || name.nil?
 
-    scope = Package.where(registry_id: resolver.registry_ids)
+    scope = Package.where(registry_id: registry_ids)
     scope.with_ecosystem_name(name, ecosystem)
   end
 
@@ -82,12 +94,11 @@ class PurlVersionLookup
     @purl.type == "deb" && @purl.version.present? && @purl.qualifiers.to_h["arch"] != "source"
   end
 
-  def deb_binary_versions
-    resolver = PurlLookupResolver.new(@purl)
+  def deb_binary_versions(registry_ids)
     return [] if resolver.ecosystem.blank?
 
     source_name, source_version = @purl.qualifiers.to_h["upstream"].to_s.split("@", 2)
-    packages = Package.where(registry_id: resolver.registry_ids, ecosystem: resolver.ecosystem)
+    packages = Package.where(registry_id: registry_ids, ecosystem: resolver.ecosystem)
     packages = if source_name.present?
                  packages.where(name: source_name)
                else

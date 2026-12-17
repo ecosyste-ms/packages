@@ -18,6 +18,8 @@ module Ecosystem
     end
 
     def registry_url(package, version = nil)
+      return vendor_registry_url(package) if vendor?
+
       url = "https://launchpad.net/ubuntu/+source/#{package.name}"
       url += "/#{version.number}" if version.present?
       url

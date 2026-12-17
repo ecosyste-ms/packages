@@ -26,23 +26,32 @@ class PurlLookupResolver
   end
 
   def registry_ids
-    return [] if ecosystem.blank?
+    registry_id_groups.first
+  end
 
-    registries = Registry.where(ecosystem: ecosystem)
+  # Registries to search in order. Without a repository_url the distribution's own registries come first and
+  # vendor repositories for the same release (PGDG, nginx.org) second, since scanners never record which apt
+  # repository a deb package came from. A repository_url names the registry directly.
+  def registry_id_groups
+    return [[]] if ecosystem.blank?
+
     qualifiers = @purl.qualifiers || {}
     repository_url = qualifiers["repository_url"]
     distro = qualifiers["distro"]
     # Every OCI registry shares the oci type, so only repository_url identifies one
-    return [] if @purl.type == "oci" && repository_url.blank?
-    return registries.pluck(:id) if repository_url.blank? && distro.blank?
+    return [[]] if @purl.type == "oci" && repository_url.blank?
 
     target_url = normalize_url(repository_url)
-    registries.filter_map do |registry|
-      next if repository_url.present? && !matches_repository_url?(registry, target_url)
-      next if distro.present? && !matches_distro?(registry, distro)
+    registries = Registry.where(ecosystem: ecosystem).order(:id).select do |registry|
+      next false if repository_url.present? && !matches_repository_url?(registry, target_url)
+      next false if distro.present? && !matches_distro?(registry, distro)
 
-      registry.id
+      true
     end
+    return [registries.map(&:id)] if repository_url.present?
+
+    distribution, vendor = registries.partition { |registry| !registry.vendor? }
+    [distribution.map(&:id), vendor.map(&:id)].reject.with_index { |ids, index| index.positive? && ids.empty? }
   end
 
   private
