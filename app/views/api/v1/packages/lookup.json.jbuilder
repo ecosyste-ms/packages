@@ -3,8 +3,9 @@ json.array! @packages do |package|
 
   json.registry do
     json.extract!package.registry, :name, :url, :ecosystem, :default, :packages_count, :maintainers_count, :namespaces_count, :keywords_count, :github, :metadata, :icon_url, :created_at, :updated_at
-    json.packages_url api_v1_registry_packages_url(registry_id:package.registry.name)
-    json.maintainers_url api_v1_registry_maintainers_url(registry_id:package.registry.name)
-    json.namespaces_url api_v1_registry_namespaces_url(registry_id:package.registry.name)
+    base = api_v1_registry_url(id: package.registry.name)
+    json.packages_url "#{base}/packages"
+    json.maintainers_url "#{base}/maintainers"
+    json.namespaces_url "#{base}/namespaces"
   end
 end
