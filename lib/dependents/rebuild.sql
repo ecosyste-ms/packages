@@ -34,3 +34,9 @@ SELECT throwIf(count() = 0 OR count() != uniqExact(target) OR count() != (SELECT
                OR sum(current_count) != (SELECT sum(current_edge) FROM rebuild_data WHERE section = 'ranked'),
                'invalid dependent counts')
 FROM rebuild_data WHERE section = 'counts';
+
+OPTIMIZE TABLE rebuild_data FINAL;
+
+-- A skipped merge can leave overlapping parts for each target lookup.
+SELECT throwIf(uniqExact(_part) != 3 OR uniqExact(_partition_id) != 3, 'Incomplete dependents compaction')
+FROM rebuild_data;

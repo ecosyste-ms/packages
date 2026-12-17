@@ -42,4 +42,4 @@ CREATE TABLE rebuild_data (
     released Nullable(DateTime64(6)), by_count UInt64,
     registry_id Nullable(Int32), stored_count Nullable(Int32), counted_at DateTime('UTC')
 ) ENGINE = MergeTree PARTITION BY section ORDER BY (section, target, source, kind)
-SETTINGS allow_nullable_key = 1;
+SETTINGS allow_nullable_key = 1, index_granularity = 1024;
