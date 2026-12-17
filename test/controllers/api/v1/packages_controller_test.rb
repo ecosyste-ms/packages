@@ -6,6 +6,20 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     @package = @registry.packages.create(ecosystem: 'cargo', name: 'rand', metadata: {foo: 'bar'})
   end
 
+  test 'bulk lookup keeps registry metadata and links separate across registries' do
+    mirror = Registry.create!(name: 'cargo mirror', url: 'https://mirror.example.org', ecosystem: 'cargo', metadata: { 'mirror' => true })
+    mirror.packages.create!(ecosystem: 'cargo', name: 'example')
+    @registry.packages.create!(ecosystem: 'cargo', name: 'serde')
+
+    post bulk_lookup_api_v1_packages_path, params: { names: %w[rand serde example] }
+    assert_response :success
+    registries = response.parsed_body.to_h { |p| [p.fetch('name'), p.fetch('registry')] }
+    assert_equal registries.fetch('rand'), registries.fetch('serde')
+    assert_equal api_v1_registry_packages_url(@registry), registries.fetch('rand').fetch('packages_url')
+    assert_equal api_v1_registry_packages_url(mirror), registries.fetch('example').fetch('packages_url')
+    assert_equal mirror.metadata, registries.fetch('example').fetch('metadata')
+  end
+
   test 'large package JSON fields retain escaping and reflect subsequent updates' do
     path = api_v1_registry_package_path(@registry, @package)
     text = "example <>&\u2028\u2029" * 2000
