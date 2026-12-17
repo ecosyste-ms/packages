@@ -1,4 +1,13 @@
 module PackageJsonHelper
+  MIN_FRAGMENT_SIZE = 16.kilobytes
+
+  def package_json_field(package, field)
+    raw = package.read_attribute_before_type_cast(field)
+    return package.public_send(field) unless raw.is_a?(String) && raw.bytesize >= MIN_FRAGMENT_SIZE
+
+    JSON::Fragment.new(raw)
+  end
+
   def package_maintainers(json, package)
     json.maintainers package.maintainerships.select { |m| m.maintainer.present? } do |maintainership|
       maintainer = maintainership.maintainer
