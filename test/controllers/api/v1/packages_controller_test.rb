@@ -6,6 +6,27 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     @package = @registry.packages.create(ecosystem: 'cargo', name: 'rand', metadata: {foo: 'bar'})
   end
 
+  test 'package links and maintainer fields match the nested routes' do
+    @package.update_columns(name: '@scope/a.b+c %?#')
+    maintainer = @registry.maintainers.create!(login: 'a+b', uuid: 'user-1')
+    membership = @package.maintainerships.create!(maintainer: maintainer, role: 'author')
+
+    get api_v1_registry_packages_path(registry_id: @registry.name)
+    assert_response :success
+    package = response.parsed_body.first
+    assert_equal api_v1_registry_package_versions_url(@registry, @package), package['versions_url']
+    assert_equal version_numbers_api_v1_registry_package_url(@registry, @package), package['version_numbers_url']
+    assert_equal latest_version_api_v1_registry_package_url(@registry, @package), package['latest_version_url']
+    assert_equal dependent_packages_api_v1_registry_package_url(@registry, @package), package['dependent_packages_url']
+    assert_equal related_packages_api_v1_registry_package_url(@registry, @package), package['related_packages_url']
+    assert_equal codemeta_api_v1_registry_package_url(@registry, @package), package['codemeta_url']
+    author = package.fetch('maintainers').sole
+    assert_equal maintainer.uuid, author['uuid']
+    assert_equal membership.role, author['role']
+    assert_equal membership.created_at.as_json, author['created_at']
+    assert_equal packages_api_v1_registry_maintainer_url(@registry, maintainer), author['packages_url']
+  end
+
   test 'list packages for a registry' do
     get api_v1_registry_packages_path(registry_id: @registry.name)
     assert_response :success

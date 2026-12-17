@@ -7,6 +7,16 @@ class ApiV1RegistriesControllerTest < ActionDispatch::IntegrationTest
     @maven_registry = Registry.create(name: 'maven', url: 'https://repo1.maven.org/maven2', ecosystem: 'maven')
   end
 
+  test 'registry links match nested routes for names with spaces' do
+    @registry.update_columns(name: 'cargo mirror')
+    get api_v1_registry_path(@registry)
+    assert_response :success
+    registry = response.parsed_body
+    assert_equal api_v1_registry_packages_url(@registry), registry['packages_url']
+    assert_equal api_v1_registry_maintainers_url(@registry), registry['maintainers_url']
+    assert_equal api_v1_registry_namespaces_url(@registry), registry['namespaces_url']
+  end
+
   test 'lists registries' do
     get api_v1_registries_path
     assert_response :success

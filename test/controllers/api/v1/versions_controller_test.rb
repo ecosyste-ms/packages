@@ -15,6 +15,13 @@ class ApiV1VersionsControllerTest < ActionDispatch::IntegrationTest
     @pypi_version = @pypi_package.versions.create(number: '1.0.0', registry_id: @pypi_registry.id)
   end
 
+  test 'version list links escape each version as a single route segment' do
+    @version.update_columns(number: '1.0+foo/bar %?#é')
+    get api_v1_registry_package_versions_path(@registry, @package)
+    assert_response :success
+    assert_equal api_v1_registry_package_version_url(@registry, @package, @version), response.parsed_body.sole['version_url']
+  end
+
   test 'list versions for a package' do
     get api_v1_registry_package_versions_path(registry_id: @registry.name, package_id: @package.name)
     assert_response :success
