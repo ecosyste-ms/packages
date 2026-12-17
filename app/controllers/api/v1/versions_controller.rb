@@ -10,8 +10,8 @@ class Api::V1::VersionsController < Api::V1::ApplicationController
 
   def index
     @registry = Registry.find_by_name!(params[:registry_id])
-    @package = find_package_with_normalization!(@registry, params[:package_id])
-    scope = @package.versions.includes(package: :registry)
+    @package = find_package_with_normalization!(@registry, params[:package_id], packages: @registry.packages.for_version_response)
+    scope = @package.versions
 
     scope = scope.created_after(params[:created_after]) if params[:created_after].present?
     scope = scope.published_after(params[:published_after]) if params[:published_after].present?
@@ -32,7 +32,7 @@ class Api::V1::VersionsController < Api::V1::ApplicationController
 
   def show
     @registry = Registry.find_by_name!(params[:registry_id])
-    @package = find_package_with_normalization!(@registry, params[:package_id])
+    @package = find_package_with_normalization!(@registry, params[:package_id], packages: @registry.packages.for_version_response)
     @version = @package.versions.find_by_number!(params[:id])
     fresh_when [@package, @version], public: true
   end
@@ -77,7 +77,7 @@ class Api::V1::VersionsController < Api::V1::ApplicationController
 
   def version_numbers
     @registry = Registry.find_by_name!(params[:registry_id])
-    @package = find_package_with_normalization!(@registry, params[:id])
+    @package = find_package_with_normalization!(@registry, params[:id], packages: @registry.packages.select(:id, :updated_at))
     if stale?(@package, public: true)
       numbers = @package.versions.pluck(:number)
       render json: numbers

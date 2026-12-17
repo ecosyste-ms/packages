@@ -291,11 +291,12 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
   def ping
     @registry = Registry.find_by_name!(params[:registry_id])
     name = params[:id]
-    @package = @registry.packages.find_by_name(name)
+    packages = @registry.packages.for_ping
+    @package = packages.find_by_name(name)
     sync_name = @registry.ecosystem_class&.normalized_package_name(name) || name
 
     if @package.nil? && sync_name != name
-      @package = @registry.packages.find_by_name(sync_name)
+      @package = packages.find_by_name(sync_name)
     end
 
     if @package
@@ -310,7 +311,7 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
 
   def ping_all
     unless params[:repository_url].nil?
-      packages = Package.repository_url(params[:repository_url]).limit(1000)
+      packages = Package.repository_url(params[:repository_url]).for_ping.limit(1000)
       packages.each do |package|
         package.sync_async
         package.update_repo_metadata_async if request.user_agent&.include?('repos.ecosyste.ms')
@@ -323,7 +324,7 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
 
   def latest_version
     @registry = Registry.find_by_name!(params[:registry_id])
-    @package = find_package_with_normalization!(@registry, params[:id])
+    @package = find_package_with_normalization!(@registry, params[:id], packages: @registry.packages.for_version_response)
     @version = @package.latest_version
     raise ActiveRecord::RecordNotFound, "No versions found" unless @version
     fresh_when [@package, @version], public: true

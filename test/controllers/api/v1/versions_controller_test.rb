@@ -15,6 +15,31 @@ class ApiV1VersionsControllerTest < ActionDispatch::IntegrationTest
     @pypi_version = @pypi_package.versions.create(number: '1.0.0', registry_id: @pypi_registry.id)
   end
 
+  test 'normalized version lookups preserve package metadata and tags without fetching full package rows' do
+    @pypi_package.update_columns(metadata: {documentation: 'https://example.org/docs', 'dist-tags' => {latest: '1.0.0'}},
+                                 repo_metadata: {tags: [{name: 'v1.0.0', sha: 'abcdef'}]})
+    @pypi_package.versions.create!(number: '2.0.0', registry: @pypi_registry)
+    assert_no_queries_match(/SELECT "packages"\.\*/) do
+      get api_v1_registry_package_versions_path(@pypi_registry, 'tomli_w')
+      assert_response :success
+      version = response.parsed_body.find { |item| item['number'] == '1.0.0' }
+      assert_equal 'https://example.org/docs', version['documentation_url']
+      assert_equal 'abcdef', version.dig('related_tag', 'sha')
+
+      get api_v1_registry_package_version_path(@pypi_registry, 'tomli_w', @pypi_version)
+      assert_response :success
+      assert_equal 'abcdef', response.parsed_body.dig('related_tag', 'sha')
+
+      get latest_version_api_v1_registry_package_path(@pypi_registry, 'tomli_w')
+      assert_response :success
+      assert_equal '1.0.0', response.parsed_body['number']
+
+      get version_numbers_api_v1_registry_package_path(@pypi_registry, 'tomli_w')
+      assert_response :success
+      assert_equal %w[1.0.0 2.0.0], response.parsed_body.sort
+    end
+  end
+
   test 'version responses skip malformed repository tags and keep the first valid match' do
     first = { 'name' => 'v1.0.0', 'sha' => 'first' }
     tags = [nil, 'broken', {}, { name: 42 }, first, { name: '1.0.0', sha: 'second' }]

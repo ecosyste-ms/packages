@@ -12,11 +12,10 @@ class Version < ApplicationRecord
   has_many :runtime_dependencies, -> { where kind: %w[runtime normal] }, class_name: "Dependency"
 
   def self.preload_recent_packages(versions)
-    columns = %i[id registry_id name namespace ecosystem repository_url metadata advisories updated_at]
     ActiveRecord::Associations::Preloader.new(
       records: versions,
       associations: :package,
-      scope: Package.select(*columns, recent_tag_projection(versions)).readonly.preload(:registry)
+      scope: Package.for_version_response(recent_tag_projection(versions)).readonly.preload(:registry)
     ).call
   end
 
