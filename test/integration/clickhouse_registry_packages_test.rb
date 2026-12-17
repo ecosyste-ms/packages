@@ -83,8 +83,8 @@ class ClickhouseRegistryPackagesTest < ActionDispatch::IntegrationTest
     assert_equal "postgresql", response.headers["X-Source"]
   end
 
-  test "unsorted requests, metadata sorts and name collation stay on PostgreSQL" do
-    [{}, {sort: "stargazers_count"}, {sort: "name"}].each do |options|
+  test "unsorted requests, rank and name collation stay on PostgreSQL" do
+    [{}, {sort: "rank"}, {sort: "name"}].each do |options|
       get @path, params: options.merge(clickhouse: true)
       assert_response :success
       assert_equal "postgresql", response.headers["X-Source"]
