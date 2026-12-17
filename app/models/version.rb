@@ -259,8 +259,9 @@ class Version < ApplicationRecord
   end
 
   def related_tag
-    return unless package.repo_metadata && package.repo_metadata['tags'] && package.repo_metadata['tags'].is_a?(Array)
-    package.repo_metadata['tags'].find { |tag| tag['name'].delete_prefix('v') == number.delete_prefix('v') }
+    target = number&.delete_prefix('v')
+    package.each_version_tag { |tag_number, tag| return tag if tag_number == target }
+    nil
   end
 
   def valid_number?
