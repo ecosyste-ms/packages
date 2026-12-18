@@ -1,6 +1,6 @@
 require "test_helper"
 
-class ClickhousePackageSearchTest < ActiveSupport::TestCase
+class ClickhousePackageSearchTest < ActionDispatch::IntegrationTest
   setup do
     skip "Set CLICKHOUSE_TEST_URL for a disposable ClickHouse server" unless ENV["CLICKHOUSE_TEST_URL"]
     @db = "test_#{SecureRandom.hex(6)}"
@@ -84,5 +84,68 @@ class ClickhousePackageSearchTest < ActiveSupport::TestCase
     assert_equal({ "strings" => 1 }, search.keyword_counts)
     assert_empty search.autocomplete
     assert_empty ClickhousePackageSearch.new("left-pa").results
+  end
+
+  test "HTML search preserves the ranking and combines facet links" do
+    Registry.create!(id: 7, name: "npmjs.org", url: "https://npmjs.org", ecosystem: "npm")
+    get search_path(q: "react", ecosystem: "npm")
+    assert_response :success
+    assert_select "article h3 a", count: 3 do |links|
+      assert_equal "react", links.first.text
+    end
+    assert_select "aside a", /npmjs.org/ do |links|
+      get links.first["href"]
+    end
+    assert_select "aside a", /typescript/ do |links|
+      get links.first["href"]
+    end
+    assert_select "input[name=registry][value='npmjs.org']"
+    assert_select "input[name=ecosystem][value=npm]"
+    assert_select "article", count: 2
+    assert_select "a[aria-label='Remove keyword typescript']" do |links|
+      get links.first["href"]
+    end
+    assert_select "article", count: 3
+  end
+
+  test "pagination covers tied matches beyond the candidate limits and preserves filters" do
+    Registry.create!(id: 7, name: "npmjs.org", url: "https://npmjs.org", ecosystem: "npm")
+    sql(<<~SQL)
+      INSERT INTO #{@db}.packages
+      SELECT number + 100, 7, concat('widget-', toString(number)), 'npm', 'widget', ['ui'], 1, 1, 'active', 0, 1
+      FROM numbers(123)
+    SQL
+    sql("INSERT INTO #{@db}.search_names SELECT id, 7, ecosystem, name, name, status, 1, keywords, name FROM #{@db}.packages WHERE id >= 100")
+    sql("INSERT INTO #{@db}.search_ranked SELECT id, registry_id, ecosystem, name, key, cost, [joinGet('#{@db}.search_codes','code','ui')], doc FROM #{@db}.search_names WHERE id >= 100")
+
+    filters = { q: "widget", ecosystem: "npm", registry: "npmjs.org", keywords: ["ui"] }
+    get search_path(**filters)
+    assert_select "article", count: Pagy::DEFAULT[:limit]
+    get search_path(q: "widget", per_page: 5000)
+    assert_select "input[name=per_page][value='#{Pagy::DEFAULT[:limit_max]}']"
+    assert_select "aside a[href*='per_page=#{Pagy::DEFAULT[:limit_max]}']"
+
+    filters[:per_page] = 20
+    get search_path(**filters)
+    assert_select ".pagination .prev a[href]", count: 0
+    names = []
+    7.times do |i|
+      assert_response :success
+      names.concat(css_select("article h3 a").map(&:text))
+      break if i == 6
+
+      link = css_select(".pagination .next a[href]").first["href"]
+      expected = search_path(**filters, page: i + 2)
+      assert_equal Rack::Utils.parse_nested_query(URI(expected).query), Rack::Utils.parse_nested_query(URI(link).query)
+      get link
+    end
+    assert_equal 123.times.map { |i| "widget-#{i}" }, names
+    assert_select ".pagination .next a[href]", count: 0
+    assert_select ".pagination [aria-current=page]", text: "7"
+    assert_select "section p", /121–123 of\s+123 packages/
+    get css_select(".pagination .prev a[href]").first["href"]
+    assert_select "article h3 a", text: "widget-100"
+    get search_path(**filters, page: 8)
+    assert_response :not_found
   end
 end

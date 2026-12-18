@@ -35,22 +35,23 @@ class ClickhousePackageSearch < ClickhouseReader
     SQL
   end
 
-  def results
+  def results(limit: Pagy::DEFAULT[:limit], offset: 0)
     packages(<<~SQL)
       #{TERMS}
-      SELECT id, registry_id, ecosystem, name, status FROM (
-        (SELECT #{FIELDS}, status FROM search_names
-         WHERE notEmpty(q) AND startsWith(key, q) AND (key = q OR status = 'active') AND #{filters(:names)}
-         ORDER BY key = q DESC, name = original DESC, cost, id LIMIT 30)
-        UNION ALL
-        (SELECT #{FIELDS}, 'active' AS status FROM search_ranked
-         WHERE #{text_match} AND #{filters(:ranked)}
-         ORDER BY cost, id LIMIT 100)
-      )
-      GROUP BY #{FIELDS}, status
-      ORDER BY (key = q AND row_number() OVER (PARTITION BY key ORDER BY name = original DESC, cost, id) = 1) DESC,
-               cost - 6*(key = q) - 3*startsWith(key, q) - 2*hasAllTokens(key, q), id
-      LIMIT 20
+      SELECT id, registry_id, ecosystem, name, status
+      FROM (#{matches("#{FIELDS}, 'active' AS status", "#{FIELDS}, status")})
+      ORDER BY #{ranking}, id
+      LIMIT #{Integer(limit)} OFFSET #{Integer(offset)}
+    SQL
+  end
+
+  def ranking
+    return "cost" if @term.empty?
+
+    <<~SQL.squish
+      id IN (SELECT id FROM search_names WHERE key = q AND #{filters(:names)}
+             ORDER BY name = original DESC, cost, id LIMIT 1) DESC,
+      cost - 6*(key = q) - 3*startsWith(key, q) - 2*hasAllTokens(key, q)
     SQL
   end
 
