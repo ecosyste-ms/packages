@@ -1,4 +1,9 @@
 class ClickhouseRegistryPackages < ClickhouseReader
+  REPOSITORY_SORTS = {
+    "stargazers_count" => "dictGetOrNull('repository_stats', 'stargazers_count', toUInt64(id))",
+    "forks_count" => "dictGetOrNull('repository_stats', 'forks_count', toUInt64(id))"
+  }.freeze
+
   SORTS = %w[
     updated_at created_at downloads dependent_repos_count dependent_packages_count
     latest_release_published_at versions_count maintainers_count docker_downloads_count
@@ -7,7 +12,13 @@ class ClickhouseRegistryPackages < ClickhouseReader
 
   def self.page(registry_id, params, pagy, html: false, names: false)
     sort = params[:sort].presence || "updated_at"
-    return unless SORTS.include?(sort)
+    if !names && REPOSITORY_SORTS.key?(sort)
+      # New packages can precede the dictionary refresh. Keep them at the end.
+      ClickhousePackageFeed.check!(repository_stats: true)
+      sort = REPOSITORY_SORTS.fetch(sort)
+    elsif !SORTS.include?(sort)
+      return
+    end
     return if !html && params[:sort].blank? && params[:order].blank?
 
     direction = params[:order] == "asc" ? "ASC" : "DESC"

@@ -48,6 +48,34 @@ class ClickhouseDiscoveryTest < ActionDispatch::IntegrationTest
     sql("INSERT INTO #{@db}.repository_counts VALUES (#{package.id},#{stars},#{forks || 'NULL'},toUnixTimestamp64Nano(now64(9)))")
   end
 
+  test "registry listings keep unknown counts last until the dictionary refreshes" do
+    add_package(@registry, "new", 10, 500, 12)
+    path = api_v1_registry_packages_path(registry_id: @registry.name)
+    get path, params: {clickhouse: true, sort: "stargazers_count"}
+    assert_response :success
+    assert_equal "clickhouse", response.headers["X-Source"]
+    assert_equal %w[boundary high-star low-star new], response.parsed_body.pluck("name")
+
+    get path, params: {clickhouse: true, sort: "forks_count", order: "asc"}
+    assert_response :success
+    assert_equal "clickhouse", response.headers["X-Source"]
+    assert_equal %w[high-star low-star boundary new], response.parsed_body.pluck("name")
+
+    sql("SYSTEM RELOAD DICTIONARY #{@db}.repository_stats")
+    get path, params: {clickhouse: true, sort: "stargazers_count", order: "asc", per_page: 2, page: 2}
+    assert_response :success
+    assert_equal %w[boundary new], response.parsed_body.pluck("name")
+  end
+
+  test "registry star sorting still checks updated timestamps for incremental syncs" do
+    @registry.packages.find_by!(name: "low-star").update_columns(updated_at: 1.hour.ago)
+    get api_v1_registry_packages_path(registry_id: @registry.name),
+      params: {clickhouse: true, sort: "stargazers_count", updated_after: 30.minutes.ago.iso8601}
+    assert_response :success
+    assert_equal "postgresql", response.headers["X-Source"]
+    assert_equal %w[boundary high-star], response.parsed_body.pluck("name")
+  end
+
   test "unseen paginates by star count and filters registries" do
     get unseen_path, params: {per_page: 1, page: 2}
     assert_response :success
@@ -169,5 +197,10 @@ class ClickhouseDiscoveryTest < ActionDispatch::IntegrationTest
     get unseen_path
     assert_response :success
     assert_equal "postgresql", response.headers["X-Source"]
+
+    get api_v1_registry_packages_path(registry_id: @registry.name), params: {clickhouse: true, sort: "forks_count"}
+    assert_response :success
+    assert_equal "postgresql", response.headers["X-Source"]
+    assert_equal %w[low-star high-star boundary], response.parsed_body.pluck("name")
   end
 end
