@@ -673,18 +673,33 @@ class Package < ApplicationRecord
       update(repo_metadata: nil)
       return
     end
+    started_at = Time.current
     repo_metadata = fetch_repo_metadata
     if repo_metadata.present?
-      tags = fetch_tags
-      owner = fetch_owner
+      tags = fetch_tags(repo_metadata)
+      owner = fetch_owner(repo_metadata)
       repo_metadata.merge!({'owner_record' => owner}) if owner
-      repo_metadata.merge!({'tags' => tags}) if tags
-      update(repo_metadata: repo_metadata)
-      ping_issues
-      ping_commits
-      update_issue_metadata
     end
-    update(repo_metadata_updated_at: Time.now)
+
+    with_lock do
+      return if repo_metadata_updated_at && repo_metadata_updated_at > started_at
+
+      if repo_metadata.blank?
+        update(repo_metadata_updated_at: started_at)
+        return
+      end
+
+      if tags
+        repo_metadata['tags'] = Repository.sync_tags(repo_metadata, tags, started_at)
+      elsif repo_metadata['host'].present?
+        same_repo = repo_metadata['id'].present? && repo_metadata['id'] == self.repo_metadata&.dig('id')
+        repo_metadata['tags'] = (same_repo && self.repo_metadata['tags']) || []
+      end
+      update!(repo_metadata: repo_metadata, repo_metadata_updated_at: started_at)
+    end
+    ping_issues
+    ping_commits
+    update_issue_metadata
   end
 
   def ping_repo
@@ -773,16 +788,17 @@ class Package < ApplicationRecord
     index
   end
 
-  def fetch_tags
+  def fetch_tags(repo_metadata)
     return if repository_or_homepage_url.blank?
     return if repo_metadata['host'].blank?
 
-    ecosystems_api_get("https://repos.ecosyste.ms/api/v1/hosts/#{repo_metadata['host']['name']}/repositories/#{repo_metadata['full_name']}/tags?per_page=1000") || []
+    tags = ecosystems_api_get("https://repos.ecosyste.ms/api/v1/hosts/#{repo_metadata['host']['name']}/repositories/#{repo_metadata['full_name']}/tags?per_page=1000")
+    tags if tags.is_a?(Array)
   rescue
-    []
+    nil
   end
 
-  def fetch_owner
+  def fetch_owner(repo_metadata)
     return if repository_or_homepage_url.blank?
     return if repo_metadata['host'].blank?
 
