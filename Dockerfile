@@ -27,7 +27,7 @@ RUN apk add --update \
     xz \
  && rm -rf /var/cache/apk/*
 
-ARG POM_VERSION=0.1.7
+ARG POM_VERSION=0.1.10
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
 RUN curl -fsSL "https://github.com/git-pkgs/pom/releases/download/v${POM_VERSION}/pom_${POM_VERSION}_${TARGETOS}_${TARGETARCH}.tar.gz" \

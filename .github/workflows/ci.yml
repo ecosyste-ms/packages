@@ -78,8 +78,8 @@ jobs:
       - name: Install pom
         working-directory: ${{ runner.temp }}
         env:
-          POM_VERSION: 0.1.7
-          POM_SHA256: 7a71810ac4ace04573e57303e5a775de538f7aa8bd745ba855b2fe0e2cb620a7
+          POM_VERSION: 0.1.10
+          POM_SHA256: 93663642ecd912f241ab22e5d4d7254b0c698aa94ca9589b863c8312e421cc19
         run: |
           curl -fsSL --output pom.tar.gz "https://github.com/git-pkgs/pom/releases/download/v${POM_VERSION}/pom_${POM_VERSION}_linux_amd64.tar.gz"
           echo "${POM_SHA256}  pom.tar.gz" | sha256sum --check
