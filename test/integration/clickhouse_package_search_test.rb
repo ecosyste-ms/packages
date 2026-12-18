@@ -15,11 +15,15 @@ class ClickhousePackageSearchTest < ActionDispatch::IntegrationTest
       CREATE TABLE #{@db}.packages (
         id Int64, registry_id Nullable(Int32), name Nullable(String), ecosystem Nullable(String),
         description Nullable(String), keywords Array(String), dependent_packages_count Nullable(Int32),
-        dependent_repos_count Nullable(Int32), status Nullable(String), _peerdb_is_deleted UInt8, _peerdb_version UInt64, rankings Nullable(String)
+        dependent_repos_count Nullable(Int32), status Nullable(String), _peerdb_is_deleted UInt8, _peerdb_version UInt64, rankings Nullable(String),
+        normalized_licenses Array(String), critical Nullable(Bool),
+        latest_release_published_at Nullable(DateTime64(6)), first_release_published_at Nullable(DateTime64(6)),
+        downloads Nullable(Int64), downloads_period Nullable(String)
       ) ENGINE = ReplacingMergeTree(_peerdb_version) ORDER BY id
     SQL
     sql(<<~SQL)
-      INSERT INTO #{@db}.packages VALUES
+      INSERT INTO #{@db}.packages (id, registry_id, name, ecosystem, description, keywords, dependent_packages_count,
+        dependent_repos_count, status, _peerdb_is_deleted, _peerdb_version, rankings) VALUES
         (1, 7, 'react', 'npm', 'react library', ['UI', 'ui'], 100, 50, 'active', 0, 1, NULL),
         (2, 7, 'react-dom', 'npm', NULL, ['UI', 'TypeScript'], 500, 100, 'active', 0, 1, NULL),
         (3, 7, '@types/react', 'npm', 'type declarations', ['typescript'], 10, 1, 'active', 0, 1, NULL),
@@ -34,7 +38,19 @@ class ClickhousePackageSearchTest < ActionDispatch::IntegrationTest
         (11, 9, 'johnpbloch/wordpress', 'packagist', 'WordPress', [], 425, 2193, 'active', 0, 1, '{"average":0.34}'),
         (12, 9, 'composer/installers', 'packagist', 'installer', ['wordpress'], 6093, 45936, 'active', 0, 1, '{"average":0.09}')
     SQL
-    Rails.root.join("lib/clickhouse/package_search.sql").read.gsub(/(?:packages_search|peerdb)[.]/, "#{@db}.").split(";").each do |statement|
+    sql(<<~SQL)
+      INSERT INTO #{@db}.packages VALUES
+        (13, 7, 'codec', 'npm', NULL, ['audio'], 20, 90, 'active', 0, 1, '{"average":2}',
+         ['MIT','MIT','Apache-2.0'], true, now() - INTERVAL 2 DAY, now() - INTERVAL 5 YEAR, 99, 'last-month'),
+        (14, 7, 'codec-plus', 'npm', NULL, ['audio'], 50, 80, 'active', 0, 1, '{"average":1}',
+         ['MIT'], false, now() - INTERVAL 6 MONTH, now() - INTERVAL 2 YEAR, 120, 'total'),
+        (15, 7, 'codecs', 'npm', NULL, [], NULL, NULL, 'active', 0, 1, NULL,
+         [], NULL, NULL, NULL, NULL, NULL)
+    SQL
+    sql("CREATE TABLE #{@db}.repository_counts (id Int64, stargazers_count Nullable(Int32), forks_count Nullable(Int32), version Int64) ENGINE=ReplacingMergeTree(version) ORDER BY id")
+    sql("INSERT INTO #{@db}.repository_counts VALUES (13, 10, 2, 1), (14, 100, 4, 1)")
+    sql(Rails.root.join("lib/clickhouse/repository_stats.sql").read.split(";").first.gsub("dependents.", "#{@db}."))
+    Rails.root.join("lib/clickhouse/package_search.sql").read.gsub(/(?:packages_search|peerdb|dependents)[.]/, "#{@db}.").split(";").each do |statement|
       sql(statement) if statement.present?
     end
   end
@@ -55,7 +71,7 @@ class ClickhousePackageSearchTest < ActionDispatch::IntegrationTest
     assert_equal 1, search.results.first.fetch("id")
     assert_equal [1, 2, 3, 4], search.results.pluck("id").sort
     assert_equal [2, 1, 4], search.autocomplete.pluck("id")
-    assert_equal({ total: 4, ecosystems: { "npm" => 3, "pypi" => 1 }, registries: { 7 => 3, 11 => 1 } }, search.facets)
+    assert_equal({ total: 4, ecosystems: { "npm" => 3, "pypi" => 1 }, registries: { 7 => 3, 11 => 1 } }, search.facets.slice(:total, :ecosystems, :registries))
     assert_equal({ "ui" => 3, "typescript" => 2 }, search.keyword_counts)
   end
 
@@ -115,15 +131,66 @@ class ClickhousePackageSearchTest < ActionDispatch::IntegrationTest
     assert_select "article", count: 3
   end
 
+  test "facets count packages once and all filters apply to text and prefix matches" do
+    facets = ClickhousePackageSearch.new("codec").facets
+    assert_equal 3, facets[:total]
+    assert_equal({ "MIT" => 2, "Apache-2.0" => 1 }, facets[:licenses])
+    assert_equal 1, facets[:critical]
+    assert_equal({ "month" => 1, "year" => 2, "3years" => 2 }, facets[:released_within])
+    search = ClickhousePackageSearch.new("codec", license: "mit", critical: true, released_within: "month")
+    assert_equal [13], search.results.pluck("id")
+    assert_equal 1, search.facets[:total]
+    assert_equal({ "audio" => 1 }, search.keyword_counts)
+    assert_equal [13], search.autocomplete.pluck("id")
+  end
+
+  test "sorting uses the indexed values and puts missing values last" do
+    %w[rank dependent_packages_count first_release_published_at downloads stargazers_count].each do |sort|
+      assert_equal [14, 13, 15], ClickhousePackageSearch.new("codec", sort: sort).results.pluck("id"), sort
+    end
+    %w[name dependent_repos_count latest_release_published_at].each do |sort|
+      assert_equal [13, 14, 15], ClickhousePackageSearch.new("codec", sort: sort).results.pluck("id"), sort
+    end
+  end
+
+  test "sort links and paginated results retain the selected filters" do
+    Registry.create!(id: 7, name: "npmjs.org", url: "https://npmjs.org", ecosystem: "npm")
+    get search_path(q: "codec", per_page: 1)
+    assert_select "aside a[aria-current=true]", "Relevance"
+    get css_select("aside a[href*='sort=stargazers_count']").first["href"]
+    assert_response :success
+    assert_select "article", /100 stars/
+    assert_select "article h3 a", "codec-plus"
+    assert_select "aside a[aria-current=true]", "Most stars"
+    get css_select("aside a[href*='license=MIT']").first["href"]
+    assert_select "form input[name=license][value=MIT]", count: 1
+    get css_select(".pagination .next a").first["href"]
+    assert_select "article h3 a", "codec"
+    assert_select "article", /10 stars/
+    get css_select("aside a[href*='critical=true']").first["href"]
+    assert_response :success
+    assert_select "article h3 a", "codec"
+    assert_select ".pagination", count: 0
+    get search_path(q: "codec", license: "MIT", released_within: "year", sort: "downloads")
+    assert_select "article", /120 downloads total/
+    assert_select "article", count: 2
+    get search_path(critical: true, sort: "rank")
+    assert_select "article", /Top 2%/
+    get search_path(q: "codec", sort: "first_release_published_at")
+    assert_select "article", /First release/
+    get search_path(q: "codec", sort: "dependent_repos_count")
+    assert_select "article", /90 dependent repositories/
+  end
+
   test "pagination covers tied matches beyond the candidate limits and preserves filters" do
     Registry.create!(id: 7, name: "npmjs.org", url: "https://npmjs.org", ecosystem: "npm")
     sql(<<~SQL)
-      INSERT INTO #{@db}.packages
+      INSERT INTO #{@db}.packages (id, registry_id, name, ecosystem, description, keywords, dependent_packages_count, dependent_repos_count, status, _peerdb_is_deleted, _peerdb_version, rankings)
       SELECT number + 100, 7, concat('widget-', toString(number)), 'npm', 'widget', ['ui'], 1, 1, 'active', 0, 1, NULL
       FROM numbers(123)
     SQL
-    sql("INSERT INTO #{@db}.search_names SELECT id, 7, ecosystem, name, name, status, 1, keywords, name FROM #{@db}.packages WHERE id >= 100")
-    sql("INSERT INTO #{@db}.search_ranked SELECT id, registry_id, ecosystem, name, key, cost, [joinGet('#{@db}.search_codes','code','ui')], doc FROM #{@db}.search_names WHERE id >= 100")
+    sql("INSERT INTO #{@db}.search_names (id,registry_id,ecosystem,name,key,status,cost,keywords,doc) SELECT id, 7, ecosystem, name, name, status, 1, keywords, name FROM #{@db}.packages WHERE id >= 100")
+    sql("INSERT INTO #{@db}.search_ranked (id,registry_id,ecosystem,name,key,cost,codes,doc) SELECT id, registry_id, ecosystem, name, key, cost, [joinGet('#{@db}.search_codes','code','ui')], doc FROM #{@db}.search_names WHERE id >= 100")
 
     filters = { q: "widget", ecosystem: "npm", registry: "npmjs.org", keywords: ["ui"] }
     get search_path(**filters)

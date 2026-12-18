@@ -26,6 +26,14 @@ class SearchControllerTest < ActionDispatch::IntegrationTest
     ENV.update(previous)
   end
 
+  test "invalid sort and filter choices are rejected before querying ClickHouse" do
+    ClickhousePackageSearch.expects(:new).never
+    [{ sort: "downloads DESC" }, { released_within: "week" }, { critical: "sometimes" }].each do |options|
+      get search_path(q: "http", **options)
+      assert_response :bad_request
+    end
+  end
+
   test "outage keeps the query and returns an uncached error" do
     ClickhousePackageSearch.stubs(:query).raises(ClickhouseReader::Unavailable)
     get search_path(q: "http client")

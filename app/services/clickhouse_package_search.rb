@@ -1,4 +1,16 @@
 class ClickhousePackageSearch < ClickhouseReader
+  SORTS = {
+    "relevance" => nil,
+    "rank" => "rank ASC",
+    "dependent_packages_count" => "dependent_packages_count DESC",
+    "dependent_repos_count" => "dependent_repos_count DESC",
+    "latest_release_published_at" => "latest_release_published_at DESC",
+    "first_release_published_at" => "first_release_published_at DESC",
+    "downloads" => "downloads DESC",
+    "stargazers_count" => "stargazers_count DESC",
+    "name" => "key ASC"
+  }.freeze
+  RELEASE_WINDOWS = { "month" => 1.month, "year" => 1.year, "3years" => 3.years }.freeze
   FIELDS = "id, registry_id, ecosystem, name, key, cost"
   TERMS = <<~SQL.squish
     WITH unhex({term:String}) AS original, lowerUTF8(original) AS q,
@@ -9,7 +21,8 @@ class ClickhousePackageSearch < ClickhouseReader
     "CLICKHOUSE_SEARCH"
   end
 
-  def initialize(term, ecosystem: nil, registry_id: nil, keywords: [])
+  def initialize(term, ecosystem: nil, registry_id: nil, keywords: [], license: nil,
+                 critical: false, released_within: nil, sort: "relevance")
     @term = term.to_s.strip
     @params = { term: @term.unpack1("H*") }
     @filters = []
@@ -21,11 +34,25 @@ class ClickhousePackageSearch < ClickhouseReader
       @params[:registry] = Integer(registry_id)
       @filters << "registry_id = {registry:Int32}"
     end
+    if license.present?
+      @params[:license] = license.strip.unpack1("H*")
+      @filters << "arrayExists(x -> lowerUTF8(x) = lowerUTF8(unhex({license:String})), licenses)"
+    end
+    @filters << "critical" if critical
+    @now = Time.current.utc
+    @filters << recent_release(released_within) if released_within
+    @order = SORTS.fetch(sort)
+    @sort = sort
     @words = keywords.map(&:strip).reject(&:empty?).uniq.each_with_index.map do |word, i|
       @params[:"word#{i}"] = word.unpack1("H*")
       "lowerUTF8(unhex({word#{i}:String}))"
     end
     raise ArgumentError, "enter a search term or filter" if @term.empty? && @filters.empty? && @words.empty?
+  end
+
+  def recent_release(window)
+    cutoff = @now - RELEASE_WINDOWS.fetch(window)
+    "latest_release_published_at BETWEEN toDateTime64('#{cutoff.to_fs(:db)}', 6, 'UTC') AND toDateTime64('#{@now.to_fs(:db)}', 6, 'UTC')"
   end
 
   def autocomplete
@@ -40,11 +67,17 @@ class ClickhousePackageSearch < ClickhouseReader
   end
 
   def results(limit: Pagy::DEFAULT[:limit], offset: 0)
+    extra = case @sort
+            when "name", "relevance" then ""
+            when "downloads" then ", downloads, downloads_period"
+            else ", #{@sort}"
+            end
+    columns = "#{FIELDS}#{extra}"
     packages(<<~SQL)
       #{TERMS}
-      SELECT id, registry_id, ecosystem, name, status
-      FROM (#{matches("#{FIELDS}, 'active' AS status", "#{FIELDS}, status")})
-      ORDER BY #{ranking}, id
+      SELECT id, registry_id, ecosystem, name, status#{extra}
+      FROM (#{matches("#{columns}, 'active' AS status", "#{columns}, status")})
+      ORDER BY #{@order || ranking} NULLS LAST, id
       LIMIT #{Integer(limit)} OFFSET #{Integer(offset)}
     SQL
   end
@@ -65,19 +98,32 @@ class ClickhousePackageSearch < ClickhouseReader
   end
 
   def facets
+    columns = "ecosystem, registry_id, licenses, critical, latest_release_published_at"
+    windows = RELEASE_WINDOWS.keys.map { |key| "countIf(#{recent_release(key)}) AS recent_#{key}" }
     rows = self.class.query(<<~SQL, @params)
       #{TERMS}
-      SELECT ecosystem, registry_id, count() AS n FROM (#{matches("ecosystem, registry_id")})
-      GROUP BY ecosystem, registry_id
+      SELECT ecosystem, registry_id, count() AS n, countIf(critical) AS critical_count,
+             #{windows.join(", ")},
+             sumMap(licenses, arrayMap(x -> toUInt64(1), licenses)) AS licenses_count
+      FROM (#{matches(columns)}) GROUP BY ecosystem, registry_id
     SQL
-    ecosystems = Hash.new(0)
-    registries = Hash.new(0)
+    counts = { total: 0, critical: 0, ecosystems: Hash.new(0), registries: Hash.new(0),
+               licenses: Hash.new(0), released_within: Hash.new(0) }
     rows.each do |row|
       count = Integer(row.fetch("n"))
-      ecosystems[row.fetch("ecosystem")] += count
-      registries[Integer(row.fetch("registry_id"))] += count
+      counts[:total] += count
+      counts[:critical] += Integer(row.fetch("critical_count"))
+      counts[:ecosystems][row.fetch("ecosystem")] += count
+      counts[:registries][Integer(row.fetch("registry_id"))] += count
+      RELEASE_WINDOWS.each_key { |key| counts[:released_within][key] += Integer(row.fetch("recent_#{key}")) }
+      add_counts(counts[:licenses], row.fetch("licenses_count"))
     end
-    { total: registries.values.sum, ecosystems: ecosystems, registries: registries }
+    counts
+  end
+
+  def add_counts(counts, pair)
+    names, values = pair
+    names.each_with_index { |name, i| counts[name] += Integer(values[i]) if name.present? }
   end
 
   def keyword_counts
