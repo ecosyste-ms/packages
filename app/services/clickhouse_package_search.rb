@@ -49,9 +49,7 @@ class ClickhousePackageSearch < ClickhouseReader
     return "cost" if @term.empty?
 
     <<~SQL.squish
-      id IN (SELECT id FROM search_names WHERE key = q AND #{filters(:names)}
-             ORDER BY name = original DESC, cost, id LIMIT 1) DESC,
-      cost - 6*(key = q) - 3*startsWith(key, q) - 2*hasAllTokens(key, q)
+      cost - 5*endsWith(key, concat('/', q)) - 6*(key = q) - 3*startsWith(key, q) - 2*hasAllTokens(key, q)
     SQL
   end
 

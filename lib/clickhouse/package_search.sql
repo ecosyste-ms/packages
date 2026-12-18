@@ -8,7 +8,9 @@ CREATE TABLE dependents.search_names (
 INSERT INTO dependents.search_names
 SELECT id, assumeNotNull(registry_id), lowerUTF8(ifNull(ecosystem, '')), assumeNotNull(name),
        lowerUTF8(assumeNotNull(name)), assumeNotNull(status),
-       -2 * log1p(greatest(ifNull(dependent_packages_count, 0), 0)) - log1p(greatest(ifNull(dependent_repos_count, 0), 0)),
+       (3 * log(0.01 + ifNull(JSONExtract(ifNull(rankings, '{}'), 'average', 'Nullable(Float32)'), 100))
+        - 2 * log1p(greatest(ifNull(dependent_packages_count, 0), 0))
+        - log1p(greatest(ifNull(dependent_repos_count, 0), 0))) / 2,
        arrayDistinct(arrayFilter(x -> notEmpty(x), arrayMap(x -> lowerUTF8(trimBoth(x)), keywords))),
        replaceAll(replaceAll(lowerUTF8(concat(assumeNotNull(name), ' ', leftUTF8(arrayStringConcat(keywords, ' '), 256),
            ' ', leftUTF8(ifNull(description, ''), 512))), 'c++', 'cplusplus'), 'c#', 'csharp')

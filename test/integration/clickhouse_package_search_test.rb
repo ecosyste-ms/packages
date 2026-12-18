@@ -15,21 +15,24 @@ class ClickhousePackageSearchTest < ActionDispatch::IntegrationTest
       CREATE TABLE #{@db}.packages (
         id Int64, registry_id Nullable(Int32), name Nullable(String), ecosystem Nullable(String),
         description Nullable(String), keywords Array(String), dependent_packages_count Nullable(Int32),
-        dependent_repos_count Nullable(Int32), status Nullable(String), _peerdb_is_deleted UInt8, _peerdb_version UInt64
+        dependent_repos_count Nullable(Int32), status Nullable(String), _peerdb_is_deleted UInt8, _peerdb_version UInt64, rankings Nullable(String)
       ) ENGINE = ReplacingMergeTree(_peerdb_version) ORDER BY id
     SQL
     sql(<<~SQL)
       INSERT INTO #{@db}.packages VALUES
-        (1, 7, 'react', 'npm', 'react library', ['UI', 'ui'], 100, 50, 'active', 0, 1),
-        (2, 7, 'react-dom', 'npm', NULL, ['UI', 'TypeScript'], 500, 100, 'active', 0, 1),
-        (3, 7, '@types/react', 'npm', 'type declarations', ['typescript'], 10, 1, 'active', 0, 1),
-        (4, 11, 'reactive', 'PyPI', NULL, ['ui'], NULL, NULL, 'active', 0, 1),
-        (5, 12, 'redcarpet', 'rubygems', 'fast markdown parser', [], 50, 5, 'active', 0, 1),
-        (6, 75, 'redcarpet', 'rubygems', 'a markdown parser', ['C++'], 2, 5, 'active', 0, 1),
-        (7, 7, 'left-pad', 'npm', 'padding', ['strings'], 2, 0, 'deprecated', 0, 1),
-        (8, 7, 'react-old', 'npm', NULL, ['gone'], 3, 1, 'active', 0, 1),
-        (8, NULL, NULL, NULL, NULL, [], NULL, NULL, NULL, 1, 2),
-        (9, 7, 'react-removed', 'npm', NULL, ['gone'], 1, 1, 'removed', 0, 1)
+        (1, 7, 'react', 'npm', 'react library', ['UI', 'ui'], 100, 50, 'active', 0, 1, NULL),
+        (2, 7, 'react-dom', 'npm', NULL, ['UI', 'TypeScript'], 500, 100, 'active', 0, 1, NULL),
+        (3, 7, '@types/react', 'npm', 'type declarations', ['typescript'], 10, 1, 'active', 0, 1, NULL),
+        (4, 11, 'reactive', 'PyPI', NULL, ['ui'], NULL, NULL, 'active', 0, 1, NULL),
+        (5, 12, 'redcarpet', 'rubygems', 'fast markdown parser', [], 50, 5, 'active', 0, 1, NULL),
+        (6, 75, 'redcarpet', 'rubygems', 'a markdown parser', ['C++'], 2, 5, 'active', 0, 1, NULL),
+        (7, 7, 'left-pad', 'npm', 'padding', ['strings'], 2, 0, 'deprecated', 0, 1, NULL),
+        (8, 7, 'react-old', 'npm', NULL, ['gone'], 3, 1, 'active', 0, 1, NULL),
+        (8, NULL, NULL, NULL, NULL, [], NULL, NULL, NULL, 1, 2, NULL),
+        (9, 7, 'react-removed', 'npm', NULL, ['gone'], 1, 1, 'removed', 0, 1, NULL),
+        (10, 7, 'wordpress', 'npm', 'WordPress client', [], 11, 99, 'active', 0, 1, '{"average":2.37}'),
+        (11, 9, 'johnpbloch/wordpress', 'packagist', 'WordPress', [], 425, 2193, 'active', 0, 1, '{"average":0.34}'),
+        (12, 9, 'composer/installers', 'packagist', 'installer', ['wordpress'], 6093, 45936, 'active', 0, 1, '{"average":0.09}')
     SQL
     Rails.root.join("lib/clickhouse/package_search.sql").read.gsub(/(?:dependents|peerdb)[.]/, "#{@db}.").split(";").each do |statement|
       sql(statement) if statement.present?
@@ -54,6 +57,10 @@ class ClickhousePackageSearchTest < ActionDispatch::IntegrationTest
     assert_equal [2, 1, 4], search.autocomplete.pluck("id")
     assert_equal({ total: 4, ecosystems: { "npm" => 3, "pypi" => 1 }, registries: { 7 => 3, 11 => 1 } }, search.facets)
     assert_equal({ "ui" => 3, "typescript" => 2 }, search.keyword_counts)
+  end
+
+  test "a well ranked namespaced package can beat an exact name and a popular keyword match" do
+    assert_equal [11, 12, 10], ClickhousePackageSearch.new("wordpress").results.pluck("id")
   end
 
   test "full text matches descriptions and distinguishes registries within an ecosystem" do
@@ -112,7 +119,7 @@ class ClickhousePackageSearchTest < ActionDispatch::IntegrationTest
     Registry.create!(id: 7, name: "npmjs.org", url: "https://npmjs.org", ecosystem: "npm")
     sql(<<~SQL)
       INSERT INTO #{@db}.packages
-      SELECT number + 100, 7, concat('widget-', toString(number)), 'npm', 'widget', ['ui'], 1, 1, 'active', 0, 1
+      SELECT number + 100, 7, concat('widget-', toString(number)), 'npm', 'widget', ['ui'], 1, 1, 'active', 0, 1, NULL
       FROM numbers(123)
     SQL
     sql("INSERT INTO #{@db}.search_names SELECT id, 7, ecosystem, name, name, status, 1, keywords, name FROM #{@db}.packages WHERE id >= 100")
