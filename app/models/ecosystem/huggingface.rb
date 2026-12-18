@@ -243,7 +243,7 @@ module Ecosystem
           gated: model["gated"],
           private: model["private"],
           disabled: model["disabled"],
-          card_data: model["cardData"],
+          card_data: sanitize_card_data(model["cardData"]),
           files: Array(model["siblings"]).filter_map { |file| file["rfilename"] }.presence
         }.compact
       }
@@ -316,6 +316,18 @@ module Ecosystem
       return card_data["license"] if card_data.is_a?(Hash) && card_data["license"].present?
 
       Array(model["tags"]).find { |tag| tag.start_with?("license:") }&.delete_prefix("license:")
+    end
+
+    def sanitize_card_data(card)
+      return card unless card.is_a?(Hash) && card["widget"].is_a?(Array)
+
+      # PostgreSQL rejects embedded NULs when evaluating the metadata expression indexes.
+      widgets = card["widget"].map do |widget|
+        next widget unless widget.is_a?(Hash) && widget["text"].is_a?(String)
+
+        widget.merge("text" => widget["text"].tr("\u0000", "\uFFFD"))
+      end
+      card.merge("widget" => widgets)
     end
 
     def encoded_model_name(name)

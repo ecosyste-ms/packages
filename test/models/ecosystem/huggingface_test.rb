@@ -172,6 +172,32 @@ class HuggingfaceTest < ActiveSupport::TestCase
     assert_equal ["pytorch_model.bin"], metadata[:metadata][:files]
   end
 
+  test "sync replaces NULs in model card widget text without changing literal escapes" do
+    @registry.save!
+    model = {
+      id: "example/widget", _id: "model-id", sha: "a" * 40,
+      cardData: { license: "mit", widget: [
+        { text: "café\u0000猫\u0000", example_title: "Sample" },
+        { text: "literal \\u0000" },
+        { src: "image.png" }
+      ] }
+    }
+    stub_request(:get, "https://huggingface.co/api/models/example/widget").to_return(body: model.to_json)
+
+    package = @registry.sync_package(model[:id]).reload
+
+    assert_equal "hf:model-id", package.metadata["normalized_name"]
+    assert_equal model[:sha], package.versions.sole.number
+    assert_equal({
+      "license" => "mit",
+      "widget" => [
+        { "text" => "café\uFFFD猫\uFFFD", "example_title" => "Sample" },
+        { "text" => "literal \\u0000" },
+        { "src" => "image.png" }
+      ]
+    }, package.metadata["card_data"])
+  end
+
   test "sync stores the model ID separately from the name and revision and retains it across partial responses" do
     registry = Registry.create!(default: true, name: "huggingface.co", url: "https://huggingface.co", ecosystem: "huggingface")
     model = { id: "biohub/esmfold_v1", sha: "75a3841ee059df2bf4d56688166c8fb459ddd97a" }
