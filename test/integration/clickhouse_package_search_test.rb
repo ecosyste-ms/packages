@@ -1,6 +1,42 @@
 require "test_helper"
 
 class ClickhousePackageSearchTest < ActionDispatch::IntegrationTest
+  test "API search returns paginated summaries and counts for all matches" do
+    registry = Registry.create!(id: 7, name: "npmjs.org", url: "https://npmjs.org", ecosystem: "npm")
+    Package.create!(id: 14, registry: registry, name: "codec-plus", ecosystem: "npm", description: "Audio codec", latest_release_number: "1.2")
+    filters = { q: "codec", sort: "stargazers_count", license: "mit", per_page: 1 }
+    get api_v1_search_path(**filters)
+    assert_response :success
+    assert_equal "2", response.headers["Total-Count"]
+    assert_includes response.headers["Link"], 'rel="next"'
+    data = response.parsed_body
+    assert_equal 2, data["total"]
+    assert_equal 1, data["results"].size
+    result = data["results"].first
+    assert_equal 14, result["id"]
+    assert_equal "Audio codec", result["description"]
+    assert_equal "1.2", result["latest_release_number"]
+    assert_equal api_v1_registry_package_url(registry_id: "npmjs.org", id: "codec-plus"), result["package_url"]
+    refute result.key?("repo_metadata")
+    facets = data["facets"]
+    assert_equal({"npmjs.org" => 2}, facets["registries"])
+    assert_equal({"npm" => 2}, facets["ecosystems"])
+    assert_equal 2, facets["licenses"]["MIT"]
+    assert_equal 1, facets["critical"]
+    assert_equal 2, facets["keywords"]["audio"]
+    assert_equal 1, facets["released_within"]["month"]
+    get api_v1_search_path(**filters, page: 2)
+    assert_equal [13], response.parsed_body["results"].pluck("id")
+    get api_v1_search_path(**filters, page: 3)
+    assert_response :not_found
+    get api_v1_search_path(critical: true, registry: "npmjs.org", keywords: ["audio"], released_within: "month")
+    assert_equal [13], response.parsed_body["results"].pluck("id")
+    get api_v1_search_path(q: "thisdoesnotmatch")
+    assert_response :success
+    assert_equal [], response.parsed_body["results"]
+    assert_equal 0, response.parsed_body["total"]
+  end
+
   setup do
     skip "Set CLICKHOUSE_TEST_URL for a disposable ClickHouse server" unless ENV["CLICKHOUSE_TEST_URL"]
     @db = "test_#{SecureRandom.hex(6)}"
@@ -231,6 +267,13 @@ class ClickhousePackageSearchTest < ActionDispatch::IntegrationTest
     get search_path(q: "widget", per_page: 5000)
     assert_select "input[name=per_page][value='#{Pagy::DEFAULT[:limit_max]}']"
     assert_select "aside a[href*='per_page=#{Pagy::DEFAULT[:limit_max]}']"
+
+    get api_v1_search_path(**filters, per_page: 1, page: 100)
+    assert_response :success
+    assert_equal "123", response.headers["Total-Count"]
+    assert_equal "100", response.headers["Total-Pages"]
+    refute_includes response.headers["Link"], 'rel="next"'
+    assert_equal ["widget-99"], response.parsed_body["results"].pluck("name")
 
     filters[:per_page] = 20
     get search_path(**filters)
