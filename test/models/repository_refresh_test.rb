@@ -49,6 +49,24 @@ class RepositoryRefreshTest < ActiveSupport::TestCase
     assert_equal [{ 'name' => 'v2' }], @package.reload.repo_metadata['tags']
   end
 
+  test "an older empty lookup cannot suppress a successful refresh already in flight" do
+    @tags.to_return(body: '[{"name":"v2"}]')
+    @package.define_singleton_method(:fetch_repo_metadata) { Fiber.yield; {} }
+    newer = Package.find(@package.id)
+    newer.define_singleton_method(:fetch_repo_metadata) { Fiber.yield; super() }
+    empty = Fiber.new { @package.update_repo_metadata }
+    success = Fiber.new { newer.update_repo_metadata }
+
+    empty.resume
+    success.resume
+    empty.resume
+    assert_not_nil @package.reload.repo_metadata_updated_at
+    success.resume
+
+    assert_equal [{ 'name' => 'v2' }], @package.reload.repo_metadata['tags']
+    assert_equal @package.repo_metadata['tags'], Repository.find(34).tags.pluck(:metadata)
+  end
+
   test "a refresh finishing late cannot undo a newer refresh of the same package" do
     @tags.to_return(body: '[{"name":"v2"}]')
     @package.define_singleton_method(:fetch_tags) do |_metadata|

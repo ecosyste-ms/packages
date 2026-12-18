@@ -679,23 +679,27 @@ class Package < ApplicationRecord
       tags = fetch_tags(repo_metadata)
       owner = fetch_owner(repo_metadata)
       repo_metadata.merge!({'owner_record' => owner}) if owner
-      with_lock do
-        return if repo_metadata_updated_at && repo_metadata_updated_at > started_at
-
-        if tags
-          repo_metadata['tags'] = Repository.sync_tags(repo_metadata, tags, started_at)
-        elsif repo_metadata['host'].present?
-          same_repo = repo_metadata['id'].present? && repo_metadata['id'] == self.repo_metadata&.dig('id')
-          repo_metadata['tags'] = (same_repo && self.repo_metadata['tags']) || []
-        end
-        update!(repo_metadata: repo_metadata, repo_metadata_updated_at: started_at)
-      end
-      ping_issues
-      ping_commits
-      update_issue_metadata
-    else
-      update(repo_metadata_updated_at: Time.current)
     end
+
+    with_lock do
+      return if repo_metadata_updated_at && repo_metadata_updated_at > started_at
+
+      if repo_metadata.blank?
+        update(repo_metadata_updated_at: started_at)
+        return
+      end
+
+      if tags
+        repo_metadata['tags'] = Repository.sync_tags(repo_metadata, tags, started_at)
+      elsif repo_metadata['host'].present?
+        same_repo = repo_metadata['id'].present? && repo_metadata['id'] == self.repo_metadata&.dig('id')
+        repo_metadata['tags'] = (same_repo && self.repo_metadata['tags']) || []
+      end
+      update!(repo_metadata: repo_metadata, repo_metadata_updated_at: started_at)
+    end
+    ping_issues
+    ping_commits
+    update_issue_metadata
   end
 
   def ping_repo
