@@ -12,6 +12,15 @@ class SearchControllerTest < ActionDispatch::IntegrationTest
     assert_response :not_acceptable
   end
 
+  test "clearing the search preserves sort and page size without a lookup" do
+    ClickhousePackageSearch.expects(:new).never
+    get search_path(q: "", sort: "downloads", per_page: 1)
+    assert_response :success
+    assert_select "form input[type=hidden][name=sort][value=downloads]", count: 1
+    assert_select "form input[type=hidden][name=per_page][value='1']", count: 1
+    assert_select "article", count: 0
+  end
+
   test "missing search credentials never fall back to the shared reader" do
     settings = { "CLICKHOUSE_URL" => "http://clickhouse.test", "CLICKHOUSE_USER" => "shared",
                  "CLICKHOUSE_PASSWORD" => "shared", "CLICKHOUSE_DATABASE" => "dependents",
@@ -24,6 +33,14 @@ class SearchControllerTest < ActionDispatch::IntegrationTest
     assert_response :service_unavailable
   ensure
     ENV.update(previous)
+  end
+
+  test "invalid sort and filter choices are rejected before querying ClickHouse" do
+    ClickhousePackageSearch.expects(:new).never
+    [{ sort: "downloads DESC" }, { released_within: "week" }, { critical: "sometimes" }].each do |options|
+      get search_path(q: "http", **options)
+      assert_response :bad_request
+    end
   end
 
   test "outage keeps the query and returns an uncached error" do

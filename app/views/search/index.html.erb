@@ -2,17 +2,14 @@
 <% content_for :head do %>
   <meta name="robots" content="noindex">
 <% end %>
-<% filters = { q: @term, registry: @registry&.name, ecosystem: @ecosystem, keywords: @keywords, per_page: (@per_page if params.key?(:per_page)) }.compact_blank %>
+<% filters = @filters %>
 
 <div class="container-sm">
   <h1 class="h3 mb-3">Search packages</h1>
   <%= form_with url: search_path, method: :get, role: "search", class: "mb-3" do |form| %>
-    <%= form.hidden_field :per_page, value: @per_page if filters[:per_page] %>
-    <%= form.hidden_field :ecosystem, value: @ecosystem if @ecosystem %>
-    <%= form.hidden_field :registry, value: @registry.name if @registry %>
-    <% @keywords.each do |word| %>
-      <%= hidden_field_tag "keywords[]", word, id: nil %>
-    <% end %>
+    <%= render "hidden_filters", filters: filters.except(:q, :sort, :per_page) %>
+    <%= form.hidden_field :sort, value: @sort unless @sort == "relevance" %>
+    <%= form.hidden_field :per_page, value: @per_page if params.key?(:per_page) %>
     <%= form.label :q, "Search packages", class: "visually-hidden" %>
     <div class="input-group rounded-input-group">
       <%= form.search_field :q, value: @term, placeholder: "Package name, description or keywords", class: "form-control" %>
@@ -21,35 +18,31 @@
   <% end %>
 
   <div class="d-flex flex-wrap gap-2 mb-4">
-    <% filters.slice(:ecosystem, :registry).each do |key, value| %>
-      <%= link_to "#{key.capitalize} · #{value} ×", search_path(filters.except(key)), class: "btn btn-sm btn-outline-secondary", aria: { label: "Remove #{key} #{value}" } %>
+    <% filters.except(:q, :keywords, :per_page, :sort).each do |key, value| %>
+      <% label = search_filter_label(key, value) %>
+      <%= link_to "#{label} ×", search_path(filters.except(key)), class: "btn btn-sm btn-outline-secondary", aria: { label: "Remove #{key} #{value}" } %>
     <% end %>
     <% @keywords.each do |word| %>
       <%= link_to "#{word} ×", search_path(filters.merge(keywords: @keywords - [word])), class: "btn btn-sm btn-outline-secondary", aria: { label: "Remove keyword #{word}" } %>
     <% end %>
-    <%= link_to "Clear all", search_path, class: "btn btn-sm btn-link" if filters.except(:q, :per_page).any? %>
+    <%= link_to "Clear all", search_path, class: "btn btn-sm btn-link" if filters.except(:q, :per_page, :sort).any? %>
   </div>
 
   <% if @unavailable %>
     <p class="alert alert-warning">Package search is unavailable. Please try again later.</p>
-  <% elsif filters.except(:per_page).empty? %>
+  <% elsif filters.empty? %>
     <p>Try <%= link_to "react", search_path(q: "react") %>, <%= link_to "http client", search_path(q: "http client") %> or <%= link_to "markdown parser", search_path(q: "markdown parser") %>.</p>
   <% elsif @results.empty? %>
     <p>No packages matched. Try a different search or remove a filter.</p>
   <% else %>
     <div class="row g-4">
-      <% show_filters = !@ecosystem || !@registry || @suggestions.any? %>
-      <% if show_filters %>
-        <div class="col-lg-4 order-lg-last">
-          <button type="button" class="btn btn-outline-primary d-lg-none w-100" data-bs-toggle="collapse" data-bs-target="#search-filters" aria-expanded="false" aria-controls="search-filters">Filters</button>
-          <aside id="search-filters" class="collapse d-lg-block listing-filters" aria-label="Filter results">
-            <%= render "facet", title: "Ecosystem", counts: @facets[:ecosystems], filters: filters, key: :ecosystem unless @ecosystem %>
-            <%= render "facet", title: "Registry", counts: @facets[:registries], filters: filters, key: :registry unless @registry %>
-            <%= render "facet", title: "Keyword", counts: @suggestions, filters: filters, key: :keywords if @suggestions.any? %>
-          </aside>
-        </div>
-      <% end %>
-      <section aria-label="Search results" class="<%= show_filters ? 'col-lg-8' : 'col-12' %>">
+      <div class="col-lg-4 order-lg-last">
+        <button type="button" class="btn btn-outline-primary d-lg-none w-100" data-bs-toggle="collapse" data-bs-target="#search-filters" aria-expanded="false" aria-controls="search-filters">Sort and filter</button>
+        <aside id="search-filters" class="collapse d-lg-block listing-filters" aria-label="Sort and filter results">
+          <%= render "filters", filters: filters %>
+        </aside>
+      </div>
+      <section aria-label="Search results" class="col-lg-8">
         <% @results.each do |row| %>
           <% registry = @registries[row["registry_id"]] %>
           <% next unless registry %>
@@ -67,7 +60,9 @@
             <% end %>
             <div class="listing__details text-muted">
               <%= row["ecosystem"] %> · <%= registry %>
-              <% if package&.dependent_packages_count.to_i.positive? %>
+              <% if (detail = search_sort_detail(row, @sort)) %>
+                · <%= detail %>
+              <% elsif %w[name relevance].include?(@sort) && package&.dependent_packages_count.to_i.positive? %>
                 · <%= pluralize number_with_delimiter(package.dependent_packages_count), "dependent package" %>
               <% end %>
             </div>

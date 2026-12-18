@@ -7,15 +7,29 @@ class SearchController < ApplicationController
     return head :bad_request if %i[page per_page].any? { |key| params.key?(key) && !params[key].to_s.match?(/\A[1-9][0-9]*\z/) }
 
     @per_page = pagy_get_limit({})
+    @sort = params[:sort].presence || "relevance"
+    return head :bad_request unless ClickhousePackageSearch::SORTS.key?(@sort)
+    return head :bad_request if params[:released_within].present? && !ClickhousePackageSearch::RELEASE_WINDOWS.key?(params[:released_within])
+    return head :bad_request if params[:critical].present? && !%w[true false].include?(params[:critical])
+
     @term = params[:q].to_s.strip
     @ecosystem = params[:ecosystem].to_s.strip.presence
     @keywords = Array.wrap(params[:keywords]).map { |word| word.to_s.strip.downcase }.compact_blank.uniq
     registry = params[:registry].to_s.strip.presence
-    return head :bad_request if @keywords.size > MAX_KEYWORDS || [@term, @ecosystem, registry, *@keywords].compact.any? { |value| value.bytesize > MAX_BYTES }
-    return if @term.blank? && !@ecosystem && !registry && @keywords.empty?
+    @filters = {
+      q: @term, registry: registry, ecosystem: @ecosystem, keywords: @keywords,
+      license: params[:license].to_s.strip,
+      released_within: params[:released_within], critical: params[:critical] == "true"
+    }.compact_blank
+    return head :bad_request if @keywords.size > MAX_KEYWORDS || @filters.values.flatten.any? { |value| value.to_s.bytesize > MAX_BYTES }
+    return if @filters.empty?
+
+    @filters[:sort] = @sort unless @sort == "relevance"
+    @filters[:per_page] = @per_page if params.key?(:per_page)
 
     @registry = Registry.find_by_name!(registry) if registry
-    search = ClickhousePackageSearch.new(@term, ecosystem: @ecosystem, registry_id: @registry&.id, keywords: @keywords)
+    options = @filters.except(:q, :registry, :per_page)
+    search = ClickhousePackageSearch.new(@term, registry_id: @registry&.id, **options)
     @facets = search.facets
     @pagy = Pagy.new(count: @facets[:total], page: pagy_get_page({}), limit: @per_page)
     return head :not_found if @pagy.overflow?
