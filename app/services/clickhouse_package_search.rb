@@ -5,6 +5,10 @@ class ClickhousePackageSearch < ClickhouseReader
          replaceAll(replaceAll(q, 'c++', 'cplusplus'), 'c#', 'csharp') AS words
   SQL
 
+  def self.config_prefix
+    "CLICKHOUSE_SEARCH"
+  end
+
   def initialize(term, ecosystem: nil, registry_id: nil, keywords: [])
     @term = term.to_s.strip
     @params = { term: @term.unpack1("H*") }

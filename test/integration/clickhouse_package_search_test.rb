@@ -4,8 +4,8 @@ class ClickhousePackageSearchTest < ActionDispatch::IntegrationTest
   setup do
     skip "Set CLICKHOUSE_TEST_URL for a disposable ClickHouse server" unless ENV["CLICKHOUSE_TEST_URL"]
     @db = "test_#{SecureRandom.hex(6)}"
-    settings = { "CLICKHOUSE_DATABASE" => @db, "CLICKHOUSE_URL" => ENV.fetch("CLICKHOUSE_TEST_URL"),
-                 "CLICKHOUSE_USER" => "default", "CLICKHOUSE_PASSWORD" => "" }
+    settings = { "CLICKHOUSE_SEARCH_DATABASE" => @db, "CLICKHOUSE_URL" => ENV.fetch("CLICKHOUSE_TEST_URL"),
+                 "CLICKHOUSE_SEARCH_USER" => "default", "CLICKHOUSE_SEARCH_PASSWORD" => "" }
     @previous = settings.keys.to_h { |key| [key, ENV[key]] }
     ENV.update(settings)
     WebMock.disable_net_connect!(allow_localhost: true)
@@ -34,7 +34,7 @@ class ClickhousePackageSearchTest < ActionDispatch::IntegrationTest
         (11, 9, 'johnpbloch/wordpress', 'packagist', 'WordPress', [], 425, 2193, 'active', 0, 1, '{"average":0.34}'),
         (12, 9, 'composer/installers', 'packagist', 'installer', ['wordpress'], 6093, 45936, 'active', 0, 1, '{"average":0.09}')
     SQL
-    Rails.root.join("lib/clickhouse/package_search.sql").read.gsub(/(?:dependents|peerdb)[.]/, "#{@db}.").split(";").each do |statement|
+    Rails.root.join("lib/clickhouse/package_search.sql").read.gsub(/(?:packages_search|peerdb)[.]/, "#{@db}.").split(";").each do |statement|
       sql(statement) if statement.present?
     end
   end

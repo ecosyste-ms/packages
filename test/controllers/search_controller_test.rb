@@ -12,6 +12,20 @@ class SearchControllerTest < ActionDispatch::IntegrationTest
     assert_response :not_acceptable
   end
 
+  test "missing search credentials never fall back to the shared reader" do
+    settings = { "CLICKHOUSE_URL" => "http://clickhouse.test", "CLICKHOUSE_USER" => "shared",
+                 "CLICKHOUSE_PASSWORD" => "shared", "CLICKHOUSE_DATABASE" => "dependents",
+                 "CLICKHOUSE_SEARCH_USER" => "search", "CLICKHOUSE_SEARCH_DATABASE" => "packages_search",
+                 "CLICKHOUSE_SEARCH_PASSWORD" => nil }
+    previous = settings.keys.to_h { |key| [key, ENV[key]] }
+    ENV.update(settings)
+    Faraday.expects(:new).never
+    get search_path(q: "swift")
+    assert_response :service_unavailable
+  ensure
+    ENV.update(previous)
+  end
+
   test "outage keeps the query and returns an uncached error" do
     ClickhousePackageSearch.stubs(:query).raises(ClickhouseReader::Unavailable)
     get search_path(q: "http client")
