@@ -16,6 +16,111 @@ externalDocs:
 servers:
 - url: https://packages.ecosyste.ms/api/v1
 paths:
+  /search:
+    get:
+      summary: Search packages across registries
+      operationId: searchPackages
+      tags: [Packages]
+      description: |
+        Supply a search term or at least one filter. Each value may contain up to 256 bytes.
+        Facet counts cover all matches before pagination. Keyword counts include up to ten
+        suggestions and exclude selected keywords. Follow package_url for the full record.
+      parameters:
+        - name: q
+          in: query
+          description: Search names, descriptions and keywords.
+          schema: {type: string}
+        - name: registry
+          in: query
+          schema: {type: string, example: npmjs.org}
+        - name: ecosystem
+          in: query
+          schema: {type: string, example: npm}
+        - name: 'keywords[]'
+          in: query
+          description: Repeat for packages matching all selected keywords.
+          schema:
+            type: array
+            maxItems: 5
+            items: {type: string}
+        - name: license
+          in: query
+          description: Match a normalized license, ignoring case.
+          schema: {type: string, example: MIT}
+        - name: critical
+          in: query
+          description: Set to true to return only critical packages.
+          schema: {type: boolean, default: false}
+        - name: released_within
+          in: query
+          description: Filter by the date of the latest release.
+          schema: {type: string, enum: [month, year, 3years]}
+        - name: sort
+          in: query
+          description: Rank and name sort in ascending order. Counts and dates sort in descending order.
+          schema:
+            type: string
+            default: relevance
+            enum: [relevance, rank, dependent_packages_count, dependent_repos_count, latest_release_published_at, first_release_published_at, downloads, stargazers_count, name]
+        - name: page
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 1}
+        - name: per_page
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 1000, default: 100}
+      responses:
+        '200':
+          description: A page of matching packages with counts for the full search.
+          headers:
+            Current-Page:
+              schema: {type: integer}
+            Page-Items:
+              schema: {type: integer}
+            Total-Pages:
+              description: Accessible pages, capped at 100.
+              schema: {type: integer}
+            Total-Count:
+              schema: {type: integer}
+            Link:
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [total, results, facets]
+                properties:
+                  total: {type: integer}
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, ecosystem, registry, status, description, latest_release_number, dependent_packages_count, package_url]
+                      properties:
+                        id: {type: integer, format: int64}
+                        name: {type: string}
+                        ecosystem: {type: string}
+                        registry: {type: string, nullable: true}
+                        status: {type: string}
+                        description: {type: string, nullable: true}
+                        latest_release_number: {type: string, nullable: true}
+                        dependent_packages_count: {type: integer, nullable: true}
+                        package_url: {type: string, format: uri, nullable: true}
+                  facets:
+                    type: object
+                    required: [ecosystems, registries, licenses, critical, released_within, keywords]
+                    properties:
+                      ecosystems: {$ref: '#/components/schemas/SearchCounts'}
+                      registries: {$ref: '#/components/schemas/SearchCounts'}
+                      licenses: {$ref: '#/components/schemas/SearchCounts'}
+                      critical: {type: integer}
+                      released_within: {$ref: '#/components/schemas/SearchCounts'}
+                      keywords: {$ref: '#/components/schemas/SearchCounts'}
+        '400':
+          description: Missing search term and filters, invalid parameters or page above 100.
+        '404':
+          description: Unknown registry or page beyond the last result.
+        '503':
+          description: Package search unavailable.
   /critical:
     get:
       summary: list critical packages
@@ -1824,6 +1929,9 @@ paths:
                   $ref: '#/components/schemas/Dependency'
 components:
   schemas:
+    SearchCounts:
+      type: object
+      additionalProperties: {type: integer}
     Registry:
       required:
         - name
