@@ -52,8 +52,15 @@ class ClickhousePackageSearch < ClickhouseReader
   def ranking
     return "cost" if @term.empty?
 
+    # Lower cost ranks first. Name matches subtract from the popularity cost.
+    # For "wordpress", johnpbloch/wordpress gets 5 points for the final path
+    # segment and wordpress gets 6 for the exact name. All matching boosts add up.
     <<~SQL.squish
-      cost - 5*endsWith(key, concat('/', q)) - 6*(key = q) - 3*startsWith(key, q) - 2*hasAllTokens(key, q)
+      cost
+        - 5 * endsWith(key, concat('/', q))
+        - 6 * (key = q)
+        - 3 * startsWith(key, q)
+        - 2 * hasAllTokens(key, q)
     SQL
   end
 
