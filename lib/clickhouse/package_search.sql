@@ -1,4 +1,12 @@
 -- Build once in an empty search namespace. Keyword codes belong to this snapshot.
+SELECT throwIf(fromUnixTimestamp64Nano(max(version)) < now() - INTERVAL 15 MINUTE, 'stale repository counts')
+FROM dependents.repository_counts;
+
+-- Trigger lazy dictionary loading before checking its last successful refresh.
+SELECT dictHas('dependents.repository_stats', toUInt64(1));
+SELECT throwIf(loaded_at < now() - INTERVAL 15 MINUTE, 'stale repository dictionary')
+FROM dependents.repository_stats_health;
+
 CREATE TABLE packages_search.search_names (
     id Int64, registry_id Int32, ecosystem LowCardinality(String), name String,
     key String, status LowCardinality(String), cost Float32,
@@ -60,3 +68,6 @@ FROM packages_search.search_names WHERE status = 'active'
 SETTINGS max_threads = 4, max_insert_threads = 1, max_bytes_before_external_sort = 750000000;
 
 OPTIMIZE TABLE packages_search.search_ranked FINAL;
+
+SELECT throwIf(count(stargazers_count) = 0, 'missing search star counts')
+FROM packages_search.search_ranked;

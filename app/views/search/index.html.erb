@@ -7,7 +7,9 @@
 <div class="container-sm">
   <h1 class="h3 mb-3">Search packages</h1>
   <%= form_with url: search_path, method: :get, role: "search", class: "mb-3" do |form| %>
-    <%= render "hidden_filters", filters: filters.except(:q) %>
+    <%= render "hidden_filters", filters: filters.except(:q, :sort, :per_page) %>
+    <%= form.hidden_field :sort, value: @sort unless @sort == "relevance" %>
+    <%= form.hidden_field :per_page, value: @per_page if params.key?(:per_page) %>
     <%= form.label :q, "Search packages", class: "visually-hidden" %>
     <div class="input-group rounded-input-group">
       <%= form.search_field :q, value: @term, placeholder: "Package name, description or keywords", class: "form-control" %>

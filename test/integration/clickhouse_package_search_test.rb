@@ -48,10 +48,12 @@ class ClickhousePackageSearchTest < ActionDispatch::IntegrationTest
          [], NULL, NULL, NULL, NULL, NULL)
     SQL
     sql("CREATE TABLE #{@db}.repository_counts (id Int64, stargazers_count Nullable(Int32), forks_count Nullable(Int32), version Int64) ENGINE=ReplacingMergeTree(version) ORDER BY id")
-    sql("INSERT INTO #{@db}.repository_counts VALUES (13, 10, 2, 1), (14, 100, 4, 1)")
+    sql("INSERT INTO #{@db}.repository_counts SELECT 13, 10, 2, toUnixTimestamp64Nano(now64(9)) UNION ALL SELECT 14, 100, 4, 1")
     sql(Rails.root.join("lib/clickhouse/repository_stats.sql").read.split(";").first.gsub("dependents.", "#{@db}."))
-    Rails.root.join("lib/clickhouse/package_search.sql").read.gsub(/(?:packages_search|peerdb|dependents)[.]/, "#{@db}.").split(";").each do |statement|
-      sql(statement) if statement.present?
+    sql(Rails.root.join("lib/clickhouse/repository_stats_health.sql").read.gsub("dependents", @db))
+    @build = Rails.root.join("lib/clickhouse/package_search.sql").read.gsub(/(?:packages_search|peerdb|dependents)[.]/, "#{@db}.").split(";").compact_blank
+    @build.each do |statement|
+      sql(statement)
     end
   end
 
@@ -64,6 +66,37 @@ class ClickhousePackageSearchTest < ActionDispatch::IntegrationTest
   def sql(statement)
     result = @http.post("", statement)
     assert result.success?, result.body
+  end
+
+  test "the build stops before table creation when the star feed or dictionary is stale" do
+    sql("DROP VIEW #{@db}.repository_stats_health")
+    sql("CREATE VIEW #{@db}.repository_stats_health AS SELECT now() - INTERVAL 1 HOUR AS loaded_at")
+    assert_build_rejected("stale repository dictionary")
+
+    sql("DROP VIEW #{@db}.repository_stats_health")
+    sql(Rails.root.join("lib/clickhouse/repository_stats_health.sql").read.gsub("dependents", @db))
+    sql("TRUNCATE TABLE #{@db}.repository_counts")
+    assert_build_rejected("stale repository counts")
+    sql("INSERT INTO #{@db}.repository_counts VALUES (13, 10, 2, 1)")
+    assert_build_rejected("stale repository counts")
+  end
+
+  test "a snapshot with no star counts fails the final check" do
+    sql("TRUNCATE TABLE #{@db}.search_ranked")
+    sql("INSERT INTO #{@db}.search_ranked (id, name) VALUES (1, 'react')")
+    response = @http.post("", @build.last)
+    assert_includes response.body, "missing search star counts"
+  end
+
+  def assert_build_rejected(message)
+    @build.each do |statement|
+      response = @http.post("", statement)
+      next if response.success?
+
+      assert_includes response.body, message
+      return
+    end
+    flunk "Rebuild accepted #{message}"
   end
 
   test "exact names precede popular prefixes and overlapping matches count once" do
