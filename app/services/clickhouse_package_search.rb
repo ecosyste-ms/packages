@@ -73,11 +73,13 @@ class ClickhousePackageSearch < ClickhouseReader
             else ", #{@sort}"
             end
     columns = "#{FIELDS}#{extra}"
+    order = "#{@order || ranking} NULLS LAST"
+    order += ", #{ranking}" if @sort == "stargazers_count"
     packages(<<~SQL)
       #{TERMS}
       SELECT id, registry_id, ecosystem, name, status#{extra}
       FROM (#{matches("#{columns}, 'active' AS status", "#{columns}, status")})
-      ORDER BY #{@order || ranking} NULLS LAST, id
+      ORDER BY #{order}, id
       LIMIT #{Integer(limit)} OFFSET #{Integer(offset)}
     SQL
   end

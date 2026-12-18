@@ -84,6 +84,7 @@ class ClickhousePackageSearchTest < ActionDispatch::IntegrationTest
          [], NULL, NULL, NULL, NULL, NULL)
     SQL
     sql("CREATE TABLE #{@db}.repository_counts (id Int64, stargazers_count Nullable(Int32), forks_count Nullable(Int32), version Int64) ENGINE=ReplacingMergeTree(version) ORDER BY id")
+    sql("INSERT INTO #{@db}.repository_counts VALUES (10, 50, 0, 1), (11, 50, 0, 1), (12, 100, 0, 1)")
     sql("INSERT INTO #{@db}.repository_counts SELECT 13, 10, 2, toUnixTimestamp64Nano(now64(9)) UNION ALL SELECT 14, 100, 4, 1")
     sql(Rails.root.join("lib/clickhouse/repository_stats.sql").read.split(";").first.gsub("dependents.", "#{@db}."))
     sql(Rails.root.join("lib/clickhouse/repository_stats_health.sql").read.gsub("dependents", @db))
@@ -142,6 +143,14 @@ class ClickhousePackageSearchTest < ActionDispatch::IntegrationTest
     assert_equal [2, 1, 4], search.autocomplete.pluck("id")
     assert_equal({ total: 4, ecosystems: { "npm" => 3, "pypi" => 1 }, registries: { 7 => 3, 11 => 1 } }, search.facets.slice(:total, :ecosystems, :registries))
     assert_equal({ "ui" => 3, "typescript" => 2 }, search.keyword_counts)
+  end
+
+  test "star sorting breaks ties by relevance across pages" do
+    get api_v1_search_path(q: "wordpress", sort: "stargazers_count", per_page: 2)
+    assert_response :success
+    assert_equal [12, 11], response.parsed_body["results"].pluck("id")
+    get api_v1_search_path(q: "wordpress", sort: "stargazers_count", per_page: 2, page: 2)
+    assert_equal [10], response.parsed_body["results"].pluck("id")
   end
 
   test "a well ranked namespaced package can beat an exact name and a popular keyword match" do
