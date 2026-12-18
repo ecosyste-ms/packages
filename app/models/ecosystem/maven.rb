@@ -513,31 +513,17 @@ module Ecosystem
     end
 
     def find_missing_packages_and_versions(catalog_packages)
-      missing = []
-      registry_id = Registry.find_by(url: @registry_url)&.id
-      return catalog_packages unless registry_id # If registry not found, consider everything missing
-      
-      catalog_packages.each do |catalog_pkg|
-        # Check if package exists in this registry
-        package = Package.joins(:registries).where(
-          name: catalog_pkg[:name], 
-          ecosystem: 'maven',
-          'registries.id': registry_id
-        ).first
-        
-        if package.nil?
-          # Package doesn't exist at all
-          missing << catalog_pkg
-        else
-          # Package exists, check if this version exists
-          version_exists = package.versions.where(number: catalog_pkg[:version]).exists?
-          unless version_exists
-            missing << catalog_pkg
-          end
-        end
+      return catalog_packages unless @registry.persisted?
+
+      catalog_packages.each_slice(1_000).flat_map do |batch|
+        names = batch.map { |pkg| pkg[:name] }.uniq
+        numbers = batch.map { |pkg| pkg[:version] }.uniq
+        existing = @registry.packages.joins(:versions)
+          .where(name: names, versions: { number: numbers })
+          .pluck(:name, 'versions.number').to_set
+
+        batch.reject { |pkg| existing.include?([pkg[:name], pkg[:version]]) }
       end
-      
-      missing
     end
 
     def generate_effective_pom(xml_body)
