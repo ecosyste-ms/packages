@@ -679,20 +679,23 @@ class Package < ApplicationRecord
       tags = fetch_tags(repo_metadata)
       owner = fetch_owner(repo_metadata)
       repo_metadata.merge!({'owner_record' => owner}) if owner
-      if repo_metadata['id'].present? && repo_metadata['id'] == self.repo_metadata&.dig('id')
-        cached_tags = self.repo_metadata['tags']
-      end
-      repo_metadata['tags'] = tags || cached_tags || []
-      transaction do
-        if update(repo_metadata: repo_metadata) && tags
-          Repository.sync_tags(repo_metadata, started_at)
+      with_lock do
+        return if repo_metadata_updated_at && repo_metadata_updated_at > started_at
+
+        if tags
+          repo_metadata['tags'] = Repository.sync_tags(repo_metadata, tags, started_at)
+        elsif repo_metadata['host'].present?
+          same_repo = repo_metadata['id'].present? && repo_metadata['id'] == self.repo_metadata&.dig('id')
+          repo_metadata['tags'] = (same_repo && self.repo_metadata['tags']) || []
         end
+        update!(repo_metadata: repo_metadata, repo_metadata_updated_at: started_at)
       end
       ping_issues
       ping_commits
       update_issue_metadata
+    else
+      update(repo_metadata_updated_at: Time.current)
     end
-    update(repo_metadata_updated_at: Time.now)
   end
 
   def ping_repo
@@ -786,7 +789,7 @@ class Package < ApplicationRecord
     return if repo_metadata['host'].blank?
 
     tags = ecosystems_api_get("https://repos.ecosyste.ms/api/v1/hosts/#{repo_metadata['host']['name']}/repositories/#{repo_metadata['full_name']}/tags?per_page=1000")
-    tags if tags.is_a?(Array) && tags.all? { |tag| tag.is_a?(Hash) && tag['name'].is_a?(String) }
+    tags if tags.is_a?(Array)
   rescue
     nil
   end

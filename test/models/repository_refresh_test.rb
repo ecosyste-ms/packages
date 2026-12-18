@@ -46,5 +46,32 @@ class RepositoryRefreshTest < ActiveSupport::TestCase
     @tags.to_return(body: '[{"name":"v1"}]')
     @package.update_repo_metadata
     assert_equal [{ 'name' => 'v2' }], repository.tags.reload.map(&:metadata)
+    assert_equal [{ 'name' => 'v2' }], @package.reload.repo_metadata['tags']
+  end
+
+  test "a refresh finishing late cannot undo a newer refresh of the same package" do
+    @tags.to_return(body: '[{"name":"v2"}]')
+    @package.define_singleton_method(:fetch_tags) do |_metadata|
+      UpdateRepoMetadataWorker.new.perform(id)
+      [{ 'name' => 'v1' }]
+    end
+    @package.update_repo_metadata
+    assert_equal [{ 'name' => 'v2' }], @package.reload.repo_metadata['tags']
+    assert_equal @package.repo_metadata['tags'], Repository.find(34).tags.pluck(:metadata)
+  end
+
+  test "malformed entries remain in the API snapshot but do not block valid shared tags" do
+    tags = [nil, { 'name' => 'v2' }, { 'name' => 1 }, { 'name' => 'v1' }]
+    @tags.to_return(body: tags.to_json)
+    UpdateRepoMetadataWorker.new.perform(@package.id)
+    assert_equal tags, @package.reload.repo_metadata['tags']
+    assert_equal tags.values_at(1, 3), Repository.find(34).tags.pluck(:metadata)
+  end
+
+  test "a lookup without a host leaves the tags key absent" do
+    @package.stubs(:fetch_repo_metadata).returns(@metadata.except('host'))
+    @package.update_repo_metadata
+    assert_not @package.reload.repo_metadata.key?('tags')
+    assert_not Repository.exists?(34)
   end
 end
