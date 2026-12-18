@@ -23,6 +23,7 @@ class RepositoryRefreshTest < ActiveSupport::TestCase
     assert_equal @metadata.merge('owner_record' => { 'login' => 'new' }), repository.metadata
     assert_equal tags, repository.tags.pluck(:metadata)
     assert_equal repository.metadata.merge('tags' => tags), @package.reload.repo_metadata
+    assert_equal repository.id, @package.repository_id
     assert_not_nil repository.tags_synced_at
   end
 

@@ -17,6 +17,16 @@ class Version < ApplicationRecord
       associations: :package,
       scope: Package.for_version_response(recent_tag_projection(versions)).readonly.preload(:registry)
     ).call
+    preload_repository_tags(versions)
+  end
+
+  def self.preload_repository_tags(versions)
+    return unless ENV["SHARED_VERSION_TAGS"] == "true"
+
+    linked = versions.select { |v| v.number && v.package.tag_repository_id }
+    pairs = linked.map { |v| [v.package.tag_repository_id, v.number.delete_prefix("v")] }.uniq
+    tags = Tag.for_versions(pairs)
+    linked.map(&:package).uniq.each { |package| package.recent_tags = tags.fetch(package.tag_repository_id, []) }
   end
 
   def self.recent_tag_projection(versions)
@@ -33,7 +43,7 @@ class Version < ApplicationRecord
        CROSS JOIN LATERAL json_array_elements(CASE WHEN json_typeof(tags) = 'array' THEN tags END)
          WITH ORDINALITY AS entries(tag, position)
        WHERE jsonb_exists(repo.names, tag ->> 'name')
-      ) AS recent_tags
+      )
     SQL
   end
 

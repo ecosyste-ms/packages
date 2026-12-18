@@ -36,6 +36,8 @@ class Package < ApplicationRecord
   validates :name, format: { without: URL_UNSAFE_NAME, message: 'contains characters that are unsafe in a URL' }, on: :create
 
   belongs_to :registry
+  belongs_to :repository, optional: true
+  before_save :assign_repository_id, if: :will_save_change_to_repo_metadata?
   counter_culture :registry
   has_many :versions
   has_many :dependencies # dependents 
@@ -83,8 +85,15 @@ class Package < ApplicationRecord
 
   scope :ecosystem, ->(ecosystem) { where(ecosystem: ecosystem.downcase) }
   scope :for_ping, -> { select(:id, :registry_id, :last_synced_at, :rankings, :repository_url, :homepage) }
-  scope :for_version_response, ->(tags = "packages.repo_metadata -> 'tags' AS recent_tags") {
-    select(:id, :registry_id, :name, :namespace, :ecosystem, :repository_url, :metadata, :advisories, :updated_at, tags)
+  scope :for_version_response, ->(tags = Arel.sql("packages.repo_metadata -> 'tags'")) {
+    fields = %i[id registry_id name namespace ecosystem repository_url metadata advisories]
+    if ENV["SHARED_VERSION_TAGS"] == "true"
+      left_joins(:repository).select(*fields, "repositories.id AS tag_repository_id",
+        "GREATEST(packages.updated_at, repositories.updated_at) AS updated_at",
+        Arel.sql("CASE WHEN repositories.id IS NULL THEN ? END AS recent_tags", tags))
+    else
+      select(*fields, :updated_at, Arel.sql("? AS recent_tags", tags))
+    end
   }
   scope :declaring_repository, ->(key, urls) {
     where("json_typeof(packages.metadata->:key) = 'array' AND EXISTS (SELECT 1 FROM json_array_elements_text(packages.metadata->:key) u WHERE #{normalized_repository_sql} IN (:urls))",
@@ -161,7 +170,7 @@ class Package < ApplicationRecord
     pkg = where(name: name).limit(1).take
     pkg = where(name: normalized_name).limit(1).take if pkg.nil? && normalized_name != name
     if pkg.nil?
-      matches = where("metadata->>'normalized_name' = ?", normalized_name).limit(explicit_normalization ? 2 : 1).to_a
+      matches = where("packages.metadata->>'normalized_name' = ?", normalized_name).limit(explicit_normalization ? 2 : 1).to_a
       pkg = matches.first if matches.one?
     end
     return pkg if explicit_normalization
@@ -169,7 +178,7 @@ class Package < ApplicationRecord
     legacy_normalized_name = name.downcase.tr('_.', '--')
     if pkg.nil? && legacy_normalized_name != normalized_name
       pkg = where(name: legacy_normalized_name).limit(1).take
-      pkg = where("metadata->>'normalized_name' = ?", legacy_normalized_name).limit(1).take if pkg.nil?
+      pkg = where("packages.metadata->>'normalized_name' = ?", legacy_normalized_name).limit(1).take if pkg.nil?
     end
     pkg
   end
@@ -666,6 +675,10 @@ class Package < ApplicationRecord
     else
       UpdateRepoMetadataWorker.perform_async(id)
     end
+  end
+
+  def assign_repository_id
+    self.repository_id = Repository.snapshot_id(repo_metadata)
   end
 
   def update_repo_metadata

@@ -327,6 +327,7 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
     @package = find_package_with_normalization!(@registry, params[:id], packages: @registry.packages.for_version_response)
     @version = @package.latest_version
     raise ActiveRecord::RecordNotFound, "No versions found" unless @version
+    Version.preload_repository_tags([@version])
     fresh_when [@package, @version], public: true
   end
 

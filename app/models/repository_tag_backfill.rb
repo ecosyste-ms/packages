@@ -49,9 +49,8 @@ class RepositoryTagBackfill
   end
 
   def snapshot(metadata)
-    return unless metadata.is_a?(Hash)
-    id = metadata["id"]
-    return unless id.is_a?(Integer) && id.between?(1, 2**63 - 1)
+    id = Repository.snapshot_id(metadata)
+    return unless id
 
     tags = metadata["tags"]
     tags = [] unless tags.is_a?(Array)

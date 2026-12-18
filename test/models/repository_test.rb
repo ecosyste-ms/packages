@@ -27,6 +27,7 @@ class RepositoryTest < ActiveSupport::TestCase
     repository.tags.create!(position: 1, metadata: { "name" => name })
 
     assert_equal name, repository.tags.for_version(name).first.metadata["name"]
+    assert_equal name, Tag.for_versions([[42, name]]).fetch(42).sole["name"]
   end
 
   test "repository ids must come from Repos" do

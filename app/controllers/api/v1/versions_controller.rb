@@ -27,6 +27,7 @@ class Api::V1::VersionsController < Api::V1::ApplicationController
     end
 
     @pagy, @versions = pagy_countless(scope)
+    Version.preload_repository_tags(@versions)
     fresh_when [@package, *@versions], public: true
   end
 
@@ -34,6 +35,7 @@ class Api::V1::VersionsController < Api::V1::ApplicationController
     @registry = Registry.find_by_name!(params[:registry_id])
     @package = find_package_with_normalization!(@registry, params[:package_id], packages: @registry.packages.for_version_response)
     @version = @package.versions.find_by_number!(params[:id])
+    Version.preload_repository_tags([@version])
     fresh_when [@package, @version], public: true
   end
 
