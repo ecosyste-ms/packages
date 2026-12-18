@@ -172,12 +172,13 @@ class HuggingfaceTest < ActiveSupport::TestCase
     assert_equal ["pytorch_model.bin"], metadata[:metadata][:files]
   end
 
-  test "sync replaces NULs in model card widget text without changing literal escapes" do
+  test "sync replaces NULs in widget text and sentence arrays without changing literal escapes" do
     @registry.save!
     model = {
       id: "example/widget", _id: "model-id", sha: "a" * 40,
       cardData: { license: "mit", widget: [
         { text: "café\u0000猫\u0000", example_title: "Sample" },
+        { source_sentence: "a\u0000b", sentences: ["ok", "c\u0000d\u0000", "literal \\u0000"] },
         { text: "literal \\u0000" },
         { src: "image.png" }
       ] }
@@ -192,10 +193,28 @@ class HuggingfaceTest < ActiveSupport::TestCase
       "license" => "mit",
       "widget" => [
         { "text" => "café\uFFFD猫\uFFFD", "example_title" => "Sample" },
+        { "source_sentence" => "a\uFFFDb", "sentences" => ["ok", "c\uFFFDd\uFFFD", "literal \\u0000"] },
         { "text" => "literal \\u0000" },
         { "src" => "image.png" }
       ]
     }, package.metadata["card_data"])
+  end
+
+  test "mapping cleans nested widget values without modifying the response or other card fields" do
+    card = {
+      "widget" => [{ "inputs" => { "values" => ["a\u0000b", nil, false, 42] } }],
+      "notes" => "unchanged\u0000"
+    }
+    model = { "id" => "example/widget", "cardData" => card }
+    original = model.deep_dup
+
+    mapped = @ecosystem.map_package_metadata(model)
+
+    assert_equal original, model
+    assert_equal({
+      "widget" => [{ "inputs" => { "values" => ["a\uFFFDb", nil, false, 42] } }],
+      "notes" => "unchanged\u0000"
+    }, mapped[:metadata][:card_data])
   end
 
   test "sync stores the model ID separately from the name and revision and retains it across partial responses" do

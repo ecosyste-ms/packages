@@ -319,15 +319,23 @@ module Ecosystem
     end
 
     def sanitize_card_data(card)
-      return card unless card.is_a?(Hash) && card["widget"].is_a?(Array)
+      return card unless card.is_a?(Hash) && card.key?("widget")
 
-      # PostgreSQL rejects embedded NULs when evaluating the metadata expression indexes.
-      widgets = card["widget"].map do |widget|
-        next widget unless widget.is_a?(Hash) && widget["text"].is_a?(String)
+      card.merge("widget" => sanitize_widget_value(card["widget"]))
+    end
 
-        widget.merge("text" => widget["text"].tr("\u0000", "\uFFFD"))
+    # PostgreSQL rejects NULs anywhere in the example when evaluating metadata indexes.
+    def sanitize_widget_value(value)
+      case value
+      when String
+        value.tr("\u0000", "\uFFFD")
+      when Array
+        value.map { |item| sanitize_widget_value(item) }
+      when Hash
+        value.transform_values { |item| sanitize_widget_value(item) }
+      else
+        value
       end
-      card.merge("widget" => widgets)
     end
 
     def encoded_model_name(name)
