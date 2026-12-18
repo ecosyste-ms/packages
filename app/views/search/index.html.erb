@@ -1,0 +1,88 @@
+<% @meta_title = @term.present? ? "Search for #{@term}" : "Search packages" %>
+<% content_for :head do %>
+  <meta name="robots" content="noindex">
+<% end %>
+<% filters = { q: @term, registry: @registry&.name, ecosystem: @ecosystem, keywords: @keywords, per_page: (@per_page if params.key?(:per_page)) }.compact_blank %>
+
+<div class="container-sm">
+  <h1 class="h3 mb-3">Search packages</h1>
+  <%= form_with url: search_path, method: :get, role: "search", class: "mb-3" do |form| %>
+    <%= form.hidden_field :per_page, value: @per_page if filters[:per_page] %>
+    <%= form.hidden_field :ecosystem, value: @ecosystem if @ecosystem %>
+    <%= form.hidden_field :registry, value: @registry.name if @registry %>
+    <% @keywords.each do |word| %>
+      <%= hidden_field_tag "keywords[]", word, id: nil %>
+    <% end %>
+    <%= form.label :q, "Search packages", class: "visually-hidden" %>
+    <div class="input-group rounded-input-group">
+      <%= form.search_field :q, value: @term, placeholder: "Package name, description or keywords", class: "form-control" %>
+      <%= form.submit "Search", name: nil, class: "btn btn-danger pe-4" %>
+    </div>
+  <% end %>
+
+  <div class="d-flex flex-wrap gap-2 mb-4">
+    <% filters.slice(:ecosystem, :registry).each do |key, value| %>
+      <%= link_to "#{key.capitalize} · #{value} ×", search_path(filters.except(key)), class: "btn btn-sm btn-outline-secondary", aria: { label: "Remove #{key} #{value}" } %>
+    <% end %>
+    <% @keywords.each do |word| %>
+      <%= link_to "#{word} ×", search_path(filters.merge(keywords: @keywords - [word])), class: "btn btn-sm btn-outline-secondary", aria: { label: "Remove keyword #{word}" } %>
+    <% end %>
+    <%= link_to "Clear all", search_path, class: "btn btn-sm btn-link" if filters.except(:q, :per_page).any? %>
+  </div>
+
+  <% if @unavailable %>
+    <p class="alert alert-warning">Package search is unavailable. Please try again later.</p>
+  <% elsif filters.except(:per_page).empty? %>
+    <p>Try <%= link_to "react", search_path(q: "react") %>, <%= link_to "http client", search_path(q: "http client") %> or <%= link_to "markdown parser", search_path(q: "markdown parser") %>.</p>
+  <% elsif @results.empty? %>
+    <p>No packages matched. Try a different search or remove a filter.</p>
+  <% else %>
+    <div class="row g-4">
+      <% show_filters = !@ecosystem || !@registry || @suggestions.any? %>
+      <% if show_filters %>
+        <div class="col-lg-4 order-lg-last">
+          <button type="button" class="btn btn-outline-primary d-lg-none w-100" data-bs-toggle="collapse" data-bs-target="#search-filters" aria-expanded="false" aria-controls="search-filters">Filters</button>
+          <aside id="search-filters" class="collapse d-lg-block listing-filters" aria-label="Filter results">
+            <%= render "facet", title: "Ecosystem", counts: @facets[:ecosystems], filters: filters, key: :ecosystem unless @ecosystem %>
+            <%= render "facet", title: "Registry", counts: @facets[:registries], filters: filters, key: :registry unless @registry %>
+            <%= render "facet", title: "Keyword", counts: @suggestions, filters: filters, key: :keywords if @suggestions.any? %>
+          </aside>
+        </div>
+      <% end %>
+      <section aria-label="Search results" class="<%= show_filters ? 'col-lg-8' : 'col-12' %>">
+        <% @results.each do |row| %>
+          <% registry = @registries[row["registry_id"]] %>
+          <% next unless registry %>
+          <% package = @details[row["id"]] %>
+          <article class="card listing mb-4 pb-4 text-break">
+            <h3 class="card-title listing__title">
+              <%= link_to row["name"], registry_package_path(registry, row["name"]) %>
+              <span class="listing__meta"><%= package&.latest_release_number %></span>
+              <% unless row["status"] == "active" %>
+                <span class="badge bg-secondary"><%= row["status"] %></span>
+              <% end %>
+            </h3>
+            <% if package&.description.present? %>
+              <p class="mb-2"><%= truncate package.description, length: 180 %></p>
+            <% end %>
+            <div class="listing__details text-muted">
+              <%= row["ecosystem"] %> · <%= registry %>
+              <% if package&.dependent_packages_count.to_i.positive? %>
+                · <%= pluralize number_with_delimiter(package.dependent_packages_count), "dependent package" %>
+              <% end %>
+            </div>
+          </article>
+        <% end %>
+        <div class="d-flex flex-wrap align-items-center justify-content-between column-gap-3">
+          <%== pagy_bootstrap_nav(@pagy, classes: "pagination flex-wrap", aria_label: "Search pages") if @pagy.pages > 1 %>
+          <p class="text-muted">
+            <% if @pagy.pages > 1 %>
+              <%= number_with_delimiter(@pagy.from) %>–<%= number_with_delimiter(@pagy.to) %> of
+            <% end %>
+            <%= pluralize number_with_delimiter(@pagy.count), "package" %>
+          </p>
+        </div>
+      </section>
+    </div>
+  <% end %>
+</div>

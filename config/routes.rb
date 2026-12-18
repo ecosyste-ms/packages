@@ -129,6 +129,7 @@ Rails.application.routes.draw do
     end
   end
 
+  get 'search', to: 'search#index'
   get 'packages/lookup', to: 'packages#lookup'
 
   resources :keywords, only: [:index, :show], constraints: { id: /.*/ }, defaults: { format: :html }

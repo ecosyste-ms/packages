@@ -9,14 +9,23 @@ class ClickhouseReader
     nil
   end
 
+  def self.config_prefix
+    "CLICKHOUSE"
+  end
+
   def self.query(sql, params = {})
+    user = ENV.fetch("#{config_prefix}_USER")
+    password = ENV.fetch("#{config_prefix}_PASSWORD")
+    database = ENV.fetch("#{config_prefix}_DATABASE")
+    raise Unavailable, "Missing ClickHouse user or database" if user.blank? || database.blank?
+
     connection = Faraday.new(url: ENV.fetch("CLICKHOUSE_URL")) do |http|
-      http.request :authorization, :basic, ENV.fetch("CLICKHOUSE_USER"), ENV.fetch("CLICKHOUSE_PASSWORD")
+      http.request :authorization, :basic, user, password
       http.options.open_timeout = 2
       http.options.timeout = 5
     end
     response = connection.post do |request|
-      request.headers["X-ClickHouse-Database"] = ENV.fetch("CLICKHOUSE_DATABASE")
+      request.headers["X-ClickHouse-Database"] = database
       request.params["readonly"] = 1
       params.each { |key, value| request.params["param_#{key}"] = value }
       request.body = "#{sql} FORMAT JSON"
