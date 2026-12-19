@@ -12,7 +12,7 @@ class Api::V1::CriticalController < Api::V1::ApplicationController
     end
 
     @pagy, @packages = pagy_countless(scope)
-    stale_package_response?(@packages)
+    stale?(@packages, public: true)
   end
 
   def sole_maintainers
@@ -28,7 +28,7 @@ class Api::V1::CriticalController < Api::V1::ApplicationController
     end
 
     @pagy, @packages = pagy_countless(scope)
-    stale_package_response?(@packages)
+    stale?(@packages, public: true)
   end
 
   def maintainers
@@ -79,6 +79,6 @@ class Api::V1::CriticalController < Api::V1::ApplicationController
       @maintainers.reverse! if params[:order] == 'asc'
     end
 
-    stale_package_response?(packages_hash.values, records: maintainers_list)
+    stale?(maintainers_list, public: true)
   end
 end

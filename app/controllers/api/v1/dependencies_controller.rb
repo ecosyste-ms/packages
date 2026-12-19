@@ -17,6 +17,6 @@ class Api::V1::DependenciesController < Api::V1::ApplicationController
 
     @pagy, @dependencies = pagy_countless(scope)
     packages = @dependencies.filter_map { |dependency| dependency.version&.package }
-    stale_package_response?(packages, etag: [*@dependencies, *packages])
+    stale_nested_version_response?(packages, etag: [*@dependencies, *packages])
   end
 end

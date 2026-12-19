@@ -26,7 +26,8 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     get path
     full = response.parsed_body.first
     etag = response.headers['ETag']
-    assert_equal 'v1', full.dig('repo_metadata', 'tags', 0, 'name')
+    assert_equal 'MIT', full.dig('repo_metadata', 'license')
+    refute full.fetch('repo_metadata').key?('tags')
 
     assert_no_queries_match(/FROM "(maintainerships|maintainers)"/) do
       get path, params: {compact: true}, headers: {'If-None-Match' => etag}

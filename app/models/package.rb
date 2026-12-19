@@ -802,8 +802,8 @@ class Package < ApplicationRecord
 
   attr_writer :response_tags
 
-  def response_repo_metadata
-    @response_tags ? repo_metadata.merge("tags" => @response_tags) : repo_metadata
+  def repo_metadata_without_tags
+    repo_metadata.is_a?(Hash) ? repo_metadata.except("tags") : repo_metadata
   end
 
   def each_version_tag
