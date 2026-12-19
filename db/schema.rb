@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_18_192500) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_19_124500) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "pg_stat_statements"
@@ -152,6 +152,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_192500) do
     t.index ["registry_id", "name"], name: "index_packages_on_registry_id_and_name", unique: true
     t.index ["registry_id", "namespace"], name: "index_packages_on_registry_id_and_namespace"
     t.index ["registry_id", "updated_at"], name: "index_packages_on_registry_id_and_updated_at"
+    t.index ["repository_id", "registry_id"], name: "index_packages_on_repository_id_and_registry_id", where: "(repository_id IS NOT NULL)"
     t.index ["status", "last_synced_at"], name: "index_packages_on_status_and_last_synced_at"
   end
 
