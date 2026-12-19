@@ -1121,8 +1121,14 @@ class Package < ApplicationRecord
   end
 
   def related_packages
-    return registry.packages.where('false') unless repository_url.present?
-    registry.packages.repository_url(repository_url).where.not(id: id)
+    siblings = registry.packages.where.not(id: id)
+    return siblings.none unless repository_id || repository_url.present?
+    return siblings.repository_url(repository_url) unless repository_id
+
+    linked = siblings.where(repository_id: repository_id)
+    return linked if repository_url.blank?
+
+    linked.or(siblings.where(repository_id: nil).repository_url(repository_url))
   end
 
   def advisories_url

@@ -177,6 +177,17 @@ class PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
+  test 'related packages and tab count use repository IDs even without a URL' do
+    @package.update!(repo_metadata: {id: 123})
+    sibling = @registry.packages.create!(name: 'rand-core', ecosystem: 'cargo', repo_metadata: {id: 123})
+    @registry.packages.create!(name: 'unlinked', ecosystem: 'cargo')
+
+    get related_packages_registry_package_path(@registry, @package)
+    assert_response :success
+    assert_select 'a.nav-link.active span.badge', text: '1'
+    assert_select '.card-title a', text: sibling.name
+  end
+
   test 'get related_packages for pypi package with underscore in name' do
     pypi_registry = Registry.create(name: 'pypi.org', url: 'https://pypi.org', ecosystem: 'pypi')
     pypi_package = pypi_registry.packages.create(

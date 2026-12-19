@@ -1721,6 +1721,25 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
+  test 'related packages match repository IDs across renames and use URLs for unlinked packages' do
+    url = 'https://github.com/rust-random/rand'
+    @package.update!(repository_url: url, repo_metadata: {id: 5_000_000_000})
+    renamed = @registry.packages.create!(name: 'old-name', ecosystem: 'cargo', repository_url: 'https://github.com/rust-lang/rand', repo_metadata: {id: 5_000_000_000})
+    unlinked = @registry.packages.create!(name: 'unlinked', ecosystem: 'cargo', repository_url: url.upcase)
+    different = @registry.packages.create!(name: 'different', ecosystem: 'cargo', repository_url: url, repo_metadata: {id: 42})
+    other = Registry.create!(name: 'other.example', url: 'https://other.example', ecosystem: 'cargo')
+    other.packages.create!(name: 'other', ecosystem: 'cargo', repo_metadata: {id: 5_000_000_000})
+
+    [false, true].each do |compact|
+      get related_packages_api_v1_registry_package_path(@registry, @package), params: {compact: compact}
+      assert_response :success
+      assert_equal [renamed.id, unlinked.id].sort, response.parsed_body.pluck('id').sort
+    end
+
+    get related_packages_api_v1_registry_package_path(@registry, unlinked)
+    assert_equal [@package.id, different.id].sort, response.parsed_body.pluck('id').sort
+  end
+
   test 'get related_packages for pypi package with underscore in name' do
     pypi_registry = Registry.create(name: 'pypi.org', url: 'https://pypi.org', ecosystem: 'pypi')
     pypi_package = pypi_registry.packages.create(
