@@ -1,6 +1,13 @@
 class Tag < ApplicationRecord
   belongs_to :repository
 
+  def self.related_versions(package, tags)
+    numbers = tags.filter_map(&:version_number).uniq
+    candidates = numbers.flat_map { |number| [number, "v#{number}"] }
+    package.versions.where(number: candidates).order(:number).select(:number)
+           .group_by { |version| version.number.delete_prefix("v") }
+  end
+
   def self.for_versions(pairs)
     matches = Hash.new { |hash, id| hash[id] = [] }
     pairs.group_by { |_, number| number.bytesize <= 2048 }.each do |indexed, group|

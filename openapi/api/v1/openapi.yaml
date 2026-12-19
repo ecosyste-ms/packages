@@ -1698,9 +1698,22 @@ paths:
                 type: array
                 items:
                   type: object
+                  required: [related_versions]
                   properties:
                     name:
                       type: string
+                    related_versions:
+                      type: array
+                      description: Versions of this package whose numbers match the tag after removing one leading lowercase v from each. Unmatched tags have an empty array.
+                      items:
+                        type: object
+                        required: [number, version_url]
+                        properties:
+                          number:
+                            type: string
+                          version_url:
+                            type: string
+                            format: uri
                   additionalProperties: true
         404:
           description: Unknown registry or package
