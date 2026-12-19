@@ -15,6 +15,59 @@ class ApiV1VersionsControllerTest < ActionDispatch::IntegrationTest
     @pypi_version = @pypi_package.versions.create(number: '1.0.0', registry_id: @pypi_registry.id)
   end
 
+  test "linked version reads prefer ordered repository tags and fall back for missing repositories" do
+    previous = ENV["SHARED_VERSION_TAGS"]
+    ENV["SHARED_VERSION_TAGS"] = "true"
+    repo = Repository.create!(id: 5_000_000_000)
+    first = { "name" => "v1.0.0", "sha" => "first" }
+    repo.tags.create!(position: 0, metadata: first)
+    repo.tags.create!(position: 1, metadata: { name: "1.0.0", sha: "second" })
+    @package.update!(repo_metadata: { id: repo.id, tags: [{ name: "1.0.0", sha: "embedded" }] })
+    assert_equal repo.id, @package.reload.repository_id
+    get api_v1_registry_package_version_path(@registry, @package, @version)
+    assert_response :success
+    assert_equal first, response.parsed_body.fetch("related_tag")
+    get latest_version_api_v1_registry_package_path(@registry, @package)
+    assert_response :success
+    assert_equal first, response.parsed_body.fetch("related_tag")
+
+    @package.versions.create!(registry: @registry, number: "2.0.0")
+    other = @registry.packages.create!(name: "other", ecosystem: "cargo", repo_metadata: {id: 7, tags: [{name: "v1"}]})
+    other.versions.create!(registry: @registry, number: "1")
+    assert_queries_match(/FROM tags\b/, count: 1) do
+      get versions_api_v1_registry_path(@registry)
+      assert_response :success
+    end
+    recent = response.parsed_body.index_by { |v| v["number"] }
+    assert_equal first, recent["1.0.0"]["related_tag"]
+    assert_equal({ "name" => "v1" }, recent["1"]["related_tag"])
+    get api_v1_registry_package_versions_path(@registry, @package)
+    assert_response :success
+    assert_equal({"1.0.0" => first, "2.0.0" => nil}, response.parsed_body.to_h { |v| [v["number"], v["related_tag"]] })
+
+    ENV["SHARED_VERSION_TAGS"] = "false"
+    get api_v1_registry_package_version_path(@registry, @package, @version)
+    assert_equal "embedded", response.parsed_body.dig("related_tag", "sha")
+    @package.update!(repo_metadata: {})
+    assert_nil @package.reload.repository_id
+  ensure
+    ENV["SHARED_VERSION_TAGS"] = previous
+  end
+
+
+  test "shared tags support PyPI lookups through the normalized name in package metadata" do
+    previous = ENV["SHARED_VERSION_TAGS"]
+    ENV["SHARED_VERSION_TAGS"] = "true"
+    repo = Repository.create!(id: 77)
+    repo.tags.create!(position: 0, metadata: { name: "1.0.0" })
+    @pypi_package.update!(name: "Tomli.W", repo_metadata: { id: 77 })
+    get api_v1_registry_package_version_path(@pypi_registry, "tomli_w", @pypi_version)
+    assert_response :success
+    assert_equal "1.0.0", response.parsed_body.dig("related_tag", "name")
+  ensure
+    ENV["SHARED_VERSION_TAGS"] = previous
+  end
+
   test 'normalized version lookups preserve package metadata and tags without fetching full package rows' do
     @pypi_package.update_columns(metadata: {documentation: 'https://example.org/docs', 'dist-tags' => {latest: '1.0.0'}},
                                  repo_metadata: {tags: [{name: 'v1.0.0', sha: 'abcdef'}]})

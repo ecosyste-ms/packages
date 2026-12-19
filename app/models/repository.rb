@@ -1,9 +1,18 @@
 class Repository < ApplicationRecord
   has_many :tags, -> { order(:position) }
 
+  def self.snapshot_id(snapshot)
+    id = snapshot["id"] if snapshot.is_a?(Hash)
+    id if valid_id?(id)
+  end
+
+  def self.valid_id?(id)
+    id.is_a?(Integer) && id.between?(1, 2**63 - 1)
+  end
+
   def self.sync_tags(snapshot, raw_tags, started_at)
-    id = snapshot['id']
-    return raw_tags unless id.is_a?(Integer) && id.between?(1, 2**63 - 1)
+    id = snapshot_id(snapshot)
+    return raw_tags unless id
 
     metadata = snapshot.except('tags')
     tags = raw_tags.select { |tag| tag.is_a?(Hash) && tag['name'].is_a?(String) }
