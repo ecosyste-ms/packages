@@ -34,7 +34,7 @@ class ApiV1VersionsControllerTest < ActionDispatch::IntegrationTest
     @package.versions.create!(registry: @registry, number: "2.0.0")
     other = @registry.packages.create!(name: "other", ecosystem: "cargo", repo_metadata: {id: 7, tags: [{name: "v1"}]})
     other.versions.create!(registry: @registry, number: "1")
-    assert_queries_match(/FROM tags\b/, count: 1) do
+    assert_queries_match(/SELECT metadata FROM tags\b/, count: 1) do
       get versions_api_v1_registry_path(@registry)
       assert_response :success
     end
@@ -54,6 +54,23 @@ class ApiV1VersionsControllerTest < ActionDispatch::IntegrationTest
     ENV["SHARED_VERSION_TAGS"] = previous
   end
 
+
+  test "metadata alone leaves embedded tags visible until a successful empty tag sync" do
+    previous = ENV["SHARED_VERSION_TAGS"]
+    ENV["SHARED_VERSION_TAGS"] = "true"
+    @package.update!(repo_metadata: { id: 34, tags: [{ name: "v1.0.0" }] })
+    Repository.sync_snapshot({"id" => 34}, nil, Time.current)
+    get api_v1_registry_package_version_path(@registry, @package, @version)
+    assert_response :success
+    assert_equal "v1.0.0", response.parsed_body.dig("related_tag", "name")
+
+    Repository.sync_snapshot({"id" => 34}, [], Time.current)
+    get api_v1_registry_package_version_path(@registry, @package, @version)
+    assert_response :success
+    assert_nil response.parsed_body.fetch("related_tag")
+  ensure
+    ENV["SHARED_VERSION_TAGS"] = previous
+  end
 
   test "shared tags support PyPI lookups through the normalized name in package metadata" do
     previous = ENV["SHARED_VERSION_TAGS"]

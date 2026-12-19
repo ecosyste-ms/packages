@@ -81,8 +81,12 @@ class RepositoryTagBackfill
 
       replacements = candidates.keys - inserted
       if replacements.any?
-        Repository.upsert_all(attributes.select { |row| replacements.include?(row[:id]) },
-          on_duplicate: Arel.sql("metadata = EXCLUDED.metadata, updated_at = EXCLUDED.updated_at"))
+        update = Arel.sql(<<~SQL)
+          metadata = CASE WHEN repositories.metadata_synced_at IS NULL
+            THEN EXCLUDED.metadata ELSE repositories.metadata END,
+          updated_at = EXCLUDED.updated_at
+        SQL
+        Repository.upsert_all(attributes.select { |row| replacements.include?(row[:id]) }, on_duplicate: update)
         Tag.where(repository_id: replacements).delete_all
       end
       candidates.each_value.lazy.flat_map do |copy|

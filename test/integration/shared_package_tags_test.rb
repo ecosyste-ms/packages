@@ -57,7 +57,7 @@ class SharedPackageTagsTest < ActionDispatch::IntegrationTest
       get path, headers: {"If-None-Match" => etag}
     end
     assert_response :not_modified
-    Repository.sync_tags({"id" => @repo.id}, [], Time.current)
+    Repository.sync_snapshot({"id" => @repo.id}, [], Time.current)
     get path, headers: {"If-None-Match" => etag}
     assert_response :success
     assert_equal [], response.parsed_body.first.fetch("repo_metadata").fetch("tags")

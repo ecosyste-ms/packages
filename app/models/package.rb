@@ -104,7 +104,13 @@ class Package < ApplicationRecord
   scope :for_version_response, ->(tags = Arel.sql("packages.repo_metadata -> 'tags'")) {
     fields = %i[id registry_id name namespace ecosystem repository_url metadata advisories]
     if ENV["SHARED_VERSION_TAGS"] == "true"
-      left_joins(:repository).select(*fields, "repositories.id AS tag_repository_id",
+      # A metadata-only refresh must not hide embedded tags before the first tag sync.
+      join = <<~SQL
+        LEFT JOIN repositories ON repositories.id = packages.repository_id
+          AND (repositories.tags_synced_at IS NOT NULL OR repositories.metadata_synced_at IS NULL
+            OR (SELECT true FROM tags WHERE tags.repository_id = repositories.id LIMIT 1))
+      SQL
+      joins(join).select(*fields, "repositories.id AS tag_repository_id",
         "GREATEST(packages.updated_at, repositories.updated_at) AS updated_at",
         Arel.sql("CASE WHEN repositories.id IS NULL THEN ? END AS recent_tags", tags))
     else
@@ -718,8 +724,9 @@ class Package < ApplicationRecord
         return
       end
 
+      synced_tags = Repository.sync_snapshot(repo_metadata, tags, started_at)
       if tags
-        repo_metadata['tags'] = Repository.sync_tags(repo_metadata, tags, started_at)
+        repo_metadata['tags'] = synced_tags
       elsif repo_metadata['host'].present?
         same_repo = repo_metadata['id'].present? && repo_metadata['id'] == self.repo_metadata&.dig('id')
         repo_metadata['tags'] = (same_repo && self.repo_metadata['tags']) || []
