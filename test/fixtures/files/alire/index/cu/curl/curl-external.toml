@@ -1,0 +1,12 @@
+name = "curl"
+description = "Command-line tool for transferring data with URL syntax"
+
+[[external]]
+kind = "system"
+[external.origin."case(distribution)"]
+"..." = ["curl"]
+
+[[external]]
+kind = "version-output"
+version-command = ["curl", "--version"]
+version-regexp  = '^curl ([\d\.?]+).*'

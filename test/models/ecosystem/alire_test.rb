@@ -1,0 +1,102 @@
+require "test_helper"
+
+class AlireTest < ActiveSupport::TestCase
+  setup do
+    @registry = Registry.create!(default: true, name: "alire.ada.dev", url: "https://alire.ada.dev", ecosystem: "alire")
+    @ecosystem = @registry.ecosystem_instance
+    @dir = Pathname(Dir.mktmpdir)
+    Ecosystem::Alire.any_instance.stubs(:index_dir).returns(@dir.join("cache"))
+    FileUtils.cp_r(file_fixture("alire/index"), @dir)
+    system("git", "init", "-q", @dir.to_s, exception: true)
+    commit_index
+  end
+
+  teardown do
+    FileUtils.remove_entry(@dir) if @dir
+  end
+
+  def commit_index
+    system("git", "-C", @dir.to_s, "add", "index", exception: true)
+    system("git", "-C", @dir.to_s, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+           "commit", "-qm", "Update index", exception: true)
+  end
+
+  test "imports releases without treating conditional dependencies as unconditional" do
+    stub_const(Ecosystem::Alire, :INDEX_URL, @dir.to_s) do
+      assert_equal ["ada_caser", "curl"], @ecosystem.all_package_names
+      package = @registry.sync_package("ada_caser")
+      assert_equal "https://github.com/simonjwright/ada_caser", package.repository_url
+      version = package.versions.sole
+      assert_equal "0.1.0", version.number
+      assert_nil version.registry_published_at
+      assert_equal "Apache-2.0", version.licenses
+      assert_equal "ca30fd1328e91e9c07bbfa85265174c9ca9936ed", version.metadata.dig("origin", "commit")
+      assert_equal "^1.2.0", version.metadata.dig("depends-on", 0, "case(os)", "macos", "exsytrawo")
+      assert_equal %w[gnatcoll langkit_support libadalang vss], version.dependencies.pluck(:package_name).sort
+    end
+  end
+
+  test "external definitions do not become releases" do
+    stub_const(Ecosystem::Alire, :INDEX_URL, @dir.to_s) do
+      package = @registry.sync_package("curl")
+      assert_empty package.versions
+      assert_equal "system", package.metadata.dig("external", 0, "kind")
+    end
+  end
+
+  test "workers with a cached index pick up corrections to an existing release" do
+    stub_const(Ecosystem::Alire, :INDEX_URL, @dir.to_s) do
+      @registry.sync_recently_updated_packages_async
+      worker = Registry.find(@registry.id)
+      worker.ecosystem_instance.stubs(:index_dir).returns(@dir.join("worker"))
+      version = worker.sync_package("ada_caser").versions.sole
+      path = @dir.join("index/ad/ada_caser/ada_caser-0.1.0.toml")
+      path.write(path.read.sub('gnatcoll = "^25.0.0"', 'gnatcoll = "^26.0.0"'))
+      commit_index
+
+      @registry.sync_recently_updated_packages_async
+      worker = Registry.find(@registry.id)
+      worker.ecosystem_instance.stubs(:index_dir).returns(@dir.join("worker"))
+      worker.sync_package("ada_caser", force: true)
+      assert_equal "^26.0.0", version.dependencies.find_by!(package_name: "gnatcoll").requirements
+    end
+  end
+
+  test "an unchanged index retries only jobs blocked by another sync" do
+    stub_const(Ecosystem::Alire, :INDEX_URL, @dir.to_s) do
+      blocked = [@registry.id, "ada_caser", true]
+      SyncPackageWorker.expects(:perform_bulk).with([blocked, [@registry.id, "curl", true]]).returns([nil, "accepted"])
+      @registry.sync_recently_updated_packages_async
+
+      SyncPackageWorker.expects(:perform_bulk).with([blocked]).twice.returns([nil], ["accepted"])
+      3.times { @registry.reload.sync_recently_updated_packages_async }
+    end
+  end
+
+  test "a rate below one sync per period still schedules every changed crate" do
+    @registry.update!(rate_limit: 0.0005)
+    SyncPackageWorker.clear
+    stub_const(Ecosystem::Alire, :INDEX_URL, @dir.to_s) do
+      freeze_time do
+        @registry.sync_recently_updated_packages_async
+        jobs = SyncPackageWorker.jobs
+        assert_equal [[@registry.id, "ada_caser", true], [@registry.id, "curl", true]], jobs.map { |job| job["args"] }
+        assert_equal [0, 2000], jobs.map { |job| ((job["at"] || Time.now.to_f) - Time.now.to_f).round }
+      end
+    end
+  end
+
+  test "a deleted crate is included in the changes and marked removed" do
+    stub_const(Ecosystem::Alire, :INDEX_URL, @dir.to_s) do
+      package = @registry.sync_package("ada_caser")
+      @registry.sync_recently_updated_packages_async
+      FileUtils.rm_rf(@dir.join("index/ad/ada_caser"))
+      commit_index
+
+      assert_equal ["ada_caser"], @ecosystem.recently_updated_package_names
+      @registry.sync_package("ada_caser", force: true)
+      assert_equal "removed", package.reload.status
+      assert_equal "removed", package.versions.sole.status
+    end
+  end
+end
