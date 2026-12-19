@@ -18,6 +18,6 @@ class Api::V1::NamespacesController < Api::V1::ApplicationController
     @registry = Registry.find_by_name!(params[:registry_id])
     @namespace = params[:id]
     @pagy, @packages = pagy_countless(@registry.packages.includes(:registry,{maintainers: :registry}).namespace(@namespace).order('latest_release_published_at DESC'))
-    fresh_when(@packages, public: true)
+    stale_package_response?(@packages)
   end
 end

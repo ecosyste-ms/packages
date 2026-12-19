@@ -16,6 +16,7 @@ class Api::V1::DependenciesController < Api::V1::ApplicationController
     end
 
     @pagy, @dependencies = pagy_countless(scope)
-    fresh_when(etag: [*@dependencies, *@dependencies.filter_map { |dependency| dependency.version&.package }], public: true)
+    packages = @dependencies.filter_map { |dependency| dependency.version&.package }
+    stale_package_response?(packages, etag: [*@dependencies, *packages])
   end
 end

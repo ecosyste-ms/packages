@@ -105,6 +105,7 @@ class Api::V1::VersionsController < Api::V1::ApplicationController
                    .order('published_at DESC nulls last, created_at DESC, id DESC')
 
     @pagy, @versions = pagy_countless(scope)
-    fresh_when [*@versions, *@versions.map(&:package)], public: true
+    packages = @versions.map(&:package)
+    stale_package_response?(packages, records: [*@versions, *packages])
   end
 end
