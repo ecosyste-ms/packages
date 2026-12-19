@@ -222,11 +222,12 @@ module Ecosystem
 
       namespace = name.split("/", 2).first if name.include?("/")
       identifier = model["_id"].presence if model["_id"].is_a?(String)
+      card_data = sanitize_card_data(model["cardData"])
 
       {
         name: name,
         namespace: namespace,
-        licenses: license_for(model),
+        licenses: license_for(card_data, model["tags"]),
         keywords_array: Array(model["tags"]).reject(&:blank?),
         downloads: model["downloads"],
         downloads_period: "last-month",
@@ -243,7 +244,7 @@ module Ecosystem
           gated: model["gated"],
           private: model["private"],
           disabled: model["disabled"],
-          card_data: sanitize_card_data(model["cardData"]),
+          card_data: card_data,
           files: Array(model["siblings"]).filter_map { |file| file["rfilename"] }.presence
         }.compact
       }
@@ -311,28 +312,25 @@ module Ecosystem
       @registry.update!(metadata: @registry.metadata.to_h.merge(SYNC_MISSING_CURSOR_KEY => cursor))
     end
 
-    def license_for(model)
-      card_data = model["cardData"]
+    def license_for(card_data, tags)
       return card_data["license"] if card_data.is_a?(Hash) && card_data["license"].present?
 
-      Array(model["tags"]).find { |tag| tag.start_with?("license:") }&.delete_prefix("license:")
+      Array(tags).find { |tag| tag.start_with?("license:") }&.delete_prefix("license:")
     end
 
     def sanitize_card_data(card)
-      return card unless card.is_a?(Hash) && card.key?("widget")
-
-      card.merge("widget" => sanitize_widget_value(card["widget"]))
+      sanitize_card_value(card)
     end
 
-    # PostgreSQL rejects NULs anywhere in the example when evaluating metadata indexes.
-    def sanitize_widget_value(value)
+    # PostgreSQL rejects NULs anywhere in the card when evaluating metadata indexes.
+    def sanitize_card_value(value)
       case value
       when String
         value.tr("\u0000", "\uFFFD")
       when Array
-        value.map { |item| sanitize_widget_value(item) }
+        value.map { |item| sanitize_card_value(item) }
       when Hash
-        value.transform_values { |item| sanitize_widget_value(item) }
+        value.transform_values { |item| sanitize_card_value(item) }
       else
         value
       end

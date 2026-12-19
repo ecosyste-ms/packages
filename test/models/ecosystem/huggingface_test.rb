@@ -200,10 +200,11 @@ class HuggingfaceTest < ActiveSupport::TestCase
     }, package.metadata["card_data"])
   end
 
-  test "mapping cleans nested widget values without modifying the response or other card fields" do
+  test "mapping replaces NULs throughout card data without modifying the response" do
     card = {
       "widget" => [{ "inputs" => { "values" => ["a\u0000b", nil, false, 42] } }],
-      "notes" => "unchanged\u0000"
+      "notes" => "unchanged\u0000",
+      "license" => "custom\u0000license"
     }
     model = { "id" => "example/widget", "cardData" => card }
     original = model.deep_dup
@@ -211,9 +212,11 @@ class HuggingfaceTest < ActiveSupport::TestCase
     mapped = @ecosystem.map_package_metadata(model)
 
     assert_equal original, model
+    assert_equal "custom\uFFFDlicense", mapped[:licenses]
     assert_equal({
       "widget" => [{ "inputs" => { "values" => ["a\uFFFDb", nil, false, 42] } }],
-      "notes" => "unchanged\u0000"
+      "notes" => "unchanged\uFFFD",
+      "license" => "custom\uFFFDlicense"
     }, mapped[:metadata][:card_data])
   end
 
