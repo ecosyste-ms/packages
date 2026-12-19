@@ -7,12 +7,27 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
   skip_before_action :set_cache_headers, only: [:ping, :ping_all, :bulk_lookup]
   skip_before_action :set_api_cache_headers, only: [:ping, :ping_all, :bulk_lookup]
 
+  def package_list_scope(scope = Package.all)
+    return scope.for_compact_response.preload(:registry) if params[:compact] == "true"
+
+    scope.includes(:registry, maintainers: :registry)
+  end
+
+  def render_package_list(records = @packages, etag: nil)
+    if params[:compact] == "true"
+      render :compact if stale?(etag: [:compact, etag || records], public: true, template: "api/v1/packages/compact")
+    elsif etag
+      fresh_when(etag: etag, public: true)
+    else
+      fresh_when(records, public: true)
+    end
+  end
+
   def index
     @registry = Registry.find_by_name!(params[:registry_id])
-    if (page = registry_package_page)
+    if (page = registry_package_page { |scope| package_list_scope(scope) })
       @pagy, @packages = page
-      fresh_when @packages, public: true
-      return
+      return render_package_list
     end
     return reject_deep_pagination if params[:page].to_i > MAX_PAGE
 
@@ -29,8 +44,8 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
       scope = scope.order(package_sort_order)
     end
 
-    @pagy, @packages = pagy_countless(scope.includes(:registry, {maintainers: :registry}))
-    fresh_when @packages, public: true
+    @pagy, @packages = pagy_countless(package_list_scope(scope))
+    render_package_list
   end
 
   def critical
@@ -106,7 +121,7 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
       scope = scope.order(package_sort_order)
     end
 
-    @pagy, @packages = pagy_countless(scope.includes(:registry, {maintainers: :registry}))
+    @pagy, @packages = pagy_countless(package_list_scope(scope))
 
     # if packages are not found, try to sync them
     if @packages.empty?
@@ -144,7 +159,7 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
       end
     end
 
-    fresh_when @packages, public: true
+    render_package_list
   end
 
   def bulk_lookup
@@ -213,9 +228,8 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
 
     if (page = clickhouse_dependent_page)
       @pagy, ids = page
-      @packages = dependent_records(ids, :registry, { maintainers: :registry })
-      fresh_when(etag: [@package, @pagy.count, *@packages], public: true)
-      return
+      @packages = dependent_records(ids, scope: package_list_scope)
+      return render_package_list(etag: [@package, @pagy.count, *@packages])
     end
 
     # Keep deep offsets away from PostgreSQL, including on ClickHouse failure.
@@ -225,16 +239,15 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
        (cached = @package.top_dependent_packages.find_by(sort: params[:sort]))
       @pagy, page_ids = pagy_array(cached.dependent_ids)
       page_ids ||= []
-      @packages = dependent_records(page_ids, :registry, { maintainers: :registry })
+      @packages = dependent_records(page_ids, scope: package_list_scope)
       response.headers['X-Source'] = 'top_dependent_packages'
-      fresh_when([cached, *@packages], public: true)
-      return
+      return render_package_list([cached, *@packages])
     end
 
     if params[:latest] == 'false'
-      scope = @package.dependent_packages(kind: params[:kind]).includes(:registry, {maintainers: :registry})
+      scope = @package.dependent_packages(kind: params[:kind])
     else
-      scope = @package.latest_dependent_packages(kind: params[:kind]).includes(:registry, {maintainers: :registry})
+      scope = @package.latest_dependent_packages(kind: params[:kind])
     end
 
     scope = scope.created_after(params[:created_after]) if params[:created_after].present?
@@ -246,8 +259,8 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
       scope = scope.order(package_sort_order)
     end
 
-    @pagy, @packages = pagy_countless(scope)
-    fresh_when @packages, public: true
+    @pagy, @packages = pagy_countless(package_list_scope(scope))
+    render_package_list
   end
 
   def dependent_package_kinds
@@ -275,7 +288,7 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
     @registry = Registry.find_by_name!(params[:registry_id])
     @package = find_package_with_normalization!(@registry, params[:id])
 
-    scope = @package.related_packages.includes(:registry, {maintainers: :registry})
+    scope = @package.related_packages
 
     scope = scope.created_after(params[:created_after]) if params[:created_after].present?
     scope = scope.updated_after(params[:updated_after]) if params[:updated_after].present?
@@ -284,8 +297,8 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
       scope = scope.order(package_sort_order)
     end
 
-    @pagy, @packages = pagy_countless(scope)
-    fresh_when @packages, public: true
+    @pagy, @packages = pagy_countless(package_list_scope(scope))
+    render_package_list
   end
 
   def ping

@@ -85,6 +85,22 @@ class Package < ApplicationRecord
 
   scope :ecosystem, ->(ecosystem) { where(ecosystem: ecosystem.downcase) }
   scope :for_ping, -> { select(:id, :registry_id, :last_synced_at, :rankings, :repository_url, :homepage) }
+  scope :for_compact_response, -> {
+    # Some PURLs need platform qualifiers, and licenses can fall back to the repository.
+    select(:id, :registry_id, :name, :namespace, :ecosystem, :description, :updated_at,
+           :latest_release_number, :latest_release_published_at, :repository_url, :dependent_packages_count,
+           :dependent_repos_count, :downloads, :downloads_period, :licenses, :status, :critical,
+           Arel.sql(<<~SQL.squish)).readonly
+             (SELECT row_to_json(repo) FROM json_to_record(
+               CASE WHEN json_typeof(packages.repo_metadata) = 'object' THEN packages.repo_metadata ELSE '{}'::json END
+             ) AS repo(id json, fork json, license json)) AS repo_metadata,
+             CASE
+               WHEN lower(ecosystem) = 'freebsd' THEN json_build_object('origin', metadata -> 'origin', 'abi', metadata -> 'abi')
+               WHEN lower(ecosystem) = 'pkgsrc' THEN json_build_object('machine_arch', metadata -> 'machine_arch', 'opsys', metadata -> 'opsys')
+               WHEN lower(ecosystem) IN ('alpine', 'adelie', 'postmarketos') THEN json_build_object('architecture', metadata -> 'architecture')
+             END AS metadata
+           SQL
+  }
   scope :for_version_response, ->(tags = Arel.sql("packages.repo_metadata -> 'tags'")) {
     fields = %i[id registry_id name namespace ecosystem repository_url metadata advisories]
     if ENV["SHARED_VERSION_TAGS"] == "true"

@@ -147,6 +147,24 @@ class ClickhouseDependentReadsTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "compact dependents keep ClickHouse order and pagination" do
+    counts
+    query("ORDER BY downloads DESC NULLS LAST", limit: 2, offset: 0)
+      .to_return(body: {data: [{source: @b.id}, {source: @a.id}]}.to_json)
+    get dependent_packages_api_v1_registry_package_path(**@params, sort: "downloads", clickhouse: true, compact: true, per_page: 2)
+    assert_equal "clickhouse", response.headers["X-Source"]
+    assert_equal [@b.id, @a.id], response.parsed_body.pluck("id")
+    refute response.parsed_body.first.key?("metadata")
+    assert_includes response.headers["Link"], "compact=true"
+
+    path = dependent_packages_api_v1_registry_package_path(**@params, sort: "downloads", clickhouse: true, per_page: 2)
+    get path, headers: {"If-None-Match" => response.headers["ETag"]}
+    assert_response :success
+    assert_nil response.headers["Last-Modified"]
+    get path, headers: {"If-None-Match" => response.headers.fetch("ETag")}
+    assert_response :not_modified
+  end
+
   test "URL override bypasses the top 100, preserves order and keeps the override on the next page" do
     @target.top_dependent_packages.create!(sort: "downloads", dependent_ids: [@a.id], updated_at: Time.current)
     counts

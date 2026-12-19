@@ -52,7 +52,7 @@ class PackagesController < ApplicationController
         @dependent_sorts -= %i[stargazers_count forks_count]
       end
       @pagy, ids, @kinds = page
-      @dependent_packages = dependent_records(ids, :registry)
+      @dependent_packages = dependent_records(ids)
       fresh_when(etag: [@package, @kinds, @pagy.count, *@dependent_packages], public: true)
       return
     end
@@ -69,7 +69,7 @@ class PackagesController < ApplicationController
        (cached = @package.top_dependent_packages.find_by(sort: params[:sort]))
       @pagy, page_ids = pagy_array(cached.dependent_ids)
       page_ids ||= []
-      @dependent_packages = dependent_records(page_ids, :registry)
+      @dependent_packages = dependent_records(page_ids)
       response.headers["X-Source"] = "top_dependent_packages"
       fresh_when([cached, *@dependent_packages], public: true)
       return
