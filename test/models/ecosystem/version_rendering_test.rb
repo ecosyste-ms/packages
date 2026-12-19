@@ -88,6 +88,11 @@ class EcosystemVersionRenderingTest < ActiveSupport::TestCase
       documentation: ['https://huggingface.co/openai-community/gpt2', 'https://huggingface.co/openai-community/gpt2/tree/1.2.3']
     },
     'ips' => { name: 'web/curl', install: 'pkg install web/curl', documentation: nil },
+    'jsr' => {
+      name: '@std/assert', url: 'https://jsr.io',
+      install: ['deno add jsr:@std/assert', 'deno add jsr:@std/assert@1.2.3'],
+      documentation: ['https://jsr.io/@std/assert/doc', 'https://jsr.io/@std/assert@1.2.3/doc']
+    },
     'julia' => {
       name: 'JSON', install: ['Pkg.add("JSON")', 'Pkg.add("JSON@1.2.3")'],
       documentation: ['https://docs.juliahub.com/General/JSON/stable/', 'https://docs.juliahub.com/General/JSON/1.2.3/']
