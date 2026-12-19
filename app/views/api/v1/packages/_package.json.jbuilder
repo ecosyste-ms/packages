@@ -6,6 +6,7 @@ json.extract! package, :docker_usage_url, :docker_dependents_count, :docker_down
 json.issue_metadata package_json_field(package, 'issue_metadata')
 
 base = api_v1_registry_package_url(registry_id: package.registry.name, id: package.name)
+json.tags_url api_v1_registry_package_tags_url(registry_id: package.registry.name, package_id: package.name)
 json.versions_url "#{base}/versions"
 json.version_numbers_url "#{base}/version_numbers"
 json.latest_version_url "#{base}/latest_version"
