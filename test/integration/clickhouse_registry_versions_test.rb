@@ -156,7 +156,8 @@ class ClickhouseRegistryVersionsTest < ActionDispatch::IntegrationTest
 
   test "published pages exclude orphaned and deleted versions and use PostgreSQL metadata" do
     tag = { "name" => "v1.0.3", "sha" => "first" }
-    @package.update_columns(repo_metadata: { tags: [tag, { name: "1.0.3", sha: "second" }] })
+    @package.update!(repo_metadata: {id: 42})
+    Repository.sync_tags(@package.repo_metadata, [tag, { "name" => "1.0.3", "sha" => "second" }], Time.current)
     options = {published_after: "2025-01-01", published_before: "2025-01-10", per_page: 1}
     get @path, params: options.merge(clickhouse: false)
     expected = response.parsed_body

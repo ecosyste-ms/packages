@@ -15,36 +15,17 @@ class Version < ApplicationRecord
     ActiveRecord::Associations::Preloader.new(
       records: versions,
       associations: :package,
-      scope: Package.for_version_response(recent_tag_projection(versions)).readonly.preload(:registry)
+      scope: Package.for_version_response.readonly.preload(:registry)
     ).call
     preload_repository_tags(versions)
   end
 
+  attr_writer :related_tag
+
   def self.preload_repository_tags(versions)
-    return unless ENV["SHARED_VERSION_TAGS"] == "true"
-
-    linked = versions.select { |v| v.number && v.package.tag_repository_id }
-    pairs = linked.map { |v| [v.package.tag_repository_id, v.number.delete_prefix("v")] }.uniq
-    tags = Tag.for_versions(pairs)
-    linked.map(&:package).uniq.each { |package| package.recent_tags = tags.fetch(package.tag_repository_id, []) }
-  end
-
-  def self.recent_tag_projection(versions)
-    names = versions.group_by(&:package_id).transform_values do |releases|
-      releases.flat_map do |release|
-        number = release.number.to_s.delete_prefix("v")
-        number.start_with?("v") ? [release.number] : [number, "v#{number}"]
-      end
-    end
-    # Preserve repository order when both 1.0 and v1.0 match the same release.
-    Arel.sql(<<~SQL, JSON.generate(names))
-      (SELECT json_agg(tag ORDER BY position)
-       FROM (SELECT packages.repo_metadata -> 'tags' AS tags, ?::jsonb -> packages.id::text AS names OFFSET 0) repo
-       CROSS JOIN LATERAL json_array_elements(CASE WHEN json_typeof(tags) = 'array' THEN tags END)
-         WITH ORDINALITY AS entries(tag, position)
-       WHERE jsonb_exists(repo.names, tag ->> 'name')
-      )
-    SQL
+    keys = versions.map { |version| [version.package&.repository_id, version.number&.delete_prefix("v")] }
+    tags = Tag.for_versions(keys.select { |id, number| id && number }.uniq)
+    versions.zip(keys) { |version, key| version.related_tag = tags[key] }
   end
 
   def self.sortable_columns
@@ -287,9 +268,10 @@ class Version < ApplicationRecord
   end
 
   def related_tag
-    target = number&.delete_prefix('v')
-    package.each_version_tag { |tag_number, tag| return tag if tag_number == target }
-    nil
+    return @related_tag if defined?(@related_tag)
+    return unless package&.repository_id && number
+
+    @related_tag = Tag.where(repository_id: package.repository_id).for_version(number).order(:position).pick(:metadata)
   end
 
   def valid_number?

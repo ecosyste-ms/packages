@@ -2,8 +2,6 @@ require "test_helper"
 
 class SharedPackageTagsTest < ActionDispatch::IntegrationTest
   setup do
-    @previous = ENV["SHARED_PACKAGE_TAGS"]
-    ENV["SHARED_PACKAGE_TAGS"] = "true"
     @registry = Registry.create!(name: "crates.io", url: "https://crates.io", ecosystem: "cargo")
     @repo = Repository.create!(id: 501)
     @tags = [{"name" => "v1", "sha" => "first"}, {"name" => "1", "sha" => "second"}]
@@ -12,23 +10,16 @@ class SharedPackageTagsTest < ActionDispatch::IntegrationTest
     @package = @registry.packages.create!(name: "rand", ecosystem: "cargo", repo_metadata: @snapshot)
   end
 
-  teardown do
-    ENV["SHARED_PACKAGE_TAGS"] = @previous
-  end
-
-  test "full responses omit only embedded tags regardless of the shared read setting" do
+  test "full responses omit only embedded tags" do
     @snapshot.merge!("tags_count" => 2, "tags_url" => "https://example.org/repo/tags")
     @package.update!(repo_metadata: @snapshot)
-    %w[false true].each do |flag|
-      ENV["SHARED_PACKAGE_TAGS"] = flag
-      assert_no_queries_match(/FROM "(tags|repositories)"/) do
-        get api_v1_registry_package_path(@registry, @package)
-      end
-      assert_response :success
-      assert_equal @snapshot.except("tags"), response.parsed_body.fetch("repo_metadata")
-      get response.parsed_body.fetch("tags_url")
-      assert_equal @tags.map { |tag| tag.merge("related_versions" => []) }, response.parsed_body
+    assert_no_queries_match(/FROM "(tags|repositories)"/) do
+      get api_v1_registry_package_path(@registry, @package)
     end
+    assert_response :success
+    assert_equal @snapshot.except("tags"), response.parsed_body.fetch("repo_metadata")
+    get response.parsed_body.fetch("tags_url")
+    assert_equal @tags.map { |tag| tag.merge("related_versions" => []) }, response.parsed_body
     assert_equal @snapshot, @package.reload.repo_metadata
   end
 

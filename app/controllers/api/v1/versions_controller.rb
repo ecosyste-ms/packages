@@ -105,7 +105,6 @@ class Api::V1::VersionsController < Api::V1::ApplicationController
                    .order('published_at DESC nulls last, created_at DESC, id DESC')
 
     @pagy, @versions = pagy_countless(scope)
-    packages = @versions.map(&:package)
-    stale_nested_version_response?(packages, records: [*@versions, *packages])
+    prepare_nested_versions(@versions, @versions)
   end
 end

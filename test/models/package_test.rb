@@ -597,7 +597,7 @@ class PackageTest < ActiveSupport::TestCase
 
     @package.update_repo_metadata
 
-    assert_equal metadata.merge('tags' => []), @package.reload.repo_metadata
+    assert_equal metadata, @package.reload.repo_metadata
     assert_operator @package.repo_metadata_updated_at, :>, previous_update
   end
 
@@ -1027,6 +1027,17 @@ class PackageTest < ActiveSupport::TestCase
     assert_equal 'foo', payload[:package]['name']
     assert_equal 'pkg:gem/foo', payload[:package]['purl']
     refute payload.key?(:version)
+  end
+
+  test 'version events batch shared tags including releases without a match' do
+    @package.update!(repo_metadata: {id: 42})
+    tag = {"name" => "v1.0.0"}
+    Repository.sync_tags(@package.repo_metadata, [tag], Time.current)
+    LiveEvent.stubs(:enabled?).returns(true)
+    LiveEvent.expects(:emit).with { |events| events.map { |event| event[:version]["related_tag"] } == [tag, nil] }
+    assert_queries_match(/FROM tags\b/, count: 1) do
+      @package.emit_new_version_events([@version, @version2])
+    end
   end
 
   test 'live_event_payload for version.created' do
