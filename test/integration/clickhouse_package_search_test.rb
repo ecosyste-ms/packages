@@ -145,6 +145,15 @@ class ClickhousePackageSearchTest < ActionDispatch::IntegrationTest
     assert_equal({ "ui" => 3, "typescript" => 2 }, search.keyword_counts)
   end
 
+  test "page two combines remaining full text matches with prefix matches" do
+    get api_v1_search_path(q: "react", sort: "name", per_page: 2, page: 2)
+    assert_response :success
+    data = response.parsed_body
+    assert_equal ["react-dom", "reactive"], data["results"].pluck("name")
+    assert_equal 4, data["total"]
+    assert_equal 3, data["facets"]["keywords"]["ui"]
+  end
+
   test "star sorting breaks ties by relevance across pages" do
     get api_v1_search_path(q: "wordpress", sort: "stargazers_count", per_page: 2)
     assert_response :success

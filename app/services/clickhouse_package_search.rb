@@ -38,7 +38,8 @@ class ClickhousePackageSearch < ClickhouseReader
       @params[:license] = license.strip.unpack1("H*")
       @filters << "arrayExists(x -> lowerUTF8(x) = lowerUTF8(unhex({license:String})), licenses)"
     end
-    @filters << "critical" if critical
+    @critical = critical
+    @filters << "critical" if @critical
     @now = Time.current.utc
     @filters << recent_release(released_within) if released_within
     @order = SORTS.fetch(sort)
@@ -67,6 +68,8 @@ class ClickhousePackageSearch < ClickhouseReader
   end
 
   def results(limit: Pagy::DEFAULT[:limit], offset: 0)
+    limit = Integer(limit)
+    offset = Integer(offset)
     extra = case @sort
             when "name", "relevance" then ""
             when "downloads" then ", downloads, downloads_period"
@@ -75,12 +78,15 @@ class ClickhousePackageSearch < ClickhouseReader
     columns = "#{FIELDS}#{extra}"
     order = "#{@order || ranking} NULLS LAST"
     order += ", #{ranking}" if @sort == "stargazers_count"
+    order = "ORDER BY #{order}, id"
+    # Each branch can supply the entire page. Apply the offset only after merging.
+    top = "#{order} LIMIT #{offset + limit}" unless @critical || @term.empty?
     packages(<<~SQL)
       #{TERMS}
       SELECT id, registry_id, ecosystem, name, status#{extra}
-      FROM (#{matches("#{columns}, 'active' AS status", "#{columns}, status")})
-      ORDER BY #{order}, id
-      LIMIT #{Integer(limit)} OFFSET #{Integer(offset)}
+      FROM (#{matches("#{columns}, 'active' AS status", "#{columns}, status", top: top)})
+      #{order}
+      LIMIT #{limit} OFFSET #{offset}
     SQL
   end
 
@@ -157,17 +163,18 @@ class ClickhousePackageSearch < ClickhouseReader
     @term.empty? ? "1" : "hasAllTokens(doc, words)"
   end
 
-  def matches(columns, name_columns = columns)
+  def matches(columns, name_columns = columns, top: nil)
     active = "SELECT #{columns} FROM search_ranked WHERE #{text_match} AND #{filters(:ranked)}"
     return active if @term.empty?
 
     # Count prefix matches only when they were absent from the full-text matches.
-    <<~SQL
-      #{active}
-      UNION ALL
+    names = <<~SQL
       SELECT #{name_columns} FROM search_names WHERE startsWith(key, q) AND #{filters(:names)}
         AND ((status = 'active' AND NOT hasAllTokens(doc, words)) OR (status != 'active' AND key = q))
     SQL
+    return "#{active} UNION ALL #{names}" unless top
+
+    "(#{active} #{top}) UNION ALL (#{names} #{top})"
   end
 
   def packages(sql)
