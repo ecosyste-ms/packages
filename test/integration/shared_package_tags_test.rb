@@ -27,7 +27,7 @@ class SharedPackageTagsTest < ActionDispatch::IntegrationTest
       assert_response :success
       assert_equal @snapshot.except("tags"), response.parsed_body.fetch("repo_metadata")
       get response.parsed_body.fetch("tags_url")
-      assert_equal @tags, response.parsed_body
+      assert_equal @tags.map { |tag| tag.merge("related_versions" => []) }, response.parsed_body
     end
     assert_equal @snapshot, @package.reload.repo_metadata
   end
