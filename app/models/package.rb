@@ -101,15 +101,9 @@ class Package < ApplicationRecord
              END AS metadata
            SQL
   }
-  scope :for_version_response, ->(tags = Arel.sql("packages.repo_metadata -> 'tags'")) {
-    fields = %i[id registry_id name namespace ecosystem repository_url metadata advisories]
-    if ENV["SHARED_VERSION_TAGS"] == "true"
-      left_joins(:repository).select(*fields, "repositories.id AS tag_repository_id",
-        "GREATEST(packages.updated_at, repositories.updated_at) AS updated_at",
-        Arel.sql("CASE WHEN repositories.id IS NULL THEN ? END AS recent_tags", tags))
-    else
-      select(*fields, :updated_at, Arel.sql("? AS recent_tags", tags))
-    end
+  scope :for_version_response, -> {
+    left_joins(:repository).select(:id, :registry_id, :name, :namespace, :ecosystem, :repository_url,
+      :metadata, :advisories, :repository_id, "GREATEST(packages.updated_at, repositories.updated_at) AS updated_at")
   }
   scope :declaring_repository, ->(key, urls) {
     where("json_typeof(packages.metadata->:key) = 'array' AND EXISTS (SELECT 1 FROM json_array_elements_text(packages.metadata->:key) u WHERE #{normalized_repository_sql} IN (:urls))",
@@ -414,8 +408,9 @@ class Package < ApplicationRecord
   def emit_new_version_events(version_records)
     return unless LiveEvent.enabled?
     return if version_records.blank?
+    version_records.each { |version| version.package = self }
+    Version.preload_repository_tags(version_records)
     events = version_records.map do |v|
-      v.package = self
       live_event_payload(event: 'version.created', version: v)
     end
     LiveEvent.emit(events)
@@ -718,13 +713,8 @@ class Package < ApplicationRecord
         return
       end
 
-      if tags
-        repo_metadata['tags'] = Repository.sync_tags(repo_metadata, tags, started_at)
-      elsif repo_metadata['host'].present?
-        same_repo = repo_metadata['id'].present? && repo_metadata['id'] == self.repo_metadata&.dig('id')
-        repo_metadata['tags'] = (same_repo && self.repo_metadata['tags']) || []
-      end
-      update!(repo_metadata: repo_metadata, repo_metadata_updated_at: started_at)
+      Repository.sync_tags(repo_metadata, tags, started_at) if tags
+      update!(repo_metadata: repo_metadata.except('tags'), repo_metadata_updated_at: started_at)
     end
     ping_issues
     ping_commits
@@ -800,27 +790,8 @@ class Package < ApplicationRecord
     false
   end
 
-  attr_writer :response_tags
-
   def repo_metadata_without_tags
     repo_metadata.is_a?(Hash) ? repo_metadata.except("tags") : repo_metadata
-  end
-
-  def each_version_tag
-    tags = has_attribute?(:recent_tags) ? recent_tags : @response_tags || (repo_metadata && repo_metadata['tags'])
-    return unless tags.is_a?(Array)
-
-    tags.each do |tag|
-      next unless tag.is_a?(Hash) && tag['name'].is_a?(String)
-
-      yield tag['name'].delete_prefix('v'), tag
-    end
-  end
-
-  def tags_by_version
-    index = {}
-    each_version_tag { |number, tag| index[number] ||= tag }
-    index
   end
 
   def fetch_tags(repo_metadata)
@@ -1064,7 +1035,7 @@ class Package < ApplicationRecord
     
     commit_stats = fetch_commit_stats
     if commit_stats.present?
-      updated_metadata = repo_metadata.deep_dup
+      updated_metadata = repo_metadata_without_tags
       updated_metadata['commit_stats'] = commit_stats
       update(repo_metadata: updated_metadata)
     end

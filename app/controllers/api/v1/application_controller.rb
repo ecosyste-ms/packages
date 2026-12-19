@@ -5,17 +5,12 @@ class Api::V1::ApplicationController < ApplicationController
   before_action :reject_deep_pagination
   after_action { pagy_headers_merge(@pagy) if @pagy }
 
-  def stale_nested_version_response?(packages, records: nil, etag: nil)
-    if ENV["SHARED_PACKAGE_TAGS"] == "true"
-      tags = PackageResponseTags.new(packages)
-      return false unless stale?(etag: [:shared_package_tags, etag || records, tags.cache_key], public: true)
-
-      tags.load
-      true
-    elsif etag
-      stale?(etag: etag, public: true)
-    else
-      stale?(records, public: true)
+  def prepare_nested_versions(versions, records)
+    packages = versions.filter_map(&:package)
+    repositories = Repository.where(id: packages.filter_map(&:repository_id).uniq)
+      .select(:id, :updated_at).order(:id).map(&:cache_key_with_version)
+    if stale?(etag: [records, packages, repositories], public: true)
+      Version.preload_repository_tags(versions)
     end
   end
 

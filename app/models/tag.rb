@@ -9,12 +9,12 @@ class Tag < ApplicationRecord
   end
 
   def self.for_versions(pairs)
-    matches = Hash.new { |hash, id| hash[id] = [] }
+    matches = {}
     pairs.group_by { |_, number| number.bytesize <= 2048 }.each do |indexed, group|
       keys = group.map { |id, number| { id: id, number: number } }
       # The partial index omits long names. Keep those lookups separate.
       rows = find_by_sql([<<~SQL, JSON.generate(keys)])
-        SELECT wanted.id AS repository_id, hit.metadata
+        SELECT wanted.id AS repository_id, wanted.number, hit.metadata
         FROM jsonb_to_recordset(?::jsonb) AS wanted(id bigint, number text)
         CROSS JOIN LATERAL (
           SELECT metadata FROM tags
@@ -23,7 +23,7 @@ class Tag < ApplicationRecord
           ORDER BY position LIMIT 1
         ) hit
       SQL
-      rows.each { |row| matches[row.repository_id] << row.metadata }
+      rows.each { |row| matches[[row.repository_id, row.number]] = row.metadata }
     end
     matches
   end

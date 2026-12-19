@@ -14,7 +14,7 @@ class RepositoryRefreshTest < ActiveSupport::TestCase
     %i[ping_issues ping_commits update_issue_metadata].each { |method| Package.any_instance.stubs(method) }
   end
 
-  test "worker uses the new repository for both lookups and keeps the embedded tags" do
+  test "worker uses the new repository for both lookups and only stores tags on the repository" do
     tags = [{ 'name' => 'v2', 'sha' => 'abc' }, { 'name' => 'v1' }]
     @tags.to_return(body: tags.to_json)
     UpdateRepoMetadataWorker.new.perform(@package.id)
@@ -22,7 +22,7 @@ class RepositoryRefreshTest < ActiveSupport::TestCase
     repository = Repository.find(34)
     assert_equal @metadata.merge('owner_record' => { 'login' => 'new' }), repository.metadata
     assert_equal tags, repository.tags.pluck(:metadata)
-    assert_equal repository.metadata.merge('tags' => tags), @package.reload.repo_metadata
+    assert_equal repository.metadata, @package.reload.repo_metadata
     assert_equal repository.id, @package.repository_id
     assert_not_nil repository.tags_synced_at
   end
@@ -34,11 +34,11 @@ class RepositoryRefreshTest < ActiveSupport::TestCase
     synced = repository.tags_synced_at
     @package.update_repo_metadata
     assert_equal synced, repository.reload.tags_synced_at
-    assert_equal [{ 'name' => 'v1' }], @package.reload.repo_metadata['tags']
+    refute @package.reload.repo_metadata.key?('tags')
     assert_equal 1, repository.tags.count
     @package.update_repo_metadata
     assert_empty repository.tags.reload
-    assert_empty @package.reload.repo_metadata['tags']
+    refute @package.reload.repo_metadata.key?('tags')
   end
 
   test "a slower refresh cannot replace newer tags from another package" do
@@ -47,7 +47,7 @@ class RepositoryRefreshTest < ActiveSupport::TestCase
     @tags.to_return(body: '[{"name":"v1"}]')
     @package.update_repo_metadata
     assert_equal [{ 'name' => 'v2' }], repository.tags.reload.map(&:metadata)
-    assert_equal [{ 'name' => 'v2' }], @package.reload.repo_metadata['tags']
+    refute @package.reload.repo_metadata.key?('tags')
   end
 
   test "an older empty lookup cannot suppress a successful refresh already in flight" do
@@ -64,8 +64,8 @@ class RepositoryRefreshTest < ActiveSupport::TestCase
     assert_not_nil @package.reload.repo_metadata_updated_at
     success.resume
 
-    assert_equal [{ 'name' => 'v2' }], @package.reload.repo_metadata['tags']
-    assert_equal @package.repo_metadata['tags'], Repository.find(34).tags.pluck(:metadata)
+    refute @package.reload.repo_metadata.key?('tags')
+    assert_equal [{ 'name' => 'v2' }], Repository.find(34).tags.pluck(:metadata)
   end
 
   test "a refresh finishing late cannot undo a newer refresh of the same package" do
@@ -75,15 +75,15 @@ class RepositoryRefreshTest < ActiveSupport::TestCase
       [{ 'name' => 'v1' }]
     end
     @package.update_repo_metadata
-    assert_equal [{ 'name' => 'v2' }], @package.reload.repo_metadata['tags']
-    assert_equal @package.repo_metadata['tags'], Repository.find(34).tags.pluck(:metadata)
+    refute @package.reload.repo_metadata.key?('tags')
+    assert_equal [{ 'name' => 'v2' }], Repository.find(34).tags.pluck(:metadata)
   end
 
-  test "malformed entries remain in the API snapshot but do not block valid shared tags" do
+  test "malformed entries do not block valid shared tags" do
     tags = [nil, { 'name' => 'v2' }, { 'name' => 1 }, { 'name' => 'v1' }]
     @tags.to_return(body: tags.to_json)
     UpdateRepoMetadataWorker.new.perform(@package.id)
-    assert_equal tags, @package.reload.repo_metadata['tags']
+    refute @package.reload.repo_metadata.key?('tags')
     assert_equal tags.values_at(1, 3), Repository.find(34).tags.pluck(:metadata)
   end
 

@@ -71,12 +71,11 @@ namespace :ncsu do
     step3_ids.each_slice(100).with_index do |batch, i|
       output.print "\rStep 3c: loading package data... #{i * 100}/#{step3_ids.length}"
       Package.where(id: batch)
-             .select(:id, :name, :repository_url, :repo_metadata, :latest_release_number, :latest_release_published_at)
+             .select(:id, :name, :repository_url, :latest_release_number, :latest_release_published_at)
              .each do |pkg|
         packages_data[pkg.id] = {
           name: pkg.name,
           repository_url: pkg.repository_url&.downcase,
-          repo_metadata: pkg.repo_metadata,
           latest_release_number: pkg.latest_release_number,
           latest_release_published_at: pkg.latest_release_published_at
         }
@@ -98,20 +97,14 @@ namespace :ncsu do
 
     # Step 5: Packages where release tag name matches a tag name in repo
     output.print "Step 5: checking release/tag matches..."
-    step5_ids = []
-    step4_ids.each do |id|
-      data = packages_data[id]
-      tags = data[:repo_metadata]&.dig('tags')
-      next unless tags.is_a?(Array) && tags.any?
-
-      latest_version = data[:latest_release_number]
-      next unless latest_version.present?
-
-      tag_names = tags.map { |t| t['name'] }
-      if tag_names.include?(latest_version) || tag_names.include?("v#{latest_version}") ||
-         tag_names.include?(latest_version.delete_prefix('v'))
-        step5_ids << id
-      end
+    step5_ids = step4_ids.each_slice(500).flat_map do |batch|
+      Package.where(id: batch).where(<<~SQL).pluck(:id)
+        btrim(packages.latest_release_number) <> '' AND EXISTS (
+          SELECT 1 FROM tags WHERE tags.repository_id = packages.repository_id
+          AND tags.metadata ->> 'name' IN (packages.latest_release_number,
+            'v' || packages.latest_release_number, regexp_replace(packages.latest_release_number, '^v', ''))
+        )
+      SQL
     end
     output.puts " #{step5_ids.length}"
 

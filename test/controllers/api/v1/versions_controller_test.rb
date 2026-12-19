@@ -15,9 +15,7 @@ class ApiV1VersionsControllerTest < ActionDispatch::IntegrationTest
     @pypi_version = @pypi_package.versions.create(number: '1.0.0', registry_id: @pypi_registry.id)
   end
 
-  test "linked version reads prefer ordered repository tags and fall back for missing repositories" do
-    previous = ENV["SHARED_VERSION_TAGS"]
-    ENV["SHARED_VERSION_TAGS"] = "true"
+  test "linked version reads use ordered shared tags and ignore legacy copies" do
     repo = Repository.create!(id: 5_000_000_000)
     first = { "name" => "v1.0.0", "sha" => "first" }
     repo.tags.create!(position: 0, metadata: first)
@@ -40,37 +38,34 @@ class ApiV1VersionsControllerTest < ActionDispatch::IntegrationTest
     end
     recent = response.parsed_body.index_by { |v| v["number"] }
     assert_equal first, recent["1.0.0"]["related_tag"]
-    assert_equal({ "name" => "v1" }, recent["1"]["related_tag"])
+    assert_nil recent["1"].fetch("related_tag")
     get api_v1_registry_package_versions_path(@registry, @package)
     assert_response :success
     assert_equal({"1.0.0" => first, "2.0.0" => nil}, response.parsed_body.to_h { |v| [v["number"], v["related_tag"]] })
 
-    ENV["SHARED_VERSION_TAGS"] = "false"
-    get api_v1_registry_package_version_path(@registry, @package, @version)
-    assert_equal "embedded", response.parsed_body.dig("related_tag", "sha")
     @package.update!(repo_metadata: {})
     assert_nil @package.reload.repository_id
-  ensure
-    ENV["SHARED_VERSION_TAGS"] = previous
   end
 
 
   test "shared tags support PyPI lookups through the normalized name in package metadata" do
-    previous = ENV["SHARED_VERSION_TAGS"]
-    ENV["SHARED_VERSION_TAGS"] = "true"
     repo = Repository.create!(id: 77)
     repo.tags.create!(position: 0, metadata: { name: "1.0.0" })
     @pypi_package.update!(name: "Tomli.W", repo_metadata: { id: 77 })
     get api_v1_registry_package_version_path(@pypi_registry, "tomli_w", @pypi_version)
     assert_response :success
     assert_equal "1.0.0", response.parsed_body.dig("related_tag", "name")
-  ensure
-    ENV["SHARED_VERSION_TAGS"] = previous
+  end
+
+  def store_tags(package, tags)
+    metadata = { "id" => package.id }
+    Repository.sync_tags(metadata, tags.as_json, Time.current)
+    package.update!(repo_metadata: metadata)
   end
 
   test 'normalized version lookups preserve package metadata and tags without fetching full package rows' do
-    @pypi_package.update_columns(metadata: {documentation: 'https://example.org/docs', 'dist-tags' => {latest: '1.0.0'}},
-                                 repo_metadata: {tags: [{name: 'v1.0.0', sha: 'abcdef'}]})
+    @pypi_package.update_columns(metadata: {documentation: 'https://example.org/docs', 'dist-tags' => {latest: '1.0.0'}})
+    store_tags(@pypi_package, [{name: 'v1.0.0', sha: 'abcdef'}])
     @pypi_package.versions.create!(number: '2.0.0', registry: @pypi_registry)
     assert_no_queries_match(/SELECT "packages"\.\*/) do
       get api_v1_registry_package_versions_path(@pypi_registry, 'tomli_w')
@@ -96,7 +91,7 @@ class ApiV1VersionsControllerTest < ActionDispatch::IntegrationTest
   test 'version responses skip malformed repository tags and keep the first valid match' do
     first = { 'name' => 'v1.0.0', 'sha' => 'first' }
     tags = [nil, 'broken', {}, { name: 42 }, first, { name: '1.0.0', sha: 'second' }]
-    @package.update_columns(repo_metadata: { tags: tags })
+    store_tags(@package, tags)
 
     get api_v1_registry_package_version_path(@registry, @package, @version)
     assert_response :success
@@ -115,10 +110,11 @@ class ApiV1VersionsControllerTest < ActionDispatch::IntegrationTest
 
   test 'version lists keep the first matching tag for each package' do
     first = { 'name' => 'v1.0.0', 'sha' => 'first' }
-    @package.update_columns(repo_metadata: { tags: [first, { name: '1.0.0', sha: 'second' }, { name: '2.0.0' }] })
+    store_tags(@package, [first, { name: '1.0.0', sha: 'second' }, { name: '2.0.0' }])
     @package.versions.create!(registry: @registry, number: 'v2.0.0')
     @package.versions.create!(registry: @registry, number: '3.0.0')
-    other = @registry.packages.create!(ecosystem: 'cargo', name: 'serde', repo_metadata: { tags: [{ name: '1.0.0' }] })
+    other = @registry.packages.create!(ecosystem: 'cargo', name: 'serde')
+    store_tags(other, [{ name: '1.0.0' }])
     other.versions.create!(registry: @registry, number: '1.0.0')
     other.versions.create!(registry: @registry, number: '2.0.0')
 
@@ -477,9 +473,10 @@ class ApiV1VersionsControllerTest < ActionDispatch::IntegrationTest
   test 'recent versions load only matching tags per package and preserve the first match' do
     first = { 'name' => 'v1.0.0', 'commit' => { 'sha' => 'abc123' } }
     second = { 'name' => '2.0.0', 'html_url' => 'https://example.org/tag/2' }
-    @package.update_columns(repo_metadata: { 'tags' => [first, { 'name' => '1.0.0' }, second, { 'name' => '3.0.0' }] })
+    store_tags(@package, [first, { 'name' => '1.0.0' }, second, { 'name' => '3.0.0' }])
     @package.versions.create!(number: 'v2.0.0', registry: @registry)
-    other = @registry.packages.create!(name: 'other', ecosystem: 'cargo', repo_metadata: { 'tags' => [first] })
+    other = @registry.packages.create!(name: 'other', ecosystem: 'cargo')
+    store_tags(other, [first])
     other.versions.create!(number: '3.0.0', registry: @registry)
 
     get versions_api_v1_registry_path(@registry)
@@ -488,8 +485,6 @@ class ApiV1VersionsControllerTest < ActionDispatch::IntegrationTest
     assert_equal({ '1.0.0' => first, 'v2.0.0' => second, '3.0.0' => nil }, tags)
     packages = assigns(:versions).map(&:package).index_by(&:id)
     refute packages.fetch(@package.id).has_attribute?(:repo_metadata)
-    assert_equal %w[v1.0.0 1.0.0 2.0.0], packages.fetch(@package.id).recent_tags.pluck('name')
-    assert_empty Array(packages.fetch(other.id).recent_tags)
   end
 
   test 'recent versions ignore missing or non-array repository tags' do
@@ -504,7 +499,7 @@ class ApiV1VersionsControllerTest < ActionDispatch::IntegrationTest
   test 'recent versions skip malformed tags and strip only one v prefix' do
     @version.update_columns(number: 'vv1.0')
     tag = { 'name' => 'vv1.0', 'sha' => 'abc123' }
-    @package.update_columns(repo_metadata: { tags: [nil, 'broken', {}, { name: 42 }, { name: 'v1.0' }, tag] })
+    store_tags(@package, [nil, 'broken', {}, { name: 42 }, { name: 'v1.0' }, tag])
 
     get versions_api_v1_registry_path(@registry)
     assert_response :success

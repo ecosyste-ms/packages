@@ -7,7 +7,7 @@ class RepositoryIdBackfillTest < ActiveSupport::TestCase
       File.write(path, JSON.generate(after: 250, upper: 750))
       runner = RepositoryIdBackfill.new(path)
       runner.stubs(:sleep)
-      runner.expects(:link).with(250, 500).times(3)
+      runner.expects(:process_range).with(250, 500).times(3)
         .raises(ActiveRecord::LockWaitTimeout).then.raises(ActiveRecord::Deadlocked).then.returns(1)
 
       capture_io { runner.run(max_batches: 1) }
@@ -21,7 +21,7 @@ class RepositoryIdBackfillTest < ActiveSupport::TestCase
       File.write(path, JSON.generate(after: 250, upper: 500))
       runner = RepositoryIdBackfill.new(path)
       runner.stubs(:sleep)
-      runner.expects(:link).with(250, 500).times(6).raises(ActiveRecord::LockWaitTimeout)
+      runner.expects(:process_range).with(250, 500).times(6).raises(ActiveRecord::LockWaitTimeout)
 
       assert_raises(ActiveRecord::LockWaitTimeout) { capture_io { runner.run } }
       assert_equal 250, JSON.parse(File.read(path)).fetch("after")

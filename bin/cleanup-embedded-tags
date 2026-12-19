@@ -1,0 +1,11 @@
+#!/usr/bin/env ruby
+abort "usage: bin/cleanup-embedded-tags CHECKPOINT [MAX_BATCHES]" unless ARGV.size.between?(1, 2)
+
+require_relative "../config/environment"
+
+STDOUT.sync = true
+EmbeddedTagCleanup.new(ARGV.first).run(
+  batch_size: Integer(ENV.fetch("BATCH_SIZE", "250")),
+  delay: Float(ENV.fetch("BATCH_DELAY", "0.1")),
+  max_batches: ARGV[1] && Integer(ARGV[1])
+)
