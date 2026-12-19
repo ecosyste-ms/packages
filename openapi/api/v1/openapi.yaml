@@ -1656,6 +1656,54 @@ paths:
                 $ref: '#/components/schemas/VersionWithDependencies'
         404:
           description: package not found or no versions available
+  /registries/{registryName}/package_tags/{packageName}:
+    get:
+      summary: List Git tags for a package's repository
+      description: Packages stores up to 1,000 tags per repository. Packages without a linked repository or stored tags return an empty array.
+      operationId: getRegistryPackageTags
+      tags:
+        - packages
+      parameters:
+        - in: path
+          name: registryName
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: packageName
+          required: true
+          description: URL-encode slashes in package names.
+          schema:
+            type: string
+        - in: query
+          name: page
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 1
+        - in: query
+          name: per_page
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+      responses:
+        200:
+          description: Git tags in repository order
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name:
+                      type: string
+                  additionalProperties: true
+        404:
+          description: Unknown registry or package
   /registries/{registryName}/packages/{packageName}/version_numbers:
     get:
       summary: get a list of version numbers for a package from a registry
@@ -2269,6 +2317,9 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Advisory'
+        tags_url:
+          type: string
+          description: Paginated Git tags for the package's repository
         versions_url:
           type: string
         latest_version_url:

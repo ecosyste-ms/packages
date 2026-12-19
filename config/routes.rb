@@ -63,6 +63,8 @@ Rails.application.routes.draw do
           end
         end
 
+        get "package_tags/:package_id", to: "tags#index", as: :package_tags, constraints: { package_id: /.*/ }
+
         resources :packages, constraints: { id: /.*/ }, only: [:index, :show] do
           resources :versions, only: [:index, :show], constraints: { id: /.*/ } do
             member do
