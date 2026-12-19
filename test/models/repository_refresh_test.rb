@@ -25,6 +25,39 @@ class RepositoryRefreshTest < ActiveSupport::TestCase
     assert_equal repository.metadata.merge('tags' => tags), @package.reload.repo_metadata
     assert_equal repository.id, @package.repository_id
     assert_not_nil repository.tags_synced_at
+    assert_equal repository.tags_synced_at, repository.metadata_synced_at
+  end
+
+  test "worker refreshes metadata when tags and owner fail and keeps the same owner's details" do
+    previous = @metadata.merge('owner_record' => { 'login' => 'new' }, 'stargazers_count' => 1)
+    repo = Repository.create!(id: 34, metadata: previous, tags_synced_at: 1.day.ago)
+    repo.tags.create!(position: 0, metadata: { 'name' => 'v1' })
+    @tags.to_return(status: 503)
+    stub_request(:get, 'https://repos.ecosyste.ms/api/v1/hosts/GitHub/owners/new').to_return(status: 503)
+    UpdateRepoMetadataWorker.new.perform(@package.id)
+    assert_equal @metadata.merge('owner_record' => { 'login' => 'new' }), repo.reload.metadata
+    assert_operator repo.metadata_synced_at, :>, repo.tags_synced_at
+    assert_equal ['1'], repo.tags.pluck(:version_number)
+    assert_empty @package.reload.repo_metadata['tags']
+  end
+
+  test "worker discards the previous owner's details after a transfer" do
+    previous = @metadata.merge('owner' => 'old', 'owner_record' => { 'login' => 'old' })
+    repo = Repository.create!(id: 34, metadata: previous)
+    @tags.to_return(status: 503)
+    stub_request(:get, 'https://repos.ecosyste.ms/api/v1/hosts/GitHub/owners/new').to_return(status: 503)
+    UpdateRepoMetadataWorker.new.perform(@package.id)
+    assert_equal @metadata, repo.reload.metadata
+  end
+
+  test "slower successful tags can fill a gap without undoing newer metadata" do
+    newer = @metadata.merge('stargazers_count' => 99)
+    repo = Repository.create!(id: 34, metadata: newer, metadata_synced_at: 1.minute.from_now)
+    @tags.to_return(body: '[{"name":"v1"}]')
+    UpdateRepoMetadataWorker.new.perform(@package.id)
+    assert_equal newer, repo.reload.metadata
+    assert_equal ['1'], repo.tags.pluck(:version_number)
+    assert_operator repo.tags_synced_at, :<, repo.metadata_synced_at
   end
 
   test "failed refresh preserves tags while an empty response clears them" do
@@ -91,6 +124,9 @@ class RepositoryRefreshTest < ActiveSupport::TestCase
     @package.stubs(:fetch_repo_metadata).returns(@metadata.except('host'))
     @package.update_repo_metadata
     assert_not @package.reload.repo_metadata.key?('tags')
-    assert_not Repository.exists?(34)
+    repo = Repository.find(34)
+    assert_equal @metadata.except('host'), repo.metadata
+    assert_not_nil repo.metadata_synced_at
+    assert_nil repo.tags_synced_at
   end
 end

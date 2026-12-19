@@ -48,6 +48,14 @@ class RepositoryTagBackfillTest < ActiveSupport::TestCase
     end
   end
 
+  test "fills missing tags without replacing independently refreshed metadata" do
+    repo = Repository.create!(id: 9, metadata: { "id" => 9, "owner" => "new" }, metadata_synced_at: Time.current)
+    package(9, [{ "name" => "v1" }])
+    run_backfill
+    assert_equal "new", repo.reload.metadata["owner"]
+    assert_equal ["1"], repo.tags.pluck(:version_number)
+  end
+
   test "skips missing identities and malformed tags and protects live syncs" do
     Repository.create!(id: 9, tags_synced_at: Time.current)
     package(9, [{ "name" => "overwritten" }])

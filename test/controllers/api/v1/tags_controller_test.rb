@@ -21,7 +21,7 @@ class ApiV1TagsControllerTest < ActionDispatch::IntegrationTest
     get url, params: {per_page: 1, page: 2}
     assert_equal [@tags.last.merge("related_versions" => [])], response.parsed_body
 
-    Repository.sync_tags({"id" => @repo.id}, [], Time.current)
+    Repository.sync_snapshot({"id" => @repo.id}, [], Time.current)
     get url
     assert_equal [], response.parsed_body
   end
