@@ -223,12 +223,13 @@ module Ecosystem
       namespace = name.split("/", 2).first if name.include?("/")
       identifier = model["_id"].presence if model["_id"].is_a?(String)
       card_data = sanitize_card_data(model["cardData"])
+      tags = sanitize_card_value(Array(model["tags"]))
 
       {
         name: name,
         namespace: namespace,
-        licenses: license_for(card_data, model["tags"]),
-        keywords_array: Array(model["tags"]).reject(&:blank?),
+        licenses: license_for(card_data, tags),
+        keywords_array: tags.reject(&:blank?),
         downloads: model["downloads"],
         downloads_period: "last-month",
         versions: [model],
@@ -322,7 +323,7 @@ module Ecosystem
       sanitize_card_value(card)
     end
 
-    # PostgreSQL rejects NULs anywhere in the card when evaluating metadata indexes.
+    # PostgreSQL rejects NULs in text columns and when evaluating metadata indexes.
     def sanitize_card_value(value)
       case value
       when String
@@ -330,7 +331,7 @@ module Ecosystem
       when Array
         value.map { |item| sanitize_card_value(item) }
       when Hash
-        value.transform_values { |item| sanitize_card_value(item) }
+        value.to_h { |key, item| [sanitize_card_value(key), sanitize_card_value(item)] }
       else
         value
       end

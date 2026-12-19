@@ -200,6 +200,22 @@ class HuggingfaceTest < ActiveSupport::TestCase
     }, package.metadata["card_data"])
   end
 
+  test "sync replaces NULs in model card keys and tags" do
+    @registry.save!
+    model = {
+      id: "example/keys", _id: "model-id", sha: "a" * 40,
+      tags: ["a\u0000b", "license:mit\u0000"],
+      cardData: { "extra\u0000key" => { "nested\u0000" => "value" } }
+    }
+    stub_request(:get, "https://huggingface.co/api/models/example/keys").to_return(body: model.to_json)
+
+    package = @registry.sync_package(model[:id]).reload
+
+    assert_equal({ "extra\uFFFDkey" => { "nested\uFFFD" => "value" } }, package.metadata["card_data"])
+    assert_equal ["a\uFFFDb", "license:mit\uFFFD"], package.keywords_array
+    assert_equal "mit\uFFFD", package.licenses
+  end
+
   test "mapping replaces NULs throughout card data without modifying the response" do
     card = {
       "widget" => [{ "inputs" => { "values" => ["a\u0000b", nil, false, 42] } }],
