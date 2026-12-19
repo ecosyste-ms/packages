@@ -172,12 +172,13 @@ class HuggingfaceTest < ActiveSupport::TestCase
     assert_equal ["pytorch_model.bin"], metadata[:metadata][:files]
   end
 
-  test "sync replaces NULs in model card widget text without changing literal escapes" do
+  test "sync replaces NULs in widget text and sentence arrays without changing literal escapes" do
     @registry.save!
     model = {
       id: "example/widget", _id: "model-id", sha: "a" * 40,
       cardData: { license: "mit", widget: [
         { text: "café\u0000猫\u0000", example_title: "Sample" },
+        { source_sentence: "a\u0000b", sentences: ["ok", "c\u0000d\u0000", "literal \\u0000"] },
         { text: "literal \\u0000" },
         { src: "image.png" }
       ] }
@@ -192,10 +193,47 @@ class HuggingfaceTest < ActiveSupport::TestCase
       "license" => "mit",
       "widget" => [
         { "text" => "café\uFFFD猫\uFFFD", "example_title" => "Sample" },
+        { "source_sentence" => "a\uFFFDb", "sentences" => ["ok", "c\uFFFDd\uFFFD", "literal \\u0000"] },
         { "text" => "literal \\u0000" },
         { "src" => "image.png" }
       ]
     }, package.metadata["card_data"])
+  end
+
+  test "sync replaces NULs in model card keys and tags" do
+    @registry.save!
+    model = {
+      id: "example/keys", _id: "model-id", sha: "a" * 40,
+      tags: ["a\u0000b", "license:mit\u0000"],
+      cardData: { "extra\u0000key" => { "nested\u0000" => "value" } }
+    }
+    stub_request(:get, "https://huggingface.co/api/models/example/keys").to_return(body: model.to_json)
+
+    package = @registry.sync_package(model[:id]).reload
+
+    assert_equal({ "extra\uFFFDkey" => { "nested\uFFFD" => "value" } }, package.metadata["card_data"])
+    assert_equal ["a\uFFFDb", "license:mit\uFFFD"], package.keywords_array
+    assert_equal "mit\uFFFD", package.licenses
+  end
+
+  test "mapping replaces NULs throughout card data without modifying the response" do
+    card = {
+      "widget" => [{ "inputs" => { "values" => ["a\u0000b", nil, false, 42] } }],
+      "notes" => "unchanged\u0000",
+      "license" => "custom\u0000license"
+    }
+    model = { "id" => "example/widget", "cardData" => card }
+    original = model.deep_dup
+
+    mapped = @ecosystem.map_package_metadata(model)
+
+    assert_equal original, model
+    assert_equal "custom\uFFFDlicense", mapped[:licenses]
+    assert_equal({
+      "widget" => [{ "inputs" => { "values" => ["a\uFFFDb", nil, false, 42] } }],
+      "notes" => "unchanged\uFFFD",
+      "license" => "custom\uFFFDlicense"
+    }, mapped[:metadata][:card_data])
   end
 
   test "sync stores the model ID separately from the name and revision and retains it across partial responses" do
