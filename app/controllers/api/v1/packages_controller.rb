@@ -15,7 +15,7 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
 
   def render_package_list(records = @packages, etag: nil)
     if params[:compact] == "true"
-      render :compact if stale?(etag: [:compact, etag || records], public: true)
+      render :compact if stale?(etag: [:compact, etag || records], public: true, template: "api/v1/packages/compact")
     elsif etag
       fresh_when(etag: etag, public: true)
     else

@@ -6,6 +6,19 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     @package = @registry.packages.create(ecosystem: 'cargo', name: 'rand', metadata: {foo: 'bar'})
   end
 
+  test 'compact lookup invalidates its ETag when only the compact template changes' do
+    ActionView::Digestor.stubs(:digest).returns('unchanged')
+    ActionView::Digestor.stubs(:digest).with { |opts| opts[:name] == 'api/v1/packages/compact' }.returns('original', 'changed')
+    path = lookup_api_v1_packages_path(name: @package.name, compact: true)
+    get path
+    assert_response :success
+    etag = response.headers.fetch('ETag')
+
+    get path, headers: {'If-None-Match' => etag}
+    assert_response :success
+    refute_equal etag, response.headers.fetch('ETag')
+  end
+
   test 'compact lookup preserves identifiers and fallback licenses without the full documents' do
     @package.update!(repository_url: 'https://github.com/rust-random/rand', licenses: "\t",
       repo_metadata: {id: 123, fork: false, license: 'MIT', tags: [{name: 'v1'}]})
