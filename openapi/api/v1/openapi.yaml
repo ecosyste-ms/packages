@@ -2307,6 +2307,7 @@ components:
                 type: string
               example: ["filippo.io/age"]
         repo_metadata:
+          description: Repository metadata excludes Git tags. Follow the package’s top-level tags_url to fetch them.
           type: object
           nullable: true
         repo_metadata_updated_at:

@@ -106,6 +106,6 @@ class Api::V1::VersionsController < Api::V1::ApplicationController
 
     @pagy, @versions = pagy_countless(scope)
     packages = @versions.map(&:package)
-    stale_package_response?(packages, records: [*@versions, *packages])
+    stale_nested_version_response?(packages, records: [*@versions, *packages])
   end
 end

@@ -20,6 +20,6 @@ class Api::V1::KeywordsController < Api::V1::ApplicationController
       end
       @pagy, @packages = pagy_countless(scope)
     end
-    stale_package_response?(@packages)
+    stale?(@packages, public: true)
   end
 end

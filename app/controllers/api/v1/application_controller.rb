@@ -5,7 +5,7 @@ class Api::V1::ApplicationController < ApplicationController
   before_action :reject_deep_pagination
   after_action { pagy_headers_merge(@pagy) if @pagy }
 
-  def stale_package_response?(packages, records: packages, etag: nil)
+  def stale_nested_version_response?(packages, records: nil, etag: nil)
     if ENV["SHARED_PACKAGE_TAGS"] == "true"
       tags = PackageResponseTags.new(packages)
       return false unless stale?(etag: [:shared_package_tags, etag || records, tags.cache_key], public: true)
