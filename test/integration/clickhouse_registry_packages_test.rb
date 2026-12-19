@@ -30,6 +30,14 @@ class ClickhouseRegistryPackagesTest < ActionDispatch::IntegrationTest
       end
   end
 
+  test "compact registry results keep ClickHouse order" do
+    query("downloads ASC").to_return(body: {data: [{id: @b.id}, {id: @a.id}]}.to_json)
+    get @path, params: {sort: "downloads", order: "asc", clickhouse: true, compact: true}
+    assert_equal "clickhouse", response.headers["X-Source"]
+    assert_equal [@b.id, @a.id], response.parsed_body.pluck("id")
+    refute response.parsed_body.first.key?("metadata")
+  end
+
   test "ascending metrics allow deep pages and preserve order, filters and links" do
     query("downloads ASC", limit: 3, offset: 200, updated_after: "2026-01-01 12:00:00.123456")
       .with(body: /critical = true.*updated_at > /m)

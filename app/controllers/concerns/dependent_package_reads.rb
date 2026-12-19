@@ -60,8 +60,8 @@ module DependentPackageReads
     end
   end
 
-  def dependent_records(ids, *associations)
-    by_id = Package.where(id: ids).includes(*associations).index_by(&:id)
+  def dependent_records(ids, scope: Package.includes(:registry))
+    by_id = scope.where(id: ids).index_by(&:id)
     ids.filter_map { |id| by_id[id] }
   end
 end

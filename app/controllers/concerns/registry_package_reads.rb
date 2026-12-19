@@ -36,7 +36,7 @@ module RegistryPackageReads
     else
       ids = page.map { |row| Integer(row.fetch("id")) }
       scope = @registry.packages.where(id: ids)
-      scope = scope.includes(:registry, maintainers: :registry) unless html
+      scope = yield(scope) if block_given?
       by_id = scope.index_by(&:id)
       return unless by_id.size == ids.size
 

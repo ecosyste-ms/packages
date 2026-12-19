@@ -423,6 +423,7 @@ paths:
       tags:
         - packages
       parameters:
+        - $ref: '#/components/parameters/Compact'
         - name: repository_url
           in: query
           description: repository URL, also matching the upstream repository of Debian and Ubuntu packages (metadata.upstream_repository_url)
@@ -481,7 +482,9 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/PackageWithRegistry'
+                  oneOf:
+                    - $ref: '#/components/schemas/PackageWithRegistry'
+                    - $ref: '#/components/schemas/CompactPackage'
         '400':
           description: missing repository_url, purl or name parameter
   /packages/critical:
@@ -756,6 +759,7 @@ paths:
       tags:
         - packages
       parameters:
+        - $ref: '#/components/parameters/Compact'
         - in: path
           name: registryName
           schema:
@@ -820,7 +824,9 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/PackageWithRegistry'
+                  oneOf:
+                    - $ref: '#/components/schemas/PackageWithRegistry'
+                    - $ref: '#/components/schemas/CompactPackage'
   /registries/{registryName}/maintainers:
     get:
       summary: get a list of maintainers from a registry
@@ -1061,6 +1067,7 @@ paths:
       tags:
         - packages
       parameters:
+        - $ref: '#/components/parameters/Compact'
         - in: path
           name: registryName
           schema:
@@ -1147,7 +1154,9 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/Package'
+                  oneOf:
+                    - $ref: '#/components/schemas/Package'
+                    - $ref: '#/components/schemas/CompactPackage'
   /registries/{registryName}/package_names:
     get:
       summary: get a list of package names from a registry
@@ -1386,6 +1395,7 @@ paths:
       tags:
         - packages
       parameters:
+        - $ref: '#/components/parameters/Compact'
         - in: path
           name: registryName
           schema:
@@ -1471,7 +1481,9 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/Package'
+                  oneOf:
+                    - $ref: '#/components/schemas/Package'
+                    - $ref: '#/components/schemas/CompactPackage'
   /registries/{registryName}/packages/{packageName}/codemeta:
     get:
       summary: get CodeMeta metadata for a package
@@ -1540,6 +1552,7 @@ paths:
       tags:
         - packages
       parameters:
+        - $ref: '#/components/parameters/Compact'
         - in: path
           name: registryName
           schema:
@@ -1612,7 +1625,9 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/Package'
+                  oneOf:
+                    - $ref: '#/components/schemas/Package'
+                    - $ref: '#/components/schemas/CompactPackage'
   /registries/{registryName}/packages/{packageName}/latest_version:
     get:
       summary: get the latest version of a package
@@ -1928,6 +1943,14 @@ paths:
                 items:
                   $ref: '#/components/schemas/Dependency'
 components:
+  parameters:
+    Compact:
+      name: compact
+      in: query
+      description: Set to true to return CompactPackage records. The default returns full package records with the same ordering and pagination.
+      schema:
+        type: boolean
+        default: false
   schemas:
     SearchCounts:
       type: object
@@ -1999,6 +2022,98 @@ components:
           type: string
         purl_type:
           type: string
+    CompactPackage:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - updated_at
+        - name
+        - ecosystem
+        - registry
+        - description
+        - latest_release_number
+        - latest_release_published_at
+        - repository_url
+        - repo_metadata
+        - dependent_packages_count
+        - dependent_repos_count
+        - downloads
+        - downloads_period
+        - licenses
+        - status
+        - critical
+        - purl
+        - package_url
+      properties:
+        updated_at:
+          type: string
+          format: date-time
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        ecosystem:
+          type: string
+        registry:
+          type: object
+          required: [name]
+          properties:
+            name:
+              type: string
+        description:
+          type: string
+          nullable: true
+        latest_release_number:
+          type: string
+          nullable: true
+        latest_release_published_at:
+          type: string
+          format: date-time
+          nullable: true
+        repository_url:
+          type: string
+          nullable: true
+        repo_metadata:
+          type: object
+          required: [id, fork]
+          properties:
+            id:
+              type: integer
+              format: int64
+              nullable: true
+            fork:
+              type: boolean
+              nullable: true
+        dependent_packages_count:
+          type: integer
+          nullable: true
+        dependent_repos_count:
+          type: integer
+          nullable: true
+        downloads:
+          type: integer
+          format: int64
+          nullable: true
+        downloads_period:
+          type: string
+          nullable: true
+        licenses:
+          type: string
+          nullable: true
+        status:
+          type: string
+          nullable: true
+        critical:
+          type: boolean
+          nullable: true
+        purl:
+          type: string
+          nullable: true
+        package_url:
+          type: string
+          format: uri
     Package:
       required:
         - id

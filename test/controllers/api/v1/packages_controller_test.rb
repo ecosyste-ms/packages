@@ -6,6 +6,63 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     @package = @registry.packages.create(ecosystem: 'cargo', name: 'rand', metadata: {foo: 'bar'})
   end
 
+  test 'compact lookup preserves identifiers and fallback licenses without the full documents' do
+    @package.update!(repository_url: 'https://github.com/rust-random/rand', licenses: "\t",
+      repo_metadata: {id: 123, fork: false, license: 'MIT', tags: [{name: 'v1'}]})
+    path = lookup_api_v1_packages_path(repository_url: @package.repository_url)
+    get path
+    full = response.parsed_body.first
+    etag = response.headers['ETag']
+    assert_equal 'v1', full.dig('repo_metadata', 'tags', 0, 'name')
+
+    assert_no_queries_match(/FROM "(maintainerships|maintainers)"/) do
+      get path, params: {compact: true}, headers: {'If-None-Match' => etag}
+    end
+    assert_response :success
+    compact = response.parsed_body.first
+    assert_equal full.slice(*compact.keys.excluding('registry', 'repo_metadata', 'package_url')),
+      compact.except('registry', 'repo_metadata', 'package_url')
+    assert_equal 'MIT', compact.fetch('licenses')
+    assert_equal({'name' => @registry.name}, compact.fetch('registry'))
+    assert_equal({'id' => 123, 'fork' => false}, compact.fetch('repo_metadata'))
+    assert_equal api_v1_registry_package_url(@registry, @package), compact.fetch('package_url')
+    assert_empty compact.keys & %w[metadata issue_metadata advisories maintainers]
+    compact_etag = response.headers['ETag']
+    get path, params: {compact: true}, headers: {'If-None-Match' => compact_etag}
+    assert_response :not_modified
+    get path, params: {compact: false}, headers: {'If-None-Match' => compact_etag}
+    assert_response :success
+    assert_equal full, response.parsed_body.first
+  end
+
+  test 'compact registry lookup and lists keep architecture qualifiers and missing repository fields' do
+    registry = Registry.create!(name: 'alpine.example', url: 'https://alpine.example', ecosystem: 'alpine')
+    package = registry.packages.create!(name: 'curl', ecosystem: 'alpine', metadata: {architecture: 'aarch64'}, repo_metadata: nil)
+    assert_includes package.purl, 'arch=aarch64'
+    [lookup_api_v1_registry_path(id: registry.name, name: package.name), api_v1_registry_packages_path(registry)].each do |path|
+      get path, params: {compact: true}
+      assert_response :success
+      result = response.parsed_body.first
+      assert_equal package.purl, result.fetch('purl')
+      assert_equal({'id' => nil, 'fork' => nil}, result.fetch('repo_metadata'))
+      refute result.key?('metadata')
+    end
+  end
+
+  test 'compact related and dependent lists include IDs for graph traversal' do
+    @package.update!(repository_url: 'https://github.com/rust-random/rand')
+    dependent = @registry.packages.create!(name: 'rand-core', ecosystem: 'cargo', repository_url: @package.repository_url)
+    version = dependent.versions.create!(number: '1.0', latest: true)
+    version.dependencies.create!(package: @package, package_name: @package.name, ecosystem: 'cargo', requirements: '*', kind: 'runtime')
+    [related_packages_api_v1_registry_package_path(@registry, @package),
+     dependent_packages_api_v1_registry_package_path(@registry, @package)].each do |path|
+      get path, params: {compact: true, clickhouse: false}
+      assert_response :success
+      assert_equal [dependent.id], response.parsed_body.pluck('id')
+      refute response.parsed_body.first.key?('metadata')
+    end
+  end
+
   test 'bulk lookup keeps registry metadata and links separate across registries' do
     mirror = Registry.create!(name: 'cargo mirror', url: 'https://mirror.example.org', ecosystem: 'cargo', metadata: { 'mirror' => true })
     mirror.packages.create!(ecosystem: 'cargo', name: 'example')
@@ -1553,6 +1610,11 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
 
     names = Oj.load(@response.body).map { |p| p['name'] }
     assert_equal ['dep-two', 'dep-one'], names
+
+    get dependent_packages_api_v1_registry_package_path(registry_id: @registry.name, id: @package.name, sort: 'downloads', order: 'desc', per_page: 2, compact: true)
+    assert_equal 'top_dependent_packages', response.headers['X-Source']
+    assert_equal names, response.parsed_body.pluck('name')
+    refute response.parsed_body.first.key?('metadata')
   end
 
   test 'dependent_packages cache paginates within cached ids' do
