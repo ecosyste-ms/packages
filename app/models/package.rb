@@ -800,8 +800,14 @@ class Package < ApplicationRecord
     false
   end
 
+  attr_writer :response_tags
+
+  def response_repo_metadata
+    @response_tags ? repo_metadata.merge("tags" => @response_tags) : repo_metadata
+  end
+
   def each_version_tag
-    tags = has_attribute?(:recent_tags) ? recent_tags : repo_metadata && repo_metadata['tags']
+    tags = has_attribute?(:recent_tags) ? recent_tags : @response_tags || (repo_metadata && repo_metadata['tags'])
     return unless tags.is_a?(Array)
 
     tags.each do |tag|

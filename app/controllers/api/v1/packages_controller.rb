@@ -16,10 +16,8 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
   def render_package_list(records = @packages, etag: nil)
     if params[:compact] == "true"
       render :compact if stale?(etag: [:compact, etag || records], public: true, template: "api/v1/packages/compact")
-    elsif etag
-      fresh_when(etag: etag, public: true)
     else
-      fresh_when(records, public: true)
+      stale_package_response?(@packages, records: records, etag: etag)
     end
   end
 
@@ -63,7 +61,7 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
     end
 
     @pagy, @packages = pagy_countless(scope.includes(:registry, {maintainers: :registry}))
-    if stale?(@packages, public: true)
+    if stale_package_response?(@packages)
       render :index
     end
   end
@@ -81,7 +79,7 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
     end
 
     @pagy, @packages = pagy_countless(scope)
-    if stale?(@packages, public: true)
+    if stale_package_response?(@packages)
       render :critical_sole_maintainers
     end
   end
@@ -185,6 +183,7 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
     end
     @packages = @packages.includes(:registry, {maintainers: :registry})
     @packages = @packages.where(ecosystem: params[:ecosystem]) if params[:ecosystem].present?
+    PackageResponseTags.new(@packages).load if ENV["SHARED_PACKAGE_TAGS"] == "true"
   end
 
   def names
@@ -219,7 +218,7 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
   def show
     @registry = Registry.find_by_name!(params[:registry_id])
     @package = find_package_with_normalization!(@registry, params[:id])
-    fresh_when @package, public: true
+    stale_package_response?([@package], records: @package)
   end
 
   def dependent_packages
