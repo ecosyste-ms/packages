@@ -1,6 +1,33 @@
 require "test_helper"
 
 class RepositoryIdBackfillTest < ActiveSupport::TestCase
+  test "retries the same range after lock conflicts and counts only successful batches" do
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "ids.json")
+      File.write(path, JSON.generate(after: 250, upper: 750))
+      runner = RepositoryIdBackfill.new(path)
+      runner.stubs(:sleep)
+      runner.expects(:link).with(250, 500).times(3)
+        .raises(ActiveRecord::LockWaitTimeout).then.raises(ActiveRecord::Deadlocked).then.returns(1)
+
+      capture_io { runner.run(max_batches: 1) }
+      assert_equal 500, JSON.parse(File.read(path)).fetch("after")
+    end
+  end
+
+  test "leaves the checkpoint unchanged when lock retries run out" do
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "ids.json")
+      File.write(path, JSON.generate(after: 250, upper: 500))
+      runner = RepositoryIdBackfill.new(path)
+      runner.stubs(:sleep)
+      runner.expects(:link).with(250, 500).times(6).raises(ActiveRecord::LockWaitTimeout)
+
+      assert_raises(ActiveRecord::LockWaitTimeout) { capture_io { runner.run } }
+      assert_equal 250, JSON.parse(File.read(path)).fetch("after")
+    end
+  end
+
   test "resumes within the original range and skips invalid IDs and linked packages" do
     Dir.mktmpdir do |dir|
       path = File.join(dir, "ids.json")

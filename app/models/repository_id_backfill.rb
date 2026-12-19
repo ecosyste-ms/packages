@@ -19,7 +19,7 @@ class RepositoryIdBackfill
       batches = 0
       while state.fetch("after") < upper
         high = [state["after"] + batch_size, upper].min
-        count = link(state["after"], high)
+        count = link_with_retries(state["after"], high)
         state["after"] = high
         File.write("#{@checkpoint}.tmp", JSON.generate(state), perm: 0600)
         File.rename("#{@checkpoint}.tmp", @checkpoint)
@@ -28,6 +28,20 @@ class RepositoryIdBackfill
         break if batches == max_batches
         sleep delay if delay.positive? && high < upper
       end
+    end
+  end
+
+  def link_with_retries(low, high)
+    delays = [1, 2, 4, 8, 16]
+    begin
+      link(low, high)
+    rescue ActiveRecord::LockWaitTimeout, ActiveRecord::Deadlocked => error
+      delay = delays.shift
+      raise unless delay
+
+      warn "#{error.class} on packages #{low + 1}..#{high}, retrying in #{delay}s"
+      sleep delay
+      retry
     end
   end
 
