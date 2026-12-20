@@ -388,10 +388,12 @@ class Registry < ApplicationRecord
         new_versions << version.merge(package_id: package.id, registry_id: id, created_at: Time.now, updated_at: Time.now) unless existing_version_numbers.find { |v| v == version.with_indifferent_access[:number].to_s && version.with_indifferent_access[:status].nil? }
       end
 
+      maven_central = ecosystem_instance.is_a?(Ecosystem::Maven) && ecosystem_instance.is_maven_central?
       if new_versions.any?
         new_versions.uniq! { |v| v.with_indifferent_access[:number].to_s }
 
         new_versions.each_slice(100) do |s|
+          ecosystem_instance.mark_dependencies_pending(s) if maven_central
           Version.upsert_all(s, unique_by: [:package_id, :number], update_only: s.first.keys.map(&:to_s) - %w[package_id number created_at])
         end
 
@@ -403,7 +405,7 @@ class Registry < ApplicationRecord
         end
       end
 
-      if ecosystem_instance.is_a?(Ecosystem::Maven) && ecosystem_instance.is_maven_central?
+      if maven_central
         ecosystem_instance.sync_central_dependencies(package, package_metadata, new_versions: new_versions.any?)
       elsif new_versions.any?
         all_deps = []

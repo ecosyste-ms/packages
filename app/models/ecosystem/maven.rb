@@ -346,8 +346,19 @@ module Ecosystem
 
     DEPENDENCY_RETRY_KEY = "maven_dependency_retry".freeze
 
-    # Version rows are committed before we fetch their dependencies. On a
-    # retry the release list can be unchanged, so remember failed POMs explicitly.
+    # Persist the marker in the version upsert itself. A worker can stop before
+    # the dependency phase, leaving no new releases to discover on retry.
+    def mark_dependencies_pending(versions)
+      versions.each { |version| (version[:metadata] ||= {})[DEPENDENCY_RETRY_KEY] = true }
+    end
+
+    # Package#update_versions refreshes metadata without processing dependencies.
+    def merge_version_metadata(existing_metadata, new_metadata)
+      return super unless is_maven_central? && existing_metadata&.dig(DEPENDENCY_RETRY_KEY)
+
+      new_metadata.to_h.merge(DEPENDENCY_RETRY_KEY => true)
+    end
+
     def sync_central_dependencies(package, package_metadata, new_versions:)
       versions = if new_versions
         package.versions.where.missing(:dependencies)
@@ -827,6 +838,7 @@ module Ecosystem
         versions = Version.where(id: results.keys).select(:id, :metadata).order(:id).lock.to_a
         populated = Dependency.where(version_id: results.keys).distinct.pluck(:version_id).to_set
         rows = []
+        completed = []
         versions.each do |version|
           deps = results.fetch(version.id)
           metadata = version.metadata.to_h
@@ -834,7 +846,7 @@ module Ecosystem
             version.update_columns(metadata: metadata.merge(DEPENDENCY_RETRY_KEY => true)) unless metadata[DEPENDENCY_RETRY_KEY]
             next
           end
-          version.update_columns(metadata: metadata.except(DEPENDENCY_RETRY_KEY)) if metadata.key?(DEPENDENCY_RETRY_KEY)
+          completed << version.id if metadata.key?(DEPENDENCY_RETRY_KEY)
           next if populated.include?(version.id)
 
           deps.each do |dep|
@@ -846,6 +858,9 @@ module Ecosystem
           end
         end
         Dependency.insert_all(rows) if rows.any?
+        if completed.any?
+          Version.where(id: completed).update_all(["metadata = (metadata::jsonb - ?)::json", DEPENDENCY_RETRY_KEY])
+        end
       end
     end
 

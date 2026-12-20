@@ -94,7 +94,7 @@ The first run reads the full index. Later runs use the registry's `sync_missing_
 
 For a duplicate enqueue, the importer matches the locked job ID, registry and name against scheduled, retrying, queued or running work. It stages unresolved IDs in the temporary database and checks them together once per affected chunk. If the job cannot be confirmed, the checkpoint stays in place for a later replay.
 
-The missing-package task renews its lock during long imports. Sidekiq retries transient failures on Central index jobs up to five times. When a dependency POM fails after versions have been written, the affected version carries a `maven_dependency_retry` flag in its metadata. A retry with no new releases revisits only flagged versions. Successful reads clear the flag, including POMs with no dependencies.
+The missing-package task renews its lock during long imports. Sidekiq retries transient failures on Central index jobs up to five times. Each new Central version is saved with a `maven_dependency_retry` flag in its metadata. This lets a retry resume even if the worker stops before processing dependencies. A transient POM failure on an older version also sets the flag. With no new releases, retries revisit only flagged versions. Each batch clears its flags in the same transaction that saves the dependencies, including for POMs with no dependencies.
 
 Exhausted Maven retries go to Sidekiq's dead set and the death handler reports the failure once to AppSignal. After the upstream recovers, retry the affected job from the dead set. A checkpoint does not certify that all its packages were imported.
 

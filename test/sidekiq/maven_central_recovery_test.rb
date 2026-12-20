@@ -9,14 +9,48 @@ class MavenCentralRecoveryTest < ActiveSupport::TestCase
     @name = "org.example:demo"
   end
 
+  test "retrying after a version commit recovers dependencies without another release" do
+    stub_two_releases
+    stub_request(:get, "#{@base}/1.0/demo-1.0.pom").to_return(body: pom("1.0"))
+    stub_request(:get, "#{@base}/2.0/demo-2.0.pom").to_return(body: "<project><version>2.0</version></project>")
+
+    # Interrupt the first sync after the version upsert, before any dependency work.
+    @registry.ecosystem_instance.expects(:sync_central_dependencies).raises(ActiveRecord::ConnectionNotEstablished)
+    assert_raises(ActiveRecord::ConnectionNotEstablished) { @registry.sync_package(@name) }
+    package = @registry.packages.find_by!(name: @name)
+    first, second = package.versions.order(:number).to_a
+    assert_nil package.last_synced_at
+    assert first.metadata["maven_dependency_retry"]
+    assert second.metadata["maven_dependency_retry"]
+    assert_empty first.dependencies
+
+    SyncPackageWorker.new.perform(@registry.id, @name)
+    assert_equal ["org.example:required"], first.dependencies.reload.pluck(:package_name)
+    assert_empty second.dependencies.reload
+    [first, second].each do |version|
+      expected = version.metadata.except("maven_dependency_retry")
+      assert_equal expected, version.reload.metadata
+    end
+    assert_not_nil package.reload.last_synced_at
+  end
+
+  test "a version metadata refresh preserves pending work without marking completed versions" do
+    package = @registry.packages.create!(name: @name, ecosystem: "maven")
+    pending = package.versions.create!(number: "1.0", registry: @registry, metadata: { "maven_dependency_retry" => true })
+    complete = package.versions.create!(number: "2.0", registry: @registry)
+    adapter = package.registry.ecosystem_instance
+    adapter.stubs(:package_metadata).returns({ name: @name, versions: %w[1.0 2.0] })
+    adapter.stubs(:versions_metadata).returns(%w[1.0 2.0].map { |n| { number: n, metadata: { packaging: "jar" } } })
+
+    package.update_versions
+    assert_equal({ "packaging" => "jar", "maven_dependency_retry" => true }, pending.reload.metadata)
+    assert_equal({ "packaging" => "jar" }, complete.reload.metadata)
+  end
+
   test "a failed historical POM retries without a new version and leaves successful dependencies alone" do
     package = @registry.packages.create!(name: @name, ecosystem: "maven", namespace: "org.example")
     old = package.versions.create!(number: "1.0", registry: @registry, metadata: { "keep" => true })
-    stub_request(:get, "#{@base}/maven-metadata.xml").to_return(body:
-      "<metadata><versioning><versions><version>1.0</version><version>2.0</version></versions></versioning></metadata>")
-    stub_request(:head, "#{@base}/maven-metadata.xml").to_return(status: 200)
-    stub_request(:get, /\.jar\.sha1$/).to_return(status: 404)
-    stub_request(:get, "#{@registry.url}/org/example/").to_return(body: "<html></html>")
+    stub_two_releases
     historical = stub_request(:get, "#{@base}/1.0/demo-1.0.pom").to_return(
       { status: 503 }, { status: 200, body: pom("1.0") })
     stub_request(:get, "#{@base}/2.0/demo-2.0.pom").to_return(body: pom("2.0"))
@@ -117,6 +151,14 @@ class MavenCentralRecoveryTest < ActiveSupport::TestCase
   end
 
   private
+
+  def stub_two_releases
+    stub_request(:get, "#{@base}/maven-metadata.xml").to_return(body:
+      "<metadata><versioning><versions><version>1.0</version><version>2.0</version></versions></versioning></metadata>")
+    stub_request(:head, "#{@base}/maven-metadata.xml").to_return(status: 200)
+    stub_request(:get, /\.jar\.sha1$/).to_return(status: 404)
+    stub_request(:get, "#{@registry.url}/org/example/").to_return(body: "<html></html>")
+  end
 
   def pom(version)
     <<~XML
