@@ -34,6 +34,18 @@ RUN curl -fsSL "https://github.com/git-pkgs/pom/releases/download/v${POM_VERSION
     | tar -xz -C /usr/local/bin pom \
  && pom -version
 
+ARG NEXUS_VERSION=0.1.2
+RUN case "$TARGETARCH" in \
+      amd64) sha=bfc13aae690f91918cd61bfcdbe2254ae2860844615cc7e87d6a9a80ed4c6f38 ;; \
+      arm64) sha=498dccb402c4a23c54828b4e3fbefdc7f35f3315a36a4db457e4d6d2ffeb3990 ;; \
+      *) exit 1 ;; \
+    esac \
+ && curl -fsSL -o /tmp/nexus.tar.gz "https://github.com/git-pkgs/nexus/releases/download/v${NEXUS_VERSION}/nexus_${NEXUS_VERSION}_${TARGETOS}_${TARGETARCH}.tar.gz" \
+ && echo "$sha  /tmp/nexus.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/nexus.tar.gz -C /usr/local/bin nexus \
+ && rm /tmp/nexus.tar.gz \
+ && nexus sync -h
+
 # Will invalidate cache as soon as the Gemfile changes
 COPY Gemfile Gemfile.lock $APP_ROOT/
 

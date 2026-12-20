@@ -13,7 +13,7 @@ The primary mechanism. Each ecosystem class implements `recently_updated_package
 - **npm** combines the registry's RSS feed (`/-/rss?descending=true&limit=50`) with a dedicated `npm.ecosyste.ms/recent` endpoint that returns up to 200 names. ([`Ecosystem::Npm#recently_updated_package_names`](../app/models/ecosystem/npm.rb#L56))
 - **PyPI** parses `rss/updates.xml` and `rss/packages.xml` for updated and newly published packages. ([`Ecosystem::Pypi#recently_updated_package_names`](../app/models/ecosystem/pypi.rb#L45))
 - **RubyGems** hits the `activity/just_updated.json` and `activity/latest.json` API endpoints. ([`Ecosystem::Rubygems#recently_updated_package_names`](../app/models/ecosystem/rubygems.rb#L38))
-- **Maven** combines Sonatype's search API with a Libraries.io recent updates feed (or, for non-Maven Central registries, an archetype catalog). ([`Ecosystem::Maven#recently_updated_package_names`](../app/models/ecosystem/maven.rb#L66))
+- **Maven** polls Sonatype for recent Central releases. Other Maven registries can opt into their archetype catalog with `archetype_catalog` in registry metadata.
 - **Go** polls the [Go module index](https://index.golang.org/) from a separate `sync_recent_packages_cursor` in registry metadata. The first poll looks back one scheduling period. Later polls resume after the last queued batch, including new versions of known modules. The cursor tracks discovery progress. It does not verify that workers have fetched every dependency.
 - Other registries use similar approaches: RSS feeds, changelog APIs, git commit diffs, or API search endpoints sorted by update time.
 
@@ -82,9 +82,15 @@ Polling and pings handle most updates, but packages can still fall behind. Sever
 | Every 20 min | `packages:sync_worst_one_percent` | [`Registry.sync_worst_one_percent`](../app/models/registry.rb) -- finds the registry with the highest [`outdated_percentage`](../app/models/registry.rb) and syncs a batch of its outdated packages at random, capped at that registry's throttle budget |
 | Hourly | `packages:sync_batch_registries_outdated` | [`Registry.sync_in_batches_outdated`](../app/models/registry.rb) -- for batch-sync registries (deb, conda, vcpkg, alpine, nixpkgs, bower, julia, adelie, postmarketos), syncs a batch of outdated packages each |
 | Hourly | `packages:sync_outdated_docker` | a random batch of [outdated](../app/models/package.rb) Docker packages |
-| Daily (midnight) | `packages:sync_missing` | [`Registry.sync_all_missing_packages_async`](../app/models/registry.rb) -- compares each registry's full package list against the database and syncs anything missing, capped per registry |
+| Daily (midnight) | `packages:sync_missing` | [`Registry.sync_all_missing_packages_async`](../app/models/registry.rb) compares registry listings with the database. The default path caps missing names per registry. Some registries use incremental discovery. |
 
 A package is considered ["outdated"](../app/models/package.rb) when `last_synced_at` is older than one month. Batch sizes for each sweep are set in the linked methods and tuned against the per-registry throttle budgets described in [throttling.md](throttling.md), so they change as rate limits change.
+
+### Maven Central missing packages
+
+The daily `packages:sync_missing` task runs [`nexus sync`](https://github.com/git-pkgs/nexus) against the configured Central URL. Docker includes the CLI. For a non-Docker scheduler, install the same release on `PATH` and provide writable temporary storage for a transient SQLite table of distinct `groupId:artifactId` names.
+
+The first run reads the full index. Later runs use the registry's `sync_missing_packages_cursor` for incremental chunks. After each verified chunk, the importer checks names in batches of 1,000 and queues only missing packages at the registry's rate. A failed chunk is retried from the last saved checkpoint and can replay jobs. The cursor records discovery and enqueueing only. Existing packages, historical versions and dependencies are outside this sweep.
 
 ## Sync throttling
 

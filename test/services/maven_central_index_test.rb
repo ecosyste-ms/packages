@@ -1,0 +1,166 @@
+require "test_helper"
+
+class MavenCentralIndexTest < ActiveSupport::TestCase
+  setup do
+    @registry = Registry.create!(name: "repo1.maven.org", ecosystem: "maven",
+      url: "https://maven-central.storage-download.googleapis.com/maven2")
+    SyncPackageWorker.clear
+  end
+
+  teardown { SyncPackageWorker.clear }
+
+  test "the scheduled scan discovers ordinary Central artifacts only once and only in this registry" do
+    @registry.packages.create!(name: "org.example:known", ecosystem: "maven")
+    other = Registry.create!(name: "other", ecosystem: "maven", url: "https://example.org/releases")
+    other.packages.create!(name: "org.example:ordinary", ecosystem: "maven")
+    nexus([add("ordinary"), add("known", "2"), add("ordinary", "2"),
+      add("gone").merge(type: "remove"), checkpoint(1)])
+
+    assert_equal 1, @registry.sync_missing_packages_async
+    assert_equal [[@registry.id, "org.example:ordinary"]], SyncPackageWorker.jobs.pluck("args")
+    assert_equal cursor(1), saved_cursor
+  end
+
+  test "opted-in non-Central registries still scan their archetype catalog" do
+    @registry.update!(url: "https://example.org/releases", metadata: { "archetype_catalog" => true })
+    stub_request(:get, "#{@registry.url}/archetype-catalog.xml").to_return(body: file_fixture("maven/archetype-catalog.xml"))
+    Open3.expects(:popen2).never
+    @registry.sync_missing_packages_async
+    assert_equal [[@registry.id, "am.ik.archetype:elm-spring-boot-blank-archetype"]], SyncPackageWorker.jobs.pluck("args")
+    assert_nil saved_cursor
+  end
+
+  test "batches beyond the default cap respect the rate limit without dropping names" do
+    @registry.update!(rate_limit: 1)
+    count = Registry::MISSING_PACKAGE_NAMES_LIMIT + 1
+    nexus(Array.new(count) { |i| add("item-#{i}") } + [add("item-0"), checkpoint(1)])
+    freeze_time do
+      assert_equal count, @registry.sync_missing_packages_async
+      jobs = SyncPackageWorker.jobs
+      assert_equal count, jobs.map { |job| job["args"] }.uniq.size
+      assert_equal Time.current.to_f + count, jobs.last.fetch("at")
+    end
+    assert_equal cursor(1), saved_cursor
+  end
+
+  test "incremental chunks resume with the complete cursor, deduplicate names and preserve unrelated metadata" do
+    @registry.update!(metadata: { "sync_missing_packages_cursor" => cursor(1) })
+    index = MavenCentralIndex.new(@registry)
+    Registry.find(@registry.id).update!(metadata: @registry.metadata.merge("other" => true))
+    nexus([add("first"), checkpoint(2), add("first", "2"), add("second"), checkpoint(3)], from: cursor(1))
+
+    assert_equal 2, index.sync
+    assert_equal %w[org.example:first org.example:second], SyncPackageWorker.jobs.map { |job| job["args"].last }
+    assert_equal cursor(3), saved_cursor
+    assert @registry.metadata["other"]
+    nexus([], from: cursor(3), mode: "current")
+    assert_equal 0, @registry.sync_missing_packages_async
+  end
+
+  test "a truncated second chunk keeps the verified checkpoint and retries only the uncommitted chunk" do
+    @registry.update!(metadata: { "sync_missing_packages_cursor" => cursor(1) })
+    nexus([add("first"), checkpoint(2), add("partial")], from: cursor(1), success: false)
+    assert_raises(RuntimeError) { MavenCentralIndex.new(@registry).sync }
+    assert_equal cursor(2), saved_cursor
+    assert_equal [[@registry.id, "org.example:first"]], SyncPackageWorker.jobs.pluck("args")
+
+    nexus([add("partial"), checkpoint(3)], from: cursor(2))
+    assert_equal 1, @registry.sync_missing_packages_async
+    assert_equal cursor(3), saved_cursor
+  end
+
+  test "a failed subprocess cannot silently report a successful current sync" do
+    @registry.update!(metadata: { "sync_missing_packages_cursor" => cursor(1) })
+    nexus([], from: cursor(1), mode: "current", success: false)
+    error = assert_raises(RuntimeError) { MavenCentralIndex.new(@registry).sync }
+    assert_match(/nexus sync failed/, error.message)
+    assert_equal cursor(1), saved_cursor
+  end
+
+  test "a failure in a later batch cannot commit a partial chunk" do
+    events = Array.new(MavenCentralIndex::BATCH_SIZE + 1) { |i| add("item-#{i}") }
+    nexus(events + [checkpoint(1)])
+    SyncPackageWorker.expects(:perform_bulk).twice.returns(Array.new(MavenCentralIndex::BATCH_SIZE, "jid")).then.raises(Redis::CannotConnectError)
+    assert_raises(Redis::CannotConnectError) { MavenCentralIndex.new(@registry).sync }
+    assert_nil saved_cursor
+  end
+
+  test "an incomplete bulk enqueue or Redis failure leaves the previous cursor in place" do
+    @registry.update!(metadata: { "sync_missing_packages_cursor" => cursor(1) })
+    SidekiqUniqueJobs::Lock.expects(:new).returns(stub(locked_jids: []))
+    [nil, ["jid"], ["jid", nil]].each do |response|
+      nexus([add("one"), add("two"), checkpoint(2)], from: cursor(1))
+      SyncPackageWorker.expects(:perform_bulk).returns(response)
+      assert_raises(RuntimeError) { MavenCentralIndex.new(@registry).sync }
+      assert_equal cursor(1), saved_cursor
+    end
+    nexus([add("one"), checkpoint(2)], from: cursor(1))
+    SyncPackageWorker.expects(:perform_bulk).raises(Redis::CannotConnectError)
+    assert_equal 0, @registry.sync_missing_packages_async
+    assert_equal cursor(1), saved_cursor
+  end
+
+  test "replaying a partially enqueued chunk accepts a duplicate with a confirmed lock" do
+    nexus([add("first"), add("second"), checkpoint(1)])
+    SyncPackageWorker.expects(:perform_bulk).returns([nil, "job"])
+    SidekiqUniqueJobs::Lock.expects(:new).returns(stub(locked_jids: ["existing-job"]))
+    assert_equal 1, @registry.sync_missing_packages_async
+    assert_equal cursor(1), saved_cursor
+  end
+
+  test "a stale mirror cannot roll back the cursor even if nexus falls back to a full index" do
+    @registry.update!(metadata: { "sync_missing_packages_cursor" => cursor(3) })
+    nexus([add("old"), checkpoint(2)], from: cursor(3), mode: "full")
+    assert_equal 0, @registry.sync_missing_packages_async
+    assert_equal cursor(3), saved_cursor
+    assert_empty SyncPackageWorker.jobs
+  end
+
+  test "does not enqueue unverified names or commit malformed data" do
+    [[add("new")], [add("new"), checkpoint(1).merge(cursor: {})], [{ type: "unknown" }, checkpoint(1)]].each do |events|
+      nexus(events)
+      assert_equal 0, @registry.sync_missing_packages_async
+      assert_nil saved_cursor
+      assert_empty SyncPackageWorker.jobs
+    end
+  end
+
+  test "a stale process cannot overwrite a newer checkpoint" do
+    index = MavenCentralIndex.new(@registry)
+    Registry.find(@registry.id).update!(metadata: { "sync_missing_packages_cursor" => cursor(3) })
+    nexus([checkpoint(1)])
+    assert_raises(RuntimeError) { index.sync }
+    assert_equal cursor(3), saved_cursor
+  end
+
+  private
+
+  def add(name, version = "1")
+    { type: "add", group_id: "org.example", artifact_id: name, version: version }
+  end
+
+  def cursor(n)
+    { "index_id" => "central", "chain_id" => "chain", "timestamp" => "2026-01-0#{n}T00:00:00Z", "last_incremental" => n }
+  end
+
+  def checkpoint(n)
+    { type: "checkpoint", cursor: cursor(n) }
+  end
+
+  def saved_cursor
+    @registry.reload.metadata["sync_missing_packages_cursor"]
+  end
+
+  def nexus(events, from: nil, mode: from ? "incremental" : "full", success: true)
+    header = { type: "sync", mode: mode, index_id: "central" }
+    stream = StringIO.new([header, *events].map { |record| JSON.generate(record) }.join("\n") + "\n")
+    process = stub(value: stub(success?: success))
+    Open3.expects(:popen2).with do |*args|
+      if from
+        args[0..2] == %w[nexus sync --cursor] && JSON.parse(File.read(args.fetch(3))) == from && args[4] == @registry.url
+      else
+        args == ["nexus", "sync", @registry.url]
+      end
+    end.yields(StringIO.new, stream, process)
+  end
+end

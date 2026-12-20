@@ -58,6 +58,17 @@ module Ecosystem
       "https://appdoc.app/artifact/#{group_id}/#{artifact_id}/#{version}"
     end
 
+    def sync_missing_packages_incrementally?
+      is_maven_central? && @registry.metadata.to_h["archetype_catalog"].blank?
+    end
+
+    def sync_missing_packages_async
+      MavenCentralIndex.new(@registry).sync
+    rescue => e
+      Rails.logger.error("Error syncing Maven Central index for registry #{@registry.id}: #{e.class} #{e.message}")
+      0
+    end
+
     def all_package_names
       if supports_archetype_catalog?
         get_xml("#{@registry_url}/archetype-catalog.xml").css("archetype").map do |archetype|
