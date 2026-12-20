@@ -401,7 +401,11 @@ class Registry < ApplicationRecord
             package.emit_new_version_events(package.versions.where(number: new_numbers).to_a) if new_numbers.any?
           end
         end
+      end
 
+      if ecosystem_instance.is_a?(Ecosystem::Maven) && ecosystem_instance.is_maven_central?
+        ecosystem_instance.sync_central_dependencies(package, package_metadata, new_versions: new_versions.any?)
+      elsif new_versions.any?
         all_deps = []
         all_versions = package.versions
 

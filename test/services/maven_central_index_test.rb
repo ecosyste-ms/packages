@@ -136,10 +136,48 @@ class MavenCentralIndexTest < ActiveSupport::TestCase
     assert_equal cursor(1), saved_cursor
   end
 
-  test "replaying a partially enqueued chunk accepts a duplicate with a confirmed lock" do
-    nexus([add("first"), add("second"), checkpoint(1)])
-    SyncPackageWorker.expects(:perform_bulk).returns([nil, "job"])
-    SidekiqUniqueJobs::Lock.expects(:new).returns(stub(locked_jids: ["existing-job"]))
+  test "an orphaned lock after a failed push cannot confirm delivery on replay" do
+    @registry.update!(metadata: { "sync_missing_packages_cursor" => cursor(1) })
+    events = [add("first"), checkpoint(2)]
+    nexus(events, from: cursor(1))
+    SyncPackageWorker.expects(:perform_bulk).raises(Redis::CannotConnectError)
+    assert_equal 0, @registry.sync_missing_packages_async
+
+    nexus(events, from: cursor(1))
+    SyncPackageWorker.expects(:perform_bulk).returns([nil])
+    SidekiqUniqueJobs::Lock.expects(:new).returns(stub(locked_jids: ["orphan"]))
+    other = Sidekiq::JobRecord.new("class" => "SyncPackageWorker", "jid" => "orphan",
+      "args" => [@registry.id + 1, "org.example:first"])
+    stub_live_jobs(scheduled: [job("wrong-jid", "first"), job("orphan", "other"), other])
+    assert_raises(RuntimeError) { MavenCentralIndex.new(@registry).sync }
+    assert_equal cursor(1), saved_cursor
+
+    nexus(events, from: cursor(1))
+    SyncPackageWorker.expects(:perform_bulk).returns(["new-job"])
+    assert_equal 1, @registry.sync_missing_packages_async
+    assert_equal cursor(2), saved_cursor
+  end
+
+  test "a chunk checks live duplicates once across batches, including active jobs and retries" do
+    names = Array.new(MavenCentralIndex::BATCH_SIZE + 1) { |i| add("item-#{i}") }
+    nexus(names + [checkpoint(1)])
+    ids = Array.new(MavenCentralIndex::BATCH_SIZE, "jid")
+    ids[0, 3] = [nil, nil, nil]
+    SyncPackageWorker.expects(:perform_bulk).twice.returns(ids).then.returns([nil])
+    SidekiqUniqueJobs::Lock.expects(:new).times(4).returns(*%w[s r q w].map { |jid| stub(locked_jids: [jid]) })
+    stub_live_jobs(scheduled: [job("s", "item-0")], retrying: [job("r", "item-1")],
+      queued: [job("q", "item-2")], working: [job("w", "item-#{MavenCentralIndex::BATCH_SIZE}")])
+
+    assert_equal names.length - 4, @registry.sync_missing_packages_async
+    assert_equal cursor(1), saved_cursor
+  end
+
+  test "a normal enqueue does not scan Sidekiq" do
+    Sidekiq::ScheduledSet.expects(:new).never
+    Sidekiq::RetrySet.expects(:new).never
+    Sidekiq::Queue.expects(:new).never
+    Sidekiq::WorkSet.expects(:new).never
+    nexus([add("first"), checkpoint(1)])
     assert_equal 1, @registry.sync_missing_packages_async
     assert_equal cursor(1), saved_cursor
   end
@@ -170,6 +208,17 @@ class MavenCentralIndexTest < ActiveSupport::TestCase
   end
 
   private
+
+  def job(jid, name)
+    Sidekiq::JobRecord.new("class" => "SyncPackageWorker", "jid" => jid, "args" => [@registry.id, "org.example:#{name}"])
+  end
+
+  def stub_live_jobs(scheduled: [], retrying: [], queued: [], working: [])
+    Sidekiq::ScheduledSet.expects(:new).once.returns(scheduled)
+    Sidekiq::RetrySet.expects(:new).once.returns(retrying)
+    Sidekiq::Queue.expects(:new).with("critical").once.returns(queued)
+    Sidekiq::WorkSet.expects(:new).once.returns(working.map { |entry| ["process", "thread", stub(job: entry)] })
+  end
 
   def add(name, version = "1")
     { type: "add", group_id: "org.example", artifact_id: name, version: version }

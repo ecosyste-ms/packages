@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "open3"
+require "sidekiq/api"
 require "tmpdir"
 
 class MavenCentralIndex
@@ -21,6 +22,7 @@ class MavenCentralIndex
       # Keep only unique coordinates on disk. A full index is one large chunk.
       SQLite3::Database.new(File.join(dir, "names.sqlite3")) do |db|
         db.execute("CREATE TABLE names (name TEXT NOT NULL UNIQUE)")
+        db.execute("CREATE TABLE unconfirmed (jid TEXT PRIMARY KEY, name TEXT NOT NULL) WITHOUT ROWID")
         db.transaction do
           db.prepare("INSERT OR IGNORE INTO names (name) VALUES (?)") do |insert|
             run_nexus(dir) { |stream| read_index(stream, db, insert) }
@@ -102,13 +104,14 @@ class MavenCentralIndex
         names = batch.map(&:first)
         existing = @registry.packages.where(name: names).pluck(:name)
         missing = names - existing
-        enqueue(missing) if missing.any?
+        enqueue(db, missing) if missing.any?
       end
     end
+    confirm_duplicates(db)
     @last_row = db.last_insert_row_id
   end
 
-  def enqueue(names)
+  def enqueue(db, names)
     jobs = names.map { |name| [@registry.id, name] }
     options = { "retry" => 5 }
     if (rate = @registry.rate_limit)
@@ -118,18 +121,48 @@ class MavenCentralIndex
     ids = SyncPackageWorker.perform_bulk(jobs, **options)
     raise "Incomplete Maven index enqueue" unless ids.is_a?(Array) && ids.size == jobs.size
 
-    # A replay can collide with jobs from a partially enqueued chunk. Only
-    # accept a missing job ID when the unique lock confirms the duplicate.
+    # The client takes the unique lock before writing to Redis. A failed
+    # push can leave the lock behind without delivering the job.
     ids.each_with_index do |jid, index|
-      raise "Unconfirmed Maven index job" unless jid || locked_job?(jobs[index])
+      next if jid
+
+      args = jobs.fetch(index)
+      job = SidekiqUniqueJobs::Job.add_digest("class" => SyncPackageWorker.name, "queue" => queue_name, "args" => args)
+      locked = SidekiqUniqueJobs::Lock.new(job.fetch("lock_digest")).locked_jids
+      raise "Unconfirmed Maven index job" unless locked.one?
+
+      db.execute("INSERT INTO unconfirmed VALUES (?, ?)", [locked.first, args.last])
     end
     @enqueued += ids.compact.size
   end
 
-  def locked_job?(args)
-    queue = SyncPackageWorker.get_sidekiq_options.fetch("queue").to_s
-    job = SidekiqUniqueJobs::Job.add_digest("class" => SyncPackageWorker.name, "queue" => queue, "args" => args)
-    SidekiqUniqueJobs::Lock.new(job.fetch("lock_digest")).locked_jids.any?
+  def queue_name
+    SyncPackageWorker.get_sidekiq_options.fetch("queue").to_s
+  end
+
+  # Scan the live jobs once per affected chunk, not once per duplicate.
+  # Keep only the expected IDs on disk and stop as soon as all are accounted for.
+  def confirm_duplicates(db)
+    remaining = db.get_first_value("SELECT count(*) FROM unconfirmed")
+    return if remaining.zero?
+
+    db.prepare("DELETE FROM unconfirmed WHERE jid = ? AND name = ?") do |confirm|
+      each_live_job do |job|
+        next unless job.klass == SyncPackageWorker.name && job.args.first == @registry.id
+
+        confirm.execute!(job.jid, job.args[1])
+        remaining -= db.changes
+        return if remaining.zero?
+      end
+    end
+    raise "Unconfirmed Maven index jobs: #{remaining}"
+  end
+
+  def each_live_job(&block)
+    Sidekiq::ScheduledSet.new.each(&block)
+    Sidekiq::RetrySet.new.each(&block)
+    Sidekiq::Queue.new(queue_name).each(&block)
+    Sidekiq::WorkSet.new.each { |_process, _thread, work| yield work.job }
   end
 
   def save_cursor(checkpoint)

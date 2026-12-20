@@ -92,7 +92,11 @@ The daily `packages:sync_missing` task runs [`nexus sync`](https://github.com/gi
 
 The first run reads the full index. Later runs use the registry's `sync_missing_packages_cursor` for incremental chunks. After each verified chunk, the importer checks names in batches of 1,000 and queues only missing packages at the registry's rate. A failed chunk is retried from the last saved checkpoint and can replay jobs. The cursor records discovery and enqueueing only. Existing packages, historical versions and dependencies are outside this sweep.
 
-The missing-package task renews its lock during long imports. For Central index jobs, Sidekiq retries transient metadata failures up to five times, even when the index has no further entries for that name. After the last attempt a package can still be missing. A checkpoint does not certify that all its packages were imported.
+For a duplicate enqueue, the importer matches the locked job ID, registry and name against scheduled, retrying, queued or running work. It stages unresolved IDs in the temporary database and checks them together once per affected chunk. If the job cannot be confirmed, the checkpoint stays in place for a later replay.
+
+The missing-package task renews its lock during long imports. Sidekiq retries transient failures on Central index jobs up to five times. When a dependency POM fails after versions have been written, the affected version carries a `maven_dependency_retry` flag in its metadata. A retry with no new releases revisits only flagged versions. Successful reads clear the flag, including POMs with no dependencies.
+
+Exhausted Maven retries go to Sidekiq's dead set and the death handler reports the failure once to AppSignal. After the upstream recovers, retry the affected job from the dead set. A checkpoint does not certify that all its packages were imported.
 
 ## Sync throttling
 
