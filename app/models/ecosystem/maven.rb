@@ -666,7 +666,7 @@ module Ecosystem
       spdx_expression = licenses_from_spdx_identifier(xml)
       return spdx_expression if spdx_expression.any?
 
-      licenses_from_comments(xml) + licenses_from_urls(xml)
+      licenses_from_comments(xml) | licenses_from_urls(xml)
     end
 
     def licenses_from_spdx_identifier(xml)
@@ -691,18 +691,29 @@ module Ecosystem
       }.map(&:last)
     end
 
-    def licenses_from_urls(xml)
-      license_urls = xml.locate("*/licenses/license/url").flat_map(&:nodes).map(&:text)
-      url_license_map = {
-        "http://www.apache.org/licenses/LICENSE-2.0" => "Apache-2.0",
-        "https://www.apache.org/licenses/LICENSE-2.0" => "Apache-2.0",
-        "http://opensource.org/licenses/MIT" => "MIT",
-        "https://opensource.org/licenses/MIT" => "MIT",
-        "http://www.eclipse.org/legal/epl-v10.html" => "EPL-1.0",
-        "http://www.eclipse.org/legal/epl-v20.html" => "EPL-2.0"
-      }
+    LICENSE_URLS = {
+      "www.apache.org/licenses/LICENSE-2.0" => "Apache-2.0",
+      "www.apache.org/licenses/LICENSE-2.0.txt" => "Apache-2.0",
+      "opensource.org/license/apache-2-0" => "Apache-2.0",
+      "opensource.org/licenses/MIT" => "MIT",
+      "opensource.org/license/mit" => "MIT",
+      "mit-license.org" => "MIT",
+      "opensource.org/license/bsd-2-clause" => "BSD-2-Clause",
+      "opensource.org/license/bsd-3-clause" => "BSD-3-Clause",
+      "www.mozilla.org/MPL/2.0" => "MPL-2.0",
+      "www.mozilla.org/en-US/MPL/2.0" => "MPL-2.0",
+      "www.eclipse.org/legal/epl-v10.html" => "EPL-1.0",
+      "www.eclipse.org/legal/epl-v20.html" => "EPL-2.0",
+      "www.eclipse.org/legal/epl-2.0" => "EPL-2.0",
+      "www.eclipse.org/org/documents/epl-2.0/EPL-2.0.html" => "EPL-2.0"
+    }.freeze
 
-      license_urls.map { |url| url_license_map[url.strip] }.compact
+    def licenses_from_urls(xml)
+      xml.locate("*/licenses/license/url").filter_map do |element|
+        text = element.nodes.first.is_a?(Ox::CData) ? element.nodes.first.value : element.text
+        key = text.to_s.strip.delete_suffix("/")[%r{\Ahttps?://(.+)\z}, 1]
+        LICENSE_URLS[key]
+      end.uniq
     end
 
     MAVEN_CENTRAL_URLS = [
