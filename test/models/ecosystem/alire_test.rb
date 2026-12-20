@@ -99,4 +99,33 @@ class AlireTest < ActiveSupport::TestCase
       assert_equal "removed", package.versions.sole.status
     end
   end
+
+  test "a status check cannot remove a crate restored after it released the index lock" do
+    stub_const(Ecosystem::Alire, :INDEX_URL, @dir.to_s) do
+      package = @registry.sync_package("ada_caser")
+      FileUtils.rm_rf(@dir.join("index/ad/ada_caser"))
+      commit_index
+      @registry.sync_recently_updated_packages_async
+
+      stale = Registry.find(@registry.id)
+      assert_nil stale.ecosystem_instance.fetch_package_metadata("ada_caser")
+      restore = lambda do
+        FileUtils.cp_r(file_fixture("alire/index"), @dir)
+        commit_index
+        @registry.sync_recently_updated_packages_async
+        Registry.find(@registry.id).sync_package("ada_caser", force: true)
+      end
+      stale.define_singleton_method(:with_lock) do |*args, &block|
+        super(*args, &block).tap do
+          callback, restore = restore, nil
+          callback&.call
+        end
+      end
+      stale.packages.find(package.id).check_status
+
+      assert_nil restore
+      assert_nil package.reload.status
+      assert_nil package.versions.sole.status
+    end
+  end
 end
