@@ -45,6 +45,8 @@ class JsrTest < ActiveSupport::TestCase
     assert_equal "pkg:jsr/%40std/assert", package.purl
     assert_equal "https://jsr.io/@std/assert", package.registry_url
     assert_equal "https://github.com/denoland/std", package.repository_url
+    assert_equal "1.0.14", package.metadata.dig("dist-tags", "latest")
+    assert_equal "1.0.14", package.latest_version.number
     version = package.versions.find_by!(number: "1.0.14")
     assert_equal "https://jsr.io/@std/assert@1.0.14", version.registry_url
     assert_equal "https://npm.jsr.io/~/11/@jsr/std__assert/1.0.14.tgz", version.download_url
