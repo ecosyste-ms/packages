@@ -658,9 +658,9 @@ module Ecosystem
     end
 
     def licenses(xml)
-      xml_licenses = xml
-        .locate("*/licenses/license/name")
-        .flat_map(&:nodes).map{|s| s.encode('UTF-8', 'binary', invalid: :replace, undef: :replace, replace: '') }
+      xml_licenses = xml.locate("*/licenses/license/name").filter_map do |element|
+        license_element_text(element).presence
+      end
       return xml_licenses if xml_licenses.any?
 
       spdx_expression = licenses_from_spdx_identifier(xml)
@@ -691,6 +691,19 @@ module Ecosystem
       }.map(&:last)
     end
 
+    # Ox can split one XML value across text, comments and CDATA sections.
+    def license_element_text(element)
+      parts = element.nodes.filter_map do |node|
+        case node
+        when String then node
+        when Ox::CData then node.value
+        when Ox::Comment then next
+        else return ""
+        end
+      end
+      parts.join.force_encoding(Encoding::UTF_8).scrub.strip
+    end
+
     LICENSE_URLS = {
       "www.apache.org/licenses/LICENSE-2.0" => "Apache-2.0",
       "www.apache.org/licenses/LICENSE-2.0.txt" => "Apache-2.0",
@@ -710,8 +723,7 @@ module Ecosystem
 
     def licenses_from_urls(xml)
       xml.locate("*/licenses/license/url").filter_map do |element|
-        text = element.nodes.first.is_a?(Ox::CData) ? element.nodes.first.value : element.text
-        key = text.to_s.strip.delete_suffix("/")[%r{\Ahttps?://(.+)\z}, 1]
+        key = license_element_text(element).delete_suffix("/")[%r{\Ahttps?://(.+)\z}, 1]
         LICENSE_URLS[key]
       end.uniq
     end

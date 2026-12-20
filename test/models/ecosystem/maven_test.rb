@@ -721,6 +721,32 @@ class MavenTest < ActiveSupport::TestCase
     assert_equal ["MIT"], @ecosystem.licenses(xml)
   end
 
+  test 'license names combine text and CDATA and take precedence over URLs' do
+    xml = Ox.parse(<<~XML)
+      <project>
+        <licenses>
+          <license>
+            <name><![CDATA[Apache]]><!-- separator -->-2.0</name>
+            <url>https://mit-license.org</url>
+          </license>
+        </licenses>
+      </project>
+    XML
+    assert_equal "Apache-2.0", @ecosystem.mapping_from_pom_xml(xml)[:licenses]
+  end
+
+  test 'license URLs must match the complete value across text and CDATA' do
+    xml = Ox.parse(<<~XML)
+      <project>
+        <licenses>
+          <license><url>https://opensource.org/<![CDATA[license/mit]]></url></license>
+          <license><url><![CDATA[https://www.apache.org/licenses/LICENSE-2.0]]>.unknown</url></license>
+        </licenses>
+      </project>
+    XML
+    assert_equal ["MIT"], @ecosystem.licenses(xml)
+  end
+
   test 'licenses extracts SPDX-License-Identifier from POM comments' do
     xml = Ox.parse(file_fixture('maven/tyrus-bundles-2.2.2.pom').read)
     assert_equal ["EPL-2.0 OR GPL-2.0 WITH Classpath-exception-2.0"], @ecosystem.licenses(xml)
