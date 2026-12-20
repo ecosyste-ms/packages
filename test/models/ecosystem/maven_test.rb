@@ -747,6 +747,29 @@ class MavenTest < ActiveSupport::TestCase
     assert_equal ["MIT"], @ecosystem.licenses(xml)
   end
 
+  test 'license names are deduplicated in order of first appearance' do
+    xml = Ox.parse(<<~XML)
+      <project>
+        <licenses>
+          <license><name>MIT</name></license>
+          <license><name>Apache-2.0</name></license>
+          <license><name><![CDATA[MIT]]></name></license>
+        </licenses>
+      </project>
+    XML
+    assert_equal "MIT,Apache-2.0", @ecosystem.mapping_from_pom_xml(xml)[:licenses]
+  end
+
+  test 'repeated SPDX comments preserve the complete license expression once' do
+    xml = Ox.parse(<<~XML)
+      <project>
+        <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+        <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+      </project>
+    XML
+    assert_equal ["MIT OR Apache-2.0"], @ecosystem.licenses(xml)
+  end
+
   test 'licenses extracts SPDX-License-Identifier from POM comments' do
     xml = Ox.parse(file_fixture('maven/tyrus-bundles-2.2.2.pom').read)
     assert_equal ["EPL-2.0 OR GPL-2.0 WITH Classpath-exception-2.0"], @ecosystem.licenses(xml)

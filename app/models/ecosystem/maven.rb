@@ -661,10 +661,10 @@ module Ecosystem
       xml_licenses = xml.locate("*/licenses/license/name").filter_map do |element|
         license_element_text(element).presence
       end
-      return xml_licenses if xml_licenses.any?
+      return xml_licenses.uniq if xml_licenses.any?
 
       spdx_expression = licenses_from_spdx_identifier(xml)
-      return spdx_expression if spdx_expression.any?
+      return spdx_expression.uniq if spdx_expression.any?
 
       licenses_from_comments(xml) | licenses_from_urls(xml)
     end
