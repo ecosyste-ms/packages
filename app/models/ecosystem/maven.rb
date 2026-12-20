@@ -658,15 +658,15 @@ module Ecosystem
     end
 
     def licenses(xml)
-      xml_licenses = xml
-        .locate("*/licenses/license/name")
-        .flat_map(&:nodes).map{|s| s.encode('UTF-8', 'binary', invalid: :replace, undef: :replace, replace: '') }
-      return xml_licenses if xml_licenses.any?
+      xml_licenses = xml.locate("*/licenses/license/name").filter_map do |element|
+        license_element_text(element).presence
+      end
+      return xml_licenses.uniq if xml_licenses.any?
 
       spdx_expression = licenses_from_spdx_identifier(xml)
-      return spdx_expression if spdx_expression.any?
+      return spdx_expression.uniq if spdx_expression.any?
 
-      licenses_from_comments(xml) + licenses_from_urls(xml)
+      licenses_from_comments(xml) | licenses_from_urls(xml)
     end
 
     def licenses_from_spdx_identifier(xml)
@@ -691,18 +691,41 @@ module Ecosystem
       }.map(&:last)
     end
 
-    def licenses_from_urls(xml)
-      license_urls = xml.locate("*/licenses/license/url").flat_map(&:nodes).map(&:text)
-      url_license_map = {
-        "http://www.apache.org/licenses/LICENSE-2.0" => "Apache-2.0",
-        "https://www.apache.org/licenses/LICENSE-2.0" => "Apache-2.0",
-        "http://opensource.org/licenses/MIT" => "MIT",
-        "https://opensource.org/licenses/MIT" => "MIT",
-        "http://www.eclipse.org/legal/epl-v10.html" => "EPL-1.0",
-        "http://www.eclipse.org/legal/epl-v20.html" => "EPL-2.0"
-      }
+    # Ox can split one XML value across text, comments and CDATA sections.
+    def license_element_text(element)
+      parts = element.nodes.filter_map do |node|
+        case node
+        when String then node
+        when Ox::CData then node.value
+        when Ox::Comment then next
+        else return ""
+        end
+      end
+      parts.join.force_encoding(Encoding::UTF_8).scrub.strip
+    end
 
-      license_urls.map { |url| url_license_map[url.strip] }.compact
+    LICENSE_URLS = {
+      "www.apache.org/licenses/LICENSE-2.0" => "Apache-2.0",
+      "www.apache.org/licenses/LICENSE-2.0.txt" => "Apache-2.0",
+      "opensource.org/license/apache-2-0" => "Apache-2.0",
+      "opensource.org/licenses/MIT" => "MIT",
+      "opensource.org/license/mit" => "MIT",
+      "mit-license.org" => "MIT",
+      "opensource.org/license/bsd-2-clause" => "BSD-2-Clause",
+      "opensource.org/license/bsd-3-clause" => "BSD-3-Clause",
+      "www.mozilla.org/MPL/2.0" => "MPL-2.0",
+      "www.mozilla.org/en-US/MPL/2.0" => "MPL-2.0",
+      "www.eclipse.org/legal/epl-v10.html" => "EPL-1.0",
+      "www.eclipse.org/legal/epl-v20.html" => "EPL-2.0",
+      "www.eclipse.org/legal/epl-2.0" => "EPL-2.0",
+      "www.eclipse.org/org/documents/epl-2.0/EPL-2.0.html" => "EPL-2.0"
+    }.freeze
+
+    def licenses_from_urls(xml)
+      xml.locate("*/licenses/license/url").filter_map do |element|
+        key = license_element_text(element).delete_suffix("/")[%r{\Ahttps?://(.+)\z}, 1]
+        LICENSE_URLS[key]
+      end.uniq
     end
 
     MAVEN_CENTRAL_URLS = [

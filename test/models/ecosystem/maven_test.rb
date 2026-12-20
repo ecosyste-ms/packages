@@ -667,6 +667,109 @@ class MavenTest < ActiveSupport::TestCase
 
   end
 
+  test 'mapping a POM with URL-only licenses deduplicates equivalent URLs' do
+    xml = Ox.parse(<<~XML)
+      <project>
+        <licenses>
+          <license><url>https://mit-license.org</url></license>
+          <license><url>https://mit-license.org</url></license>
+          <license><url>https://opensource.org/license/mit/</url></license>
+          <license><url> http://www.apache.org/licenses/LICENSE-2.0.txt </url></license>
+        </licenses>
+      </project>
+    XML
+    assert_equal "MIT,Apache-2.0", @ecosystem.mapping_from_pom_xml(xml)[:licenses]
+  end
+
+  test 'empty, unknown and non-HTTP license URLs do not interrupt POM mapping' do
+    xml = Ox.parse(<<~XML)
+      <project>
+        <description>Sample package</description>
+        <licenses>
+          <license><url/></license>
+          <license><url>https://example.org/licenses/MIT</url></license>
+          <license><url>https://mit-license.org.example.org/</url></license>
+          <license><url>file://mit-license.org</url></license>
+        </licenses>
+      </project>
+    XML
+    assert_equal [], @ecosystem.licenses(xml)
+    assert_equal "Sample package", @ecosystem.mapping_from_pom_xml(xml)[:description]
+  end
+
+  test 'license URLs support CDATA and preserve the order of distinct licenses' do
+    xml = Ox.parse(<<~XML)
+      <project>
+        <licenses>
+          <license><url><![CDATA[https://www.eclipse.org/legal/epl-2.0/]]></url></license>
+          <license><url>https://www.mozilla.org/MPL/2.0/</url></license>
+          <license><url>https://opensource.org/license/bsd-3-clause</url></license>
+          <license><url>https://opensource.org/license/bsd-2-clause</url></license>
+        </licenses>
+      </project>
+    XML
+    assert_equal %w[EPL-2.0 MPL-2.0 BSD-3-Clause BSD-2-Clause], @ecosystem.licenses(xml)
+  end
+
+  test 'a license found in both comments and a URL is reported once' do
+    xml = Ox.parse(<<~XML)
+      <project>
+        <!-- MIT License -->
+        <licenses><license><url>http://opensource.org/licenses/MIT</url></license></licenses>
+      </project>
+    XML
+    assert_equal ["MIT"], @ecosystem.licenses(xml)
+  end
+
+  test 'license names combine text and CDATA and take precedence over URLs' do
+    xml = Ox.parse(<<~XML)
+      <project>
+        <licenses>
+          <license>
+            <name><![CDATA[Apache]]><!-- separator -->-2.0</name>
+            <url>https://mit-license.org</url>
+          </license>
+        </licenses>
+      </project>
+    XML
+    assert_equal "Apache-2.0", @ecosystem.mapping_from_pom_xml(xml)[:licenses]
+  end
+
+  test 'license URLs must match the complete value across text and CDATA' do
+    xml = Ox.parse(<<~XML)
+      <project>
+        <licenses>
+          <license><url>https://opensource.org/<![CDATA[license/mit]]></url></license>
+          <license><url><![CDATA[https://www.apache.org/licenses/LICENSE-2.0]]>.unknown</url></license>
+        </licenses>
+      </project>
+    XML
+    assert_equal ["MIT"], @ecosystem.licenses(xml)
+  end
+
+  test 'license names are deduplicated in order of first appearance' do
+    xml = Ox.parse(<<~XML)
+      <project>
+        <licenses>
+          <license><name>MIT</name></license>
+          <license><name>Apache-2.0</name></license>
+          <license><name><![CDATA[MIT]]></name></license>
+        </licenses>
+      </project>
+    XML
+    assert_equal "MIT,Apache-2.0", @ecosystem.mapping_from_pom_xml(xml)[:licenses]
+  end
+
+  test 'repeated SPDX comments preserve the complete license expression once' do
+    xml = Ox.parse(<<~XML)
+      <project>
+        <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+        <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+      </project>
+    XML
+    assert_equal ["MIT OR Apache-2.0"], @ecosystem.licenses(xml)
+  end
+
   test 'licenses extracts SPDX-License-Identifier from POM comments' do
     xml = Ox.parse(file_fixture('maven/tyrus-bundles-2.2.2.pom').read)
     assert_equal ["EPL-2.0 OR GPL-2.0 WITH Classpath-exception-2.0"], @ecosystem.licenses(xml)
