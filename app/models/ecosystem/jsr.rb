@@ -111,8 +111,6 @@ module Ecosystem
       end.uniq
     end
 
-    private
-
     def fetch_json(url)
       body = get_raw_no_exception(url)
       Oj.load(body) if body.present?
