@@ -148,7 +148,7 @@ namespace :packages do
 
   desc "sync missing packages"
   task sync_missing: :environment do
-    with_rake_lock('packages:sync_missing') do
+    with_rake_lock('packages:sync_missing', renew: true) do
       Registry.sync_all_missing_packages_async
     end
   end

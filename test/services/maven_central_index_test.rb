@@ -21,6 +21,42 @@ class MavenCentralIndexTest < ActiveSupport::TestCase
     assert_equal cursor(1), saved_cursor
   end
 
+  test "a worker retry imports a package after a 503 without another index entry" do
+    name = "net.jcip:jcip-annotations"
+    base = "#{@registry.url}/net/jcip/jcip-annotations"
+    metadata = "#{base}/maven-metadata.xml"
+    stub_request(:get, metadata).to_return(
+      { status: 503, body: "Service unavailable" },
+      { status: 200, body: "<metadata><versioning><versions><version>1.0</version></versions></versioning></metadata>" }
+    )
+    listing = stub_request(:get, "#{base}/index.html").to_return(status: 404)
+    stub_request(:get, "#{base}/1.0/jcip-annotations-1.0.pom").to_return(
+      body: file_fixture("maven/jcip-annotations-1.0.pom"),
+      headers: { "x-goog-meta-last-modified" => "Thu, 14 Aug 2008 02:49:00 GMT" }
+    )
+    stub_request(:get, "#{base}/1.0/jcip-annotations-1.0.jar.sha1").to_return(status: 404)
+    stub_request(:head, metadata).to_return(status: 200)
+    stub_request(:get, "#{@registry.url}/net/jcip/index.html").to_return(body: "<html></html>")
+
+    nexus([add("jcip-annotations").merge(group_id: "net.jcip"), checkpoint(1)])
+    assert_equal 1, @registry.sync_missing_packages_async
+    job = SyncPackageWorker.jobs.shift
+    assert_equal cursor(1), saved_cursor
+    error = assert_raises(Ecosystem::Maven::RetryableError) { SyncPackageWorker.new.perform(*job.fetch("args")) }
+    assert_includes YAML.load_file(Rails.root.join("config/appsignal.yml")).dig("production", "ignore_errors"), error.class.name
+    assert_empty @registry.packages.reload
+    assert_not_requested listing
+    assert_equal 5, job.fetch("retry")
+
+    nexus([], from: cursor(1), mode: "current")
+    assert_equal 0, @registry.sync_missing_packages_async
+    assert_empty SyncPackageWorker.jobs
+    SyncPackageWorker.new.perform(*job.fetch("args"))
+    assert_equal ["1.0"], @registry.packages.find_by!(name: name).versions.pluck(:number)
+    assert_equal cursor(1), saved_cursor
+    assert_requested :get, metadata, times: 2
+  end
+
   test "opted-in non-Central registries still scan their archetype catalog" do
     @registry.update!(url: "https://example.org/releases", metadata: { "archetype_catalog" => true })
     stub_request(:get, "#{@registry.url}/archetype-catalog.xml").to_return(body: file_fixture("maven/archetype-catalog.xml"))

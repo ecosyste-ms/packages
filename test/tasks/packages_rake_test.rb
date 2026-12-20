@@ -44,6 +44,15 @@ class PackagesRakeTest < ActiveSupport::TestCase
     REDIS.del(key) if REDIS.get(key) == 'next-run'
   end
 
+  test 'the missing package scan starts and stops lock renewal' do
+    timer = mock('lock renewal timer')
+    Concurrent::TimerTask.expects(:execute).returns(timer)
+    timer.expects(:shutdown)
+    Registry.expects(:sync_all_missing_packages_async)
+    Rake::Task['packages:sync_missing'].execute
+    assert_nil REDIS.get('rake:lock:packages:sync_missing')
+  end
+
   test 'a renewable rake lock excludes contenders past its original expiry' do
     name = "test:renew:#{SecureRandom.uuid}"
     with_rake_lock(name, ttl: 2, renew: true) do |owned|

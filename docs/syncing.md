@@ -92,6 +92,8 @@ The daily `packages:sync_missing` task runs [`nexus sync`](https://github.com/gi
 
 The first run reads the full index. Later runs use the registry's `sync_missing_packages_cursor` for incremental chunks. After each verified chunk, the importer checks names in batches of 1,000 and queues only missing packages at the registry's rate. A failed chunk is retried from the last saved checkpoint and can replay jobs. The cursor records discovery and enqueueing only. Existing packages, historical versions and dependencies are outside this sweep.
 
+The missing-package task renews its lock during long imports. For Central index jobs, Sidekiq retries transient metadata failures up to five times, even when the index has no further entries for that name. After the last attempt a package can still be missing. A checkpoint does not certify that all its packages were imported.
+
 ## Sync throttling
 
 Sync jobs are capped per registry host so we don't overwhelm upstream services. Each registry can have a `rate_limit` (jobs per second, fractional values allowed) stored in its `metadata`; sidekiq-throttled enforces it at fetch time across all worker processes, and the periodic sweeps above cap their per-registry enqueue at what that limit can drain before the next tick. See [throttling.md](throttling.md) for how it works, which workers are covered, and how to tune a limit.

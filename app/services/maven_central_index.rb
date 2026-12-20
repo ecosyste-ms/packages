@@ -110,7 +110,7 @@ class MavenCentralIndex
 
   def enqueue(names)
     jobs = names.map { |name| [@registry.id, name] }
-    options = {}
+    options = { "retry" => 5 }
     if (rate = @registry.rate_limit)
       @next_at = [@next_at.to_f, Time.current.to_f].max
       options[:at] = jobs.map { @next_at += 1.0 / rate }
