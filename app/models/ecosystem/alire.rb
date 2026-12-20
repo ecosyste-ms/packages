@@ -118,9 +118,16 @@ module Ecosystem
     end
 
     def maintainers_metadata(name)
-      Array(fetch_package_metadata(name)&.dig(:package, "maintainers-logins")).map do |login|
+      logins = fetch_package_metadata(name)&.dig(:package, "maintainers-logins")
+      return if logins.nil?
+
+      Array(logins).map do |login|
         { uuid: login, login: login, url: "https://github.com/#{login}" }
       end
+    end
+
+    def sync_empty_maintainers?
+      true
     end
 
     def versions_metadata(package, _existing_version_numbers = [])

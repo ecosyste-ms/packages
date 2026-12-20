@@ -128,4 +128,28 @@ class AlireTest < ActiveSupport::TestCase
       assert_nil package.versions.sole.status
     end
   end
+
+  test "an explicitly empty maintainers list clears maintainers but a failed fetch keeps them" do
+    path = @dir.join("index/ad/ada_caser/ada_caser-0.1.0.toml")
+    path.write(path.read.sub("licenses =", "maintainers-logins = [\"ada-maintainer\"]\nlicenses ="))
+    commit_index
+    stub_const(Ecosystem::Alire, :INDEX_URL, @dir.to_s) do
+      package = @registry.sync_package("ada_caser")
+      SyncMaintainersWorker.new.perform(package.id)
+      assert_equal ["ada-maintainer"], package.maintainers.pluck(:login)
+
+      path.write(path.read.sub('["ada-maintainer"]', "[]"))
+      commit_index
+      @registry.sync_recently_updated_packages_async
+      FileUtils.rm_rf(@dir.join("cache"))
+      stub_const(Ecosystem::Alire, :INDEX_URL, @dir.join("missing").to_s) do
+        assert_raises(RuntimeError) { SyncMaintainersWorker.new.perform(package.id) }
+      end
+      assert_equal ["ada-maintainer"], package.maintainers.reload.pluck(:login)
+
+      SyncMaintainersWorker.new.perform(package.id)
+      assert_empty package.maintainers.reload
+      assert_equal 0, package.reload.maintainers_count
+    end
+  end
 end

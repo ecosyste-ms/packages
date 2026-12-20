@@ -32,6 +32,11 @@ module Ecosystem
       false
     end
 
+    # For ecosystems whose maintainers_metadata returns [] only when a package has no maintainers.
+    def sync_empty_maintainers?
+      false
+    end
+
     def sync_subpackages_async(_package)
     end
 
