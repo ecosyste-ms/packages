@@ -135,7 +135,6 @@ class AlireTest < ActiveSupport::TestCase
     commit_index
     stub_const(Ecosystem::Alire, :INDEX_URL, @dir.to_s) do
       package = @registry.sync_package("ada_caser")
-      SyncMaintainersWorker.new.perform(package.id)
       assert_equal ["ada-maintainer"], package.maintainers.pluck(:login)
 
       path.write(path.read.sub('["ada-maintainer"]', "[]"))
@@ -143,13 +142,36 @@ class AlireTest < ActiveSupport::TestCase
       @registry.sync_recently_updated_packages_async
       FileUtils.rm_rf(@dir.join("cache"))
       stub_const(Ecosystem::Alire, :INDEX_URL, @dir.join("missing").to_s) do
-        assert_raises(RuntimeError) { SyncMaintainersWorker.new.perform(package.id) }
+        assert_raises(RuntimeError) { Registry.find(@registry.id).sync_package("ada_caser", force: true) }
       end
       assert_equal ["ada-maintainer"], package.maintainers.reload.pluck(:login)
 
-      SyncMaintainersWorker.new.perform(package.id)
+      Registry.find(@registry.id).sync_package("ada_caser", force: true)
       assert_empty package.maintainers.reload
       assert_equal 0, package.reload.maintainers_count
+    end
+  end
+
+  test "a status check writes the removal even when its row was loaded before a restore" do
+    stub_const(Ecosystem::Alire, :INDEX_URL, @dir.to_s) do
+      package = @registry.sync_package("ada_caser")
+      package.update_columns(status: "removed")
+      stale = Package.find(package.id)
+      package.update_columns(status: "active")
+      FileUtils.rm_rf(@dir.join("index/ad/ada_caser"))
+      commit_index
+      @registry.sync_recently_updated_packages_async
+      stale.check_status
+      assert_equal "removed", package.reload.status
+    end
+  end
+
+  test "a release without maintainers-logins keeps the crate's maintainers" do
+    stub_const(Ecosystem::Alire, :INDEX_URL, @dir.to_s) do
+      package = @registry.sync_package("ada_caser")
+      package.maintainerships.create!(maintainer: @registry.maintainers.create!(uuid: "ada-maintainer", login: "ada-maintainer"))
+      Registry.find(@registry.id).sync_package("ada_caser", force: true)
+      assert_equal ["ada-maintainer"], package.maintainers.reload.pluck(:login)
     end
   end
 end

@@ -130,6 +130,10 @@ module Ecosystem
       true
     end
 
+    def sync_maintainers_inline?
+      true
+    end
+
     def versions_metadata(package, _existing_version_numbers = [])
       package[:versions].map do |number, release|
         {
