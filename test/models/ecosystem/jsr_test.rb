@@ -15,6 +15,14 @@ class JsrTest < ActiveSupport::TestCase
     assert_equal ["@std/assert", "@other/assert"], @ecosystem.all_package_names
   end
 
+  test "all_package_names skips packages without versions" do
+    stub_request(:get, "https://api.jsr.io/packages?limit=100&page=1").to_return(body: {
+      total: 2, items: [{ scope: "std", name: "assert", versionCount: 62 }, { scope: "std2", name: "11", versionCount: 0 }]
+    }.to_json)
+
+    assert_equal ["@std/assert"], @ecosystem.all_package_names
+  end
+
   test "recently_updated_package_names combines new packages and new releases" do
     stub_request(:get, "https://api.jsr.io/stats").to_return(body: {
       newest: [{ scope: "std", name: "assert" }],
@@ -74,5 +82,12 @@ class JsrTest < ActiveSupport::TestCase
     stub_request(:get, "https://api.jsr.io/scopes/std/packages/missing").to_return(status: 404)
 
     assert_equal false, @ecosystem.package_metadata("@std/missing")
+  end
+
+  test "package_metadata rejects packages without versions" do
+    stub_request(:get, "https://api.jsr.io/scopes/std2/packages/11")
+      .to_return(body: { scope: "std2", name: "11", versionCount: 0 }.to_json)
+
+    assert_equal false, @ecosystem.package_metadata("@std2/11")
   end
 end

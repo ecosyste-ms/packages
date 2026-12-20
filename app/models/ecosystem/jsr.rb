@@ -25,13 +25,15 @@ module Ecosystem
 
     def all_package_names
       names = []
+      listed = 0
       page = 1
       loop do
         result = get("#{API}/packages?limit=100&page=#{page}")
         break if result["items"].blank?
 
-        names.concat(result["items"].map { |item| "@#{item['scope']}/#{item['name']}" })
-        break if names.size >= result["total"]
+        listed += result["items"].size
+        names.concat(result["items"].reject { |item| item["versionCount"] == 0 }.map { |item| "@#{item['scope']}/#{item['name']}" })
+        break if listed >= result["total"]
         page += 1
       end
       names.uniq
@@ -51,6 +53,7 @@ module Ecosystem
 
     def map_package_metadata(package)
       return false unless package && package["scope"].present? && package["name"].present?
+      return false if package["versionCount"] == 0
 
       repo = package["githubRepository"]
       {
