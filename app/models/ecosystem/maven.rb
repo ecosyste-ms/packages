@@ -59,10 +59,6 @@ module Ecosystem
       "https://appdoc.app/artifact/#{group_id}/#{artifact_id}/#{version}"
     end
 
-    def is_maven_central?
-      MAVEN_CENTRAL_URLS.include?(@registry_url)
-    end
-
     def sync_missing_packages_incrementally?
       is_maven_central? && @registry.metadata.to_h["archetype_catalog"].blank?
     end
@@ -71,6 +67,7 @@ module Ecosystem
       MavenCentralIndex.new(@registry).sync
     rescue => e
       Rails.logger.error("Error syncing Maven Central index for registry #{@registry.id}: #{e.class} #{e.message}")
+      Appsignal.send_error(e)
       0
     end
 
@@ -342,52 +339,6 @@ module Ecosystem
       sha1 ? "sha1-#{sha1.downcase}" : nil
     rescue Faraday::Error
       nil
-    end
-
-    DEPENDENCY_RETRY_KEY = "maven_dependency_retry".freeze
-
-    # Persist the marker in the version upsert itself. A worker can stop before
-    # the dependency phase, leaving no new releases to discover on retry.
-    def mark_dependencies_pending(versions)
-      versions.each { |version| (version[:metadata] ||= {})[DEPENDENCY_RETRY_KEY] = true }
-    end
-
-    # Package#update_versions refreshes metadata without processing dependencies.
-    def merge_version_metadata(existing_metadata, new_metadata)
-      return super unless is_maven_central? && existing_metadata&.dig(DEPENDENCY_RETRY_KEY)
-
-      new_metadata.to_h.merge(DEPENDENCY_RETRY_KEY => true)
-    end
-
-    def sync_central_dependencies(package, package_metadata, new_versions:)
-      versions = if new_versions
-        package.versions.where.missing(:dependencies)
-      else
-        package.versions.where("versions.metadata ->> ? = 'true'", DEPENDENCY_RETRY_KEY)
-      end
-
-      failure = nil
-      versions.select(:id, :number, :metadata).find_in_batches(batch_size: 100) do |batch|
-        results = {}
-        batch.each do |version|
-          begin
-            deps = dependencies_metadata(package.name, version.number, package_metadata)
-            results[version.id] = deps if deps.any? || version.metadata&.dig(DEPENDENCY_RETRY_KEY)
-          rescue RetryableError => error
-            failure ||= error
-            results[version.id] = nil
-          rescue StandardError
-            # Keep the existing best-effort handling of unparseable POMs.
-            next
-          ensure
-            key = "#{package.name.tr(':', '/')}/#{version.number}"
-            @effective_pom_cache&.delete(key)
-            @pom_cache&.delete(key)
-          end
-        end
-        save_central_dependencies(results) if results.any?
-      end
-      raise failure if failure
     end
 
     def dependencies_metadata(name, version, mapped_package)
@@ -831,39 +782,6 @@ module Ecosystem
 
     private
 
-    # Lock only during the write. Another worker may have filled these
-    # versions while we were fetching POMs, and dependency rows are not unique.
-    def save_central_dependencies(results)
-      Version.transaction do
-        versions = Version.where(id: results.keys).select(:id, :metadata).order(:id).lock.to_a
-        populated = Dependency.where(version_id: results.keys).distinct.pluck(:version_id).to_set
-        rows = []
-        completed = []
-        versions.each do |version|
-          deps = results.fetch(version.id)
-          metadata = version.metadata.to_h
-          if deps.nil? && !populated.include?(version.id)
-            version.update_columns(metadata: metadata.merge(DEPENDENCY_RETRY_KEY => true)) unless metadata[DEPENDENCY_RETRY_KEY]
-            next
-          end
-          completed << version.id if metadata.key?(DEPENDENCY_RETRY_KEY)
-          next if populated.include?(version.id)
-
-          deps.each do |dep|
-            rows << dep.merge(version_id: version.id)
-            if rows.size == 100
-              Dependency.insert_all(rows)
-              rows.clear
-            end
-          end
-        end
-        Dependency.insert_all(rows) if rows.any?
-        if completed.any?
-          Version.where(id: completed).update_all(["metadata = (metadata::jsonb - ?)::json", DEPENDENCY_RETRY_KEY])
-        end
-      end
-    end
-
     # The index cursor may already have advanced. Let Sidekiq retry transient
     # failures before an error page is parsed as metadata or cached as a POM.
     def metadata_response(url)
@@ -881,6 +799,10 @@ module Ecosystem
 
     def transient_status?(status)
       [408, 425, 429].include?(status) || (500..599).cover?(status)
+    end
+
+    def is_maven_central?
+      MAVEN_CENTRAL_URLS.include?(@registry_url)
     end
 
     def supports_archetype_catalog?

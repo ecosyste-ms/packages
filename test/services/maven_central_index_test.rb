@@ -105,12 +105,18 @@ class MavenCentralIndexTest < ActiveSupport::TestCase
     assert_equal cursor(3), saved_cursor
   end
 
-  test "a failed subprocess cannot silently report a successful current sync" do
+  test "the scheduled scan reports a failed subprocess once and resumes from the saved cursor" do
     @registry.update!(metadata: { "sync_missing_packages_cursor" => cursor(1) })
     nexus([], from: cursor(1), mode: "current", success: false)
-    error = assert_raises(RuntimeError) { MavenCentralIndex.new(@registry).sync }
-    assert_match(/nexus sync failed/, error.message)
+    Appsignal.expects(:send_error).once.with do |error|
+      error.is_a?(RuntimeError) && error.message.include?("nexus sync failed")
+    end
+    assert_equal 0, @registry.sync_missing_packages_async
     assert_equal cursor(1), saved_cursor
+
+    nexus([add("next"), checkpoint(2)], from: cursor(1))
+    assert_equal 1, @registry.sync_missing_packages_async
+    assert_equal cursor(2), saved_cursor
   end
 
   test "a failure in a later batch cannot commit a partial chunk" do
