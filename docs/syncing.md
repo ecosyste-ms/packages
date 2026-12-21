@@ -96,7 +96,9 @@ For a duplicate enqueue, the importer matches the locked job ID, registry and na
 
 The missing-package task renews its lock during long imports. If the index scan fails, the task logs the error and reports it to AppSignal. The next scan resumes from the last saved checkpoint.
 
-Sidekiq retries transient metadata failures on Central index jobs up to five times. If all attempts fail, Sidekiq moves the job to its dead set and reports the failure once to AppSignal. After Central recovers, retry the affected job from the dead set. A checkpoint does not certify that all its packages were imported.
+Sidekiq retries a Central index job up to five times when a transient failure interrupts package or version metadata retrieval. If all attempts fail, Sidekiq moves the job to its dead set and reports the failure once to AppSignal. After Central recovers, retry the affected job from the dead set.
+
+Dependency extraction is best effort. If a POM request fails during this step, the job can finish with missing dependencies. That failure alone does not trigger a Sidekiq retry.
 
 ## Sync throttling
 
