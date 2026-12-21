@@ -11,13 +11,15 @@ class ReleaseSyncTest < ActionDispatch::IntegrationTest
       latest_release_number: '1.5.0', latest_release_published_at: 1.year.ago)
     @package.versions.create!(number: '1.5.0', published_at: 1.year.ago, latest: true)
     @metadata = {
-      crate: { id: 'lazy_static', keywords: [], downloads: 100 },
       versions: [
         { num: '1.5.1', created_at: @published_at.iso8601, yanked: false, license: 'MIT' },
         { num: '1.5.0', created_at: 1.year.ago.iso8601, yanked: false, license: 'MIT' }
-      ]
+      ],
+      meta: { total: 2, next_page: nil }
     }
-    stub_request(:get, 'https://crates.io/api/v1/crates/lazy_static')
+    stub_request(:get, 'https://crates.io/api/v1/crates/lazy_static?include=keywords,categories')
+      .to_return(status: 200, body: { crate: { id: 'lazy_static', keywords: [], downloads: 100 }, versions: nil }.to_json, headers: { content_type: 'application/json' })
+    stub_request(:get, 'https://crates.io/api/v1/crates/lazy_static/versions?per_page=100')
       .to_return(status: 200, body: @metadata.to_json, headers: { content_type: 'application/json' })
     stub_request(:get, %r{https://crates.io/api/v1/crates/lazy_static/1\.5\.[01]/dependencies})
       .to_return(status: 200, body: { dependencies: [] }.to_json, headers: { content_type: 'application/json' })
@@ -148,7 +150,7 @@ class ReleaseSyncTest < ActionDispatch::IntegrationTest
     @package.versions.create!(number: '1.5.1', published_at: @published_at, latest: true)
     @package.update!(latest_release_number: '1.5.1', latest_release_published_at: @published_at)
     @metadata[:versions].first[:yanked] = true
-    stub_request(:get, 'https://crates.io/api/v1/crates/lazy_static')
+    stub_request(:get, 'https://crates.io/api/v1/crates/lazy_static/versions?per_page=100')
       .to_return(status: 200, body: @metadata.to_json, headers: { content_type: 'application/json' })
 
     UpdateVersionsWorker.new.perform(@package.id)

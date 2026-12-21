@@ -59,15 +59,30 @@ module Ecosystem
     end
 
     def fetch_package_metadata_uncached(name)
-      get("#{@registry_url}/api/v1/crates/#{name}")
+      get("#{@registry_url}/api/v1/crates/#{name}?include=keywords,categories")
     rescue URI::InvalidURIError => e
       Rails.logger.warn "Invalid package name for Cargo: #{name.inspect} - #{e.message}"
       nil
     end
 
+    def fetch_versions(name)
+      versions = []
+      query = "?per_page=100"
+      loop do
+        json = get("#{@registry_url}/api/v1/crates/#{name}/versions#{query}")
+        versions += Array(json["versions"])
+        query = json.dig("meta", "next_page")
+        break if query.blank?
+        sleep 1
+      end
+      versions
+    end
+
     def map_package_metadata(package)
-      return false unless package.present? && package["versions"].present?
-      latest_version = package["versions"].to_a.first
+      return false unless package.is_a?(Hash) && package["crate"].present?
+      versions = fetch_versions(package["crate"]["id"])
+      return false if versions.blank?
+      latest_version = versions.first
       {
         name: package["crate"]["id"],
         homepage: package["crate"]["homepage"],
@@ -75,7 +90,7 @@ module Ecosystem
         keywords_array: Array.wrap(package["crate"]["keywords"]),
         licenses: latest_version["license"],
         repository_url: repo_fallback(package["crate"]["repository"], package["crate"]["homepage"]),
-        versions: package["versions"],
+        versions: versions,
         downloads: package["crate"]["downloads"],
         downloads_period: 'total',
         metadata: {

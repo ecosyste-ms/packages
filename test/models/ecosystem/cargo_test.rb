@@ -79,9 +79,36 @@ class CargoTest < ActiveSupport::TestCase
     assert_equal recently_updated_package_names.last, 'findsrouce'
   end
 
+  def stub_crate(name, fixture = name)
+    stub_request(:get, "https://crates.io/api/v1/crates/#{name}?include=keywords,categories")
+      .to_return({ status: 200, body: file_fixture("cargo/#{fixture}") })
+    stub_request(:get, "https://crates.io/api/v1/crates/#{name}/versions?per_page=100")
+      .to_return({ status: 200, body: file_fixture("cargo/#{fixture}_versions") })
+  end
+
+  test 'package_metadata follows meta.next_page to collect every version' do
+    stub_crate('parameters_lib')
+    versions = JSON.parse(file_fixture('cargo/parameters_lib_versions').read)['versions']
+    stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib/versions?per_page=100")
+      .to_return({ status: 200, body: { versions: versions.first(2), meta: { total: 4, next_page: '?per_page=100&seek=abc' } }.to_json })
+    stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib/versions?per_page=100&seek=abc")
+      .to_return({ status: 200, body: { versions: versions.last(2), meta: { total: 4, next_page: nil } }.to_json })
+    @ecosystem.stubs(:sleep)
+
+    package_metadata = @ecosystem.package_metadata('parameters_lib')
+
+    assert_equal ["0.2.2", "0.1.0", "0.1.0-dev.2", "0.1.0-dev.1"], package_metadata[:versions].map { |v| v['num'] }
+  end
+
+  test 'package_metadata is false for a missing crate' do
+    stub_request(:get, "https://crates.io/api/v1/crates/nope?include=keywords,categories")
+      .to_return({ status: 404, body: { errors: [{ detail: 'crate `nope` does not exist' }] }.to_json })
+
+    assert_equal false, @ecosystem.package_metadata('nope')
+  end
+
   test 'package_metadata' do
-    stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib")
-      .to_return({ status: 200, body: file_fixture('cargo/parameters_lib') })
+    stub_crate('parameters_lib')
     package_metadata = @ecosystem.package_metadata('parameters_lib')
     
     assert_equal package_metadata[:name], "parameters_lib"
@@ -96,8 +123,7 @@ class CargoTest < ActiveSupport::TestCase
   end
 
   test 'versions_metadata' do
-    stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib")
-      .to_return({ status: 200, body: file_fixture('cargo/parameters_lib') })
+    stub_crate('parameters_lib')
     package_metadata = @ecosystem.package_metadata('parameters_lib')
     versions_metadata = @ecosystem.versions_metadata(package_metadata)
 
@@ -224,8 +250,7 @@ class CargoTest < ActiveSupport::TestCase
   end
 
   test 'versions_metadata includes cargo specific fields' do
-    stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib")
-      .to_return({ status: 200, body: file_fixture('cargo/parameters_lib') })
+    stub_crate('parameters_lib')
     package_metadata = @ecosystem.package_metadata('parameters_lib')
     versions_metadata = @ecosystem.versions_metadata(package_metadata)
     
@@ -238,8 +263,7 @@ class CargoTest < ActiveSupport::TestCase
   end
 
   test 'versions_metadata includes newer cargo api fields' do
-    stub_request(:get, "https://crates.io/api/v1/crates/serde")
-      .to_return({ status: 200, body: file_fixture('cargo/serde_fresh') })
+    stub_crate('serde', 'serde_fresh')
     package_metadata = @ecosystem.package_metadata('serde')
     versions_metadata = @ecosystem.versions_metadata(package_metadata)
     
@@ -254,8 +278,7 @@ class CargoTest < ActiveSupport::TestCase
   end
 
   test 'check_status reuses memoized metadata without extra HTTP request' do
-    stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib")
-      .to_return({ status: 200, body: file_fixture('cargo/parameters_lib') })
+    stub_crate('parameters_lib')
 
     package = Package.new(ecosystem: 'Cargo', name: 'parameters_lib')
 
@@ -267,6 +290,6 @@ class CargoTest < ActiveSupport::TestCase
     assert_nil status
 
     # The API should only have been called once (for the initial fetch)
-    assert_requested(:get, "https://crates.io/api/v1/crates/parameters_lib", times: 1)
+    assert_requested(:get, "https://crates.io/api/v1/crates/parameters_lib?include=keywords,categories", times: 1)
   end
 end
