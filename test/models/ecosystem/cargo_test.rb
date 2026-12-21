@@ -7,6 +7,7 @@ class CargoTest < ActiveSupport::TestCase
     @package = Package.new(ecosystem: 'Cargo', name: 'rand')
     @version = @package.versions.build(number: '0.8.5')
     @maintainer = @registry.maintainers.build(login: 'foo')
+    @ecosystem.stubs(:sleep)
   end
 
   test 'registry_url' do
@@ -82,22 +83,33 @@ class CargoTest < ActiveSupport::TestCase
   def stub_crate(name, fixture = name)
     stub_request(:get, "https://crates.io/api/v1/crates/#{name}?include=keywords,categories")
       .to_return({ status: 200, body: file_fixture("cargo/#{fixture}") })
-    stub_request(:get, "https://crates.io/api/v1/crates/#{name}/versions?per_page=100")
+    stub_request(:get, "https://crates.io/api/v1/crates/#{name}/versions?per_page=100&sort=date")
       .to_return({ status: 200, body: file_fixture("cargo/#{fixture}_versions") })
   end
 
   test 'package_metadata follows meta.next_page to collect every version' do
     stub_crate('parameters_lib')
     versions = JSON.parse(file_fixture('cargo/parameters_lib_versions').read)['versions']
-    stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib/versions?per_page=100")
-      .to_return({ status: 200, body: { versions: versions.first(2), meta: { total: 4, next_page: '?per_page=100&seek=abc' } }.to_json })
-    stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib/versions?per_page=100&seek=abc")
+    stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib/versions?per_page=100&sort=date")
+      .to_return({ status: 200, body: { versions: versions.first(2), meta: { total: 4, next_page: '?per_page=100&sort=date&seek=abc' } }.to_json })
+    stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib/versions?per_page=100&sort=date&seek=abc")
       .to_return({ status: 200, body: { versions: versions.last(2), meta: { total: 4, next_page: nil } }.to_json })
-    @ecosystem.stubs(:sleep)
+    @ecosystem.expects(:sleep).with(1).twice
 
     package_metadata = @ecosystem.package_metadata('parameters_lib')
 
     assert_equal ["0.2.2", "0.1.0", "0.1.0-dev.2", "0.1.0-dev.1"], package_metadata[:versions].map { |v| v['num'] }
+  end
+
+  test 'package_metadata raises when a versions page fails' do
+    stub_crate('parameters_lib')
+    versions = JSON.parse(file_fixture('cargo/parameters_lib_versions').read)['versions']
+    stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib/versions?per_page=100&sort=date")
+      .to_return({ status: 200, body: { versions: versions.first(2), meta: { total: 4, next_page: '?per_page=100&sort=date&seek=abc' } }.to_json })
+    stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib/versions?per_page=100&sort=date&seek=abc")
+      .to_return({ status: 429, body: { errors: [{ detail: 'Too many requests' }] }.to_json })
+
+    assert_raises(Ecosystem::Cargo::VersionsUnavailable) { @ecosystem.package_metadata('parameters_lib') }
   end
 
   test 'package_metadata is false for a missing crate' do

@@ -2,6 +2,8 @@
 
 module Ecosystem
   class Cargo < Base
+    class VersionsUnavailable < RuntimeError; end
+
     def registry_url(package, version = nil)
       "#{@registry_url}/crates/#{package.name}/#{version}"
     end
@@ -67,13 +69,14 @@ module Ecosystem
 
     def fetch_versions(name)
       versions = []
-      query = "?per_page=100"
+      query = "?per_page=100&sort=date"
       loop do
+        sleep 1
         json = get("#{@registry_url}/api/v1/crates/#{name}/versions#{query}")
-        versions += Array(json["versions"])
+        raise VersionsUnavailable, "#{name}#{query}" unless json.is_a?(Hash) && json["versions"].is_a?(Array)
+        versions += json["versions"]
         query = json.dig("meta", "next_page")
         break if query.blank?
-        sleep 1
       end
       versions
     end

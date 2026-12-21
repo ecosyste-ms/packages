@@ -19,8 +19,9 @@ class ReleaseSyncTest < ActionDispatch::IntegrationTest
     }
     stub_request(:get, 'https://crates.io/api/v1/crates/lazy_static?include=keywords,categories')
       .to_return(status: 200, body: { crate: { id: 'lazy_static', keywords: [], downloads: 100 }, versions: nil }.to_json, headers: { content_type: 'application/json' })
-    stub_request(:get, 'https://crates.io/api/v1/crates/lazy_static/versions?per_page=100')
+    stub_request(:get, 'https://crates.io/api/v1/crates/lazy_static/versions?per_page=100&sort=date')
       .to_return(status: 200, body: @metadata.to_json, headers: { content_type: 'application/json' })
+    Ecosystem::Cargo.any_instance.stubs(:sleep)
     stub_request(:get, %r{https://crates.io/api/v1/crates/lazy_static/1\.5\.[01]/dependencies})
       .to_return(status: 200, body: { dependencies: [] }.to_json, headers: { content_type: 'application/json' })
   end
@@ -150,7 +151,7 @@ class ReleaseSyncTest < ActionDispatch::IntegrationTest
     @package.versions.create!(number: '1.5.1', published_at: @published_at, latest: true)
     @package.update!(latest_release_number: '1.5.1', latest_release_published_at: @published_at)
     @metadata[:versions].first[:yanked] = true
-    stub_request(:get, 'https://crates.io/api/v1/crates/lazy_static/versions?per_page=100')
+    stub_request(:get, 'https://crates.io/api/v1/crates/lazy_static/versions?per_page=100&sort=date')
       .to_return(status: 200, body: @metadata.to_json, headers: { content_type: 'application/json' })
 
     UpdateVersionsWorker.new.perform(@package.id)
