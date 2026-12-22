@@ -1,7 +1,7 @@
 WITH metrics AS (
     SELECT *,
         dictGetOrNull('repository_stats', 'stargazers_count', toUInt64(id)) AS stars,
-        dictGetOrNull('repository_stats', 'forks_count', toUInt64(id)) AS forks,
+        nullIf(dictGetOrNull('repository_stats', 'forks_count', toUInt64(id)), -1) AS forks,
         sumIf(downloads, eligible) OVER () > 0 AND {hackage:UInt8} = 0 AS use_downloads,
         if(use_downloads, downloads, dependent_repos_count) AS weight
     FROM ranking_inputs
@@ -47,8 +47,8 @@ SELECT id, revision,
        toUInt8(unreachable),
        (1 - dictHas('repository_stats', toUInt64(id)))
          + throwIf(arrayExists(v -> v < 0, vals), 'Negative ranking metric') AS missing
-FROM percentiles
-ORDER BY id
+-- Match the export order before JSON formatting expands the rows.
+FROM (SELECT * FROM percentiles ORDER BY id)
 SETTINGS max_threads = 4, max_memory_usage = 8000000000,
-         max_bytes_before_external_sort = 1500000000, max_bytes_ratio_before_external_sort = 0
+         max_bytes_before_external_sort = 256000000, max_bytes_ratio_before_external_sort = 0
 FORMAT TSV

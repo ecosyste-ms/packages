@@ -137,11 +137,15 @@ class RegistryRankingPublisher
     raise "missing repository statistics"
   end
 
+  def ranking_sql
+    Rails.root.join("lib/clickhouse/registry_rankings.sql").read
+  end
+
   def calculate(input, output)
     renew_lock! if @token
     check_stats!
     uri = URI(ENV.fetch("CLICKHOUSE_URL"))
-    uri.query = URI.encode_www_form(readonly: 2, query: Rails.root.join("lib/clickhouse/registry_rankings.sql").read,
+    uri.query = URI.encode_www_form(readonly: 2, query: ranking_sql,
                                    param_packages: @registry.packages_count, param_hackage: @registry.ecosystem == "hackage" ? 1 : 0)
     request = Net::HTTP::Post.new(uri)
     request.basic_auth(ENV.fetch("CLICKHOUSE_USER"), ENV.fetch("CLICKHOUSE_PASSWORD"))

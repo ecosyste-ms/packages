@@ -502,9 +502,11 @@ class Registry < ApplicationRecord
   end
 
   def top_percentage_for_json(package, json_field)
-    return nil if package.repo_metadata.nil? || package.repo_metadata[json_field].nil?
-    Rails.cache.fetch("top_percentage_for_json/#{id}/#{json_field}/#{package.repo_metadata[json_field]}", expires_in: 1.day) do
-      packages.active.where("(repo_metadata ->> '#{json_field}')::text::integer > ?", package.repo_metadata[json_field]).count.to_f / packages_count * 100
+    value = package.repo_metadata&.dig(json_field)
+    return if value.nil? || (json_field == 'forks_count' && value.to_s == '-1')
+
+    Rails.cache.fetch("top_percentage_for_json/#{id}/#{json_field}/#{value}", expires_in: 1.day) do
+      packages.active.where("(repo_metadata ->> '#{json_field}')::text::integer > ?", value).count.to_f / packages_count * 100
     end
   end
 
@@ -939,7 +941,9 @@ class Registry < ApplicationRecord
   def rankings_snapshot_sql(table)
     columns = Package::RANKED_FIELDS.map do |field|
       next "packages.#{field}" unless Package::REPO_METADATA_RANKED_FIELDS.include?(field)
-      "(packages.repo_metadata ->> '#{field}')::text::integer AS #{field}"
+      value = "(packages.repo_metadata ->> '#{field}')::text::integer"
+      value = "NULLIF(#{value}, -1)" if field == :forks_count
+      "#{value} AS #{field}"
     end
     # Active packages up to and including this value, minus the active packages tied at it.
     # Frame exclusion (EXCLUDE GROUP) would do the same but scales quadratically.
