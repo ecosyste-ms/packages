@@ -685,6 +685,12 @@ class Registry < ApplicationRecord
     Package.where(registry_id: Registry.where(ecosystem: ecosystem).select(:id)).declaring_repository(key, repository_urls).pluck(:id)
   end
 
+  def dependent_repo_source
+    return "rubygems.org" if ecosystem.casecmp?("rubygems") && name == "gem.coop"
+
+    name
+  end
+
   # Other URLs that serve this registry's packages, such as Central's repo1 and repo.maven.apache.org.
   def repository_urls
     [url] + Array(metadata.to_h['aliases'])
