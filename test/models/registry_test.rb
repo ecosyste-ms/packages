@@ -592,6 +592,15 @@ class RegistryTest < ActiveSupport::TestCase
     assert_equal 1, package.reload.maintainers_count
   end
 
+  test 'sync_maintainers keeps maintainers when the ecosystem returns an empty list' do
+    package = @registry.packages.create!(name: 'some-package', ecosystem: @registry.ecosystem)
+    @registry.ecosystem_instance.stubs(:maintainers_metadata).returns([{uuid: 'visible-uuid', login: 'visibleuser'}], [])
+
+    2.times { @registry.sync_maintainers(package) }
+
+    assert_equal ['visibleuser'], package.maintainers.reload.pluck(:login)
+  end
+
   test 'sync_package emits package.created and version.created for new package' do
     LiveEvent.stubs(:enabled?).returns(true)
 

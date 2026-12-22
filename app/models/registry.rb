@@ -563,7 +563,7 @@ class Registry < ApplicationRecord
     maintainers_json = ecosystem_instance.maintainers_metadata(package.name)
     maintainer_records = []
 
-    return unless maintainers_json.present?
+    return unless maintainers_json.present? || (maintainers_json == [] && ecosystem_instance.sync_empty_maintainers?)
 
     identity_candidates = maintainers_json.flat_map do |maintainer|
       maintainer.values_at(:uuid, :login).compact.flat_map do |identifier|
