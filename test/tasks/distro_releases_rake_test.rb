@@ -17,6 +17,105 @@ class DistroReleasesRakeTest < ActiveSupport::TestCase
       .to_return(body: { result: { releases: rows } }.to_json)
   end
 
+  def sync_lifecycles
+    task = Rake::Task['distro:sync_lifecycles']
+    task.reenable
+    task.invoke
+  end
+
+  def registry(ecosystem, version)
+    name = "#{ecosystem}-#{version}"
+    Registry.create!(name: name, ecosystem: ecosystem, version: version, url: "https://example.org/#{name}")
+  end
+
+  test 'sync stores standard and extended support separately without replacing other registry metadata' do
+    ubuntu = registry('Ubuntu', '24.04')
+    ubuntu.update!(metadata: { 'import_coverage' => { 'state' => 'complete' } })
+    url = DistroReleaseChecker.feed_url('ubuntu')
+    release = { name: '24.04', releaseDate: '2024-04-25', eoasFrom: '2028-01-01',
+                eolFrom: '2029-05-31', eoesFrom: '2034-04-25' }
+    stub_request(:get, url).to_return(body: { result: { releases: [release] } }.to_json)
+    sync_lifecycles
+    snapshot = ubuntu.reload.metadata.fetch('lifecycle')
+    assert_equal 'complete', ubuntu.metadata.dig('import_coverage', 'state')
+    assert_equal '2024-04-25', snapshot['release_date']
+    assert_equal '2029-05-31', snapshot['support_end']
+    assert_equal '2034-04-25', snapshot['extended_support_end']
+    assert_equal url, snapshot['source']
+    assert_in_delta Time.current, Time.iso8601(snapshot['checked_at']), 2
+
+    release[:eolFrom] = nil
+    stub_request(:get, url).to_return(body: { result: { releases: [release] } }.to_json)
+    sync_lifecycles
+    assert_nil ubuntu.reload.metadata.fetch('lifecycle').fetch('support_end')
+    assert_equal '2034-04-25', ubuntu.metadata.dig('lifecycle', 'extended_support_end')
+  end
+
+  test 'sync matches registry channels and major branches without guessing dates for unknown releases' do
+    rolling = [registry('alpine', 'edge'), registry('nixpkgs', 'unstable'), registry('postmarketos', 'master')]
+    alpine = registry('alpine', 'v3.25')
+    legacy = registry('postmarketos', 'v23.12')
+    freebsd = registry('freebsd', '15')
+    pkgsrc = registry('pkgsrc', '11.1')
+    stub_request(:get, DistroReleaseChecker.feed_url('freebsd')).to_return(body: { result: { releases: [
+      { name: '15', releaseDate: '2025-12-02', eolFrom: '2029-12-31' },
+      { name: '15.1', releaseDate: '2026-06-16', eolFrom: '2027-03-31' }
+    ] } }.to_json)
+    sync_lifecycles
+    rolling.each { |row| assert_equal true, row.reload.metadata.dig('lifecycle', 'rolling') }
+    assert_equal false, legacy.reload.metadata.dig('lifecycle', 'rolling')
+    assert_nil legacy.metadata.dig('lifecycle', 'support_end')
+    assert_equal '2026-01-01', alpine.reload.metadata.dig('lifecycle', 'release_date')
+    assert_equal '2029-12-31', freebsd.reload.metadata.dig('lifecycle', 'support_end')
+    assert_equal '2026-01-01', pkgsrc.reload.metadata.dig('lifecycle', 'release_date')
+    assert_nil pkgsrc.metadata.dig('lifecycle', 'support_end')
+    assert_requested :get, DistroReleaseChecker.feed_url('alpine'), times: 1
+  end
+
+  test 'a future release remains a numbered channel with unknown dates' do
+    registry = registry('alpine', 'v3.26')
+    url = DistroReleaseChecker.feed_url('alpine')
+    releases = [{ name: '3.25', releaseDate: '2026-01-01' }, { name: '3.26', releaseDate: '2099-01-01' }]
+    stub_request(:get, url).to_return(body: { result: { releases: releases } }.to_json)
+    sync_lifecycles
+    snapshot = registry.reload.metadata.fetch('lifecycle')
+    assert_equal false, snapshot['rolling']
+    assert_nil snapshot.fetch('release_date')
+    assert_equal url, snapshot['source']
+    assert_in_delta Time.current, Time.iso8601(snapshot['checked_at']), 2
+  end
+
+  test 'a malformed support date leaves the entire previous feed intact' do
+    ubuntu = registry('ubuntu', '26.10')
+    older = registry('ubuntu', '20.10')
+    sync_lifecycles
+    previous = [ubuntu, older].map { |row| row.reload.metadata }
+    releases = [
+      { name: '26.10', releaseDate: '2026-10-15', eolFrom: '2027-07-15' },
+      { name: '20.10', releaseDate: '2020-10-22', eolFrom: 'invalid' }
+    ]
+    stub_request(:get, DistroReleaseChecker.feed_url('ubuntu')).to_return(body: { result: { releases: releases } }.to_json)
+    _, error = capture_io { assert_raises(SystemExit) { sync_lifecycles } }
+    assert_includes error, 'ubuntu'
+    assert_equal previous, [ubuntu, older].map { |row| row.reload.metadata }
+  end
+
+  test 'a missing release or failed feed retains its last success and other feeds still run' do
+    debian = registry('debian', '13')
+    sync_lifecycles
+    previous = debian.reload.metadata.fetch('lifecycle')
+    stub_feed('debian', ['12'])
+    assert_output('', /No release for debian-13/) { sync_lifecycles }
+    assert_equal previous, debian.reload.metadata['lifecycle']
+
+    nix = registry('nixpkgs', '26.05')
+    stub_request(:get, DistroReleaseChecker.feed_url('debian')).to_return(status: 503)
+    _, error = capture_io { assert_raises(SystemExit) { sync_lifecycles } }
+    assert_includes error, 'debian'
+    assert_equal previous, debian.reload.metadata['lifecycle']
+    assert_equal '2026-01-01', nix.reload.metadata.dig('lifecycle', 'release_date')
+  end
+
   setup do
     Rails.application.load_tasks unless Rake::Task.task_defined?('distro:check_releases')
     {
