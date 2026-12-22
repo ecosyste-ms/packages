@@ -27,7 +27,7 @@ class RpmTest < ActiveSupport::TestCase
     XML
   end
 
-  def indexes(release, updates = release, formats: %w[gz gz])
+  def indexes(release, updates = release, formats: %w[gz gz], timestamps: [])
     Dir.mktmpdir do |dir|
       [@url, "#{@url}/updates"].zip([release, updates]).each_with_index do |(url, packages), i|
         format = formats.fetch(i)
@@ -43,12 +43,26 @@ class RpmTest < ActiveSupport::TestCase
         href = "repodata/primary.xml.#{format}"
         stub_request(:get, "#{url}/repodata/repomd.xml").to_return(body: <<~XML)
           <repomd xmlns="http://linux.duke.edu/metadata/repo">
-            <data type="primary"><checksum type="sha256">#{checksum}</checksum><location href="#{href}"/></data>
+            <data type="primary"><checksum type="sha256">#{checksum}</checksum><location href="#{href}"/>
+              #{"<timestamp>#{timestamps[i]}</timestamp>" if timestamps[i]}
+            </data>
           </repomd>
         XML
         @rpm.stubs(:primary_file).with(url, href, checksum).returns(path)
       end
       yield
+    end
+  end
+
+  test 'a retry uses the latest timestamp from the successful repositories only' do
+    indexes([rpm('tool')], timestamps: [Time.utc(2026, 5, 9).to_i]) do
+      stub_request(:get, "#{@url}/updates/repodata/repomd.xml").to_return(status: 503)
+      assert_empty @registry.missing_package_names
+      assert_equal 'failed', @registry.reload.metadata.dig('import_coverage', 'state')
+    end
+    indexes([rpm('tool')], timestamps: [Time.utc(2026, 5, 7).to_i, Time.utc(2026, 5, 6).to_i]) do
+      assert_equal ['tool'], @registry.missing_package_names
+      assert_equal '2026-05-07', @registry.reload.metadata.dig('import_coverage', 'index_date')
     end
   end
 

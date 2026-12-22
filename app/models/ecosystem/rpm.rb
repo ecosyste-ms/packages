@@ -90,6 +90,7 @@ module Ecosystem
 
     def packages_by_name
       @packages_by_name ||= begin
+        @index_date = nil
         packages = {}
         repositories.each do |repository, url|
           read_repository(url) do |entry|
@@ -151,6 +152,8 @@ module Ecosystem
         raise InvalidIndex, "Missing or unsupported primary index for #{url}"
       end
 
+      timestamp = primary.at_xpath('timestamp')&.text.to_i
+      @index_date = [@index_date, Time.at(timestamp).utc.to_date].compact.max if timestamp.positive?
       file = primary_file(url, href, checksum)
       if href.end_with?('.gz')
         Zlib::GzipReader.open(file) { |io| parse_index(io, &block) }

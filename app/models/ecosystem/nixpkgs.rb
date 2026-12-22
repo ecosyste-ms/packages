@@ -52,7 +52,9 @@ module Ecosystem
       # Use class-level cache keyed by channel to avoid re-downloading
       # when new ecosystem instances are created (e.g., from package.registry)
       @@packages_cache ||= {}
-      @@packages_cache[channel] ||= load_packages_json
+      index = @@packages_cache[channel] ||= load_packages_json
+      @index_date = index['index_date']
+      index['packages'] || {}
     end
 
     def self.clear_packages_cache!
@@ -69,7 +71,7 @@ module Ecosystem
         raise "Invalid packages.json data for #{channel}"
       end
 
-      data['packages'] || {}
+      data
     end
 
     def download_and_cache_packages(ttl: 1.hour)
@@ -101,6 +103,17 @@ module Ecosystem
       parsed = Oj.load(decompressed)
       if parsed.nil? || !parsed.is_a?(Hash) || !parsed.key?('packages')
         raise "Invalid packages.json format from #{packages_url}: #{parsed.inspect.truncate(100)}"
+      end
+
+      # Keep the date in the same atomic write without re-encoding the entire index.
+      modified = response.headers['last-modified']
+      if modified.present?
+        begin
+          date = Time.httpdate(modified).utc.to_date.iso8601
+          decompressed.insert(decompressed.rindex('}'), %(,"index_date":"#{date}"))
+        rescue ArgumentError
+          Rails.logger.warn "[Nixpkgs] Invalid Last-Modified header for #{channel}"
+        end
       end
 
       # Write to a temp file and atomically rename to avoid race conditions

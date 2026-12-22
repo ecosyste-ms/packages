@@ -120,16 +120,17 @@ module Ecosystem
         begin
           rec = Oj.load(line)
         rescue Oj::ParseError => e
+          @incomplete_index = true
           Rails.logger.warn("FreeBSD packagesite JSON parse error: #{e.message}")
           next
         end
 
-        next unless rec.is_a?(Hash)
+        unless rec.is_a?(Hash) && rec['name'].present?
+          @incomplete_index = true
+          next
+        end
 
-        name = rec['name']
-        next if name.blank?
-
-        idx[name] = rec
+        idx[rec['name']] = rec
       end
 
       @packages_by_name = idx

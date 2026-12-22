@@ -6,6 +6,7 @@ module Ecosystem
   class Base
     attr_accessor :registry
     attr_accessor :registry_url
+    attr_reader :incomplete_index, :index_date
 
     def initialize(registry)
       @registry = registry
@@ -383,21 +384,21 @@ module Ecosystem
       end
 
       Dir.mktmpdir do |dir|
-        system('wget', '-q', '-P', dir, url)
+        success = system('wget', '-q', '-P', dir, url)
         downloaded = Dir.glob("#{dir}/*").first
 
-        if downloaded.nil? || !File.exist?(downloaded)
-          Rails.logger.error "Failed to download from #{url}: wget returned no files, deleting stale cache if exists"
+        unless success && downloaded && File.exist?(downloaded)
+          Rails.logger.error "Failed to download from #{url}, deleting stale cache if present"
           File.delete(cached_file) if cached_file.exist?
           return nil
         end
 
         if downloaded.end_with?('.tar.gz')
-          system('tar', '-xzf', downloaded, '-C', dir)
+          extracted_ok = system('tar', '-xzf', downloaded, '-C', dir)
           extracted = Dir.glob("#{dir}/*").reject { |f| f.end_with?('.tar.gz') }.first
 
-          if extracted.nil?
-            Rails.logger.error "Failed to extract #{downloaded}: no files found after extraction, deleting stale cache if exists"
+          unless extracted_ok && extracted
+            Rails.logger.error "Failed to extract #{downloaded}, deleting stale cache if present"
             File.delete(cached_file) if cached_file.exist?
             return nil
           end
@@ -429,7 +430,10 @@ module Ecosystem
     end
 
     def parse_apkindex(file, repository = nil)
-      return [] if file.nil? || !File.exist?(file)
+      unless file && File.size?(file)
+        @incomplete_index = true
+        return []
+      end
 
       packages = []
       package = repository ? {'r' => repository} : {}

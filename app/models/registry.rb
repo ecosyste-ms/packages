@@ -199,21 +199,29 @@ class Registry < ApplicationRecord
   MISSING_PACKAGE_NAMES_LIMIT = 5_000
 
   def missing_package_names
+    coverage = ImportCoverage.for(self)
     all_names = all_package_names
     all_names = all_names.keys if all_names.is_a?(Hash)
     all_names = Array(all_names)
-    return [] if all_names.empty?
+    all_names = all_names.compact_blank.uniq if coverage
+    if all_names.empty?
+      coverage&.record('failed')
+      return []
+    end
 
     missing = []
     scanned = 0
-    existing = packages
-    existing = existing.where("status IS DISTINCT FROM 'removed'") if ecosystem_instance.is_a?(Ecosystem::Deb)
     all_names.each_slice(10_000) do |batch|
       scanned += batch.length
-      existing_in_batch = existing.where(name: batch).pluck(:name).to_set
+      existing_in_batch = if coverage
+                            coverage.existing_names(batch)
+                          else
+                            packages.where(name: batch).pluck(:name).to_set
+                          end
       missing.concat(batch.reject { |name| existing_in_batch.include?(name) })
       break if missing.length >= MISSING_PACKAGE_NAMES_LIMIT
     end
+    coverage&.finish(all_names.length, scanned)
     if missing.length >= MISSING_PACKAGE_NAMES_LIMIT
       more = scanned < all_names.length ? '+' : ''
       Rails.logger.warn("missing_package_names for #{name} (#{ecosystem}) found #{missing.length}#{more} names; capping at #{MISSING_PACKAGE_NAMES_LIMIT}")
@@ -221,6 +229,7 @@ class Registry < ApplicationRecord
     end
     missing
   rescue => e
+    coverage&.record('failed')
     Rails.logger.error("Error in missing_package_names for registry #{id} (#{ecosystem}): #{e.message}")
     []
   end
@@ -550,12 +559,16 @@ class Registry < ApplicationRecord
   def update_extra_counts
     self.active_packages_count = packages.active.count
     self.namespaces_count = packages.where.not(namespace: nil).distinct.count(:namespace)
-    self.metadata['funded_packages_count'] = fetch_funded_packages_count
+    funded = fetch_funded_packages_count
     self.keywords_count = count_keywords
     self.versions_count = packages.sum(:versions_count)
     self.downloads = packages.where(status: 'active').or(packages.where.not(status: ['removed', 'unpublished'])).sum(:downloads)
     self.dependent_repos_count = packages.where(status: 'active').or(packages.where.not(status: ['removed', 'unpublished'])).sum(:dependent_repos_count)
-    save
+    Registry.transaction do
+      current = Registry.lock.where(id: id).pick(:metadata)
+      self.metadata = current.to_h.merge('funded_packages_count' => funded)
+      save
+    end
   end
 
   def fetch_funded_packages_count
