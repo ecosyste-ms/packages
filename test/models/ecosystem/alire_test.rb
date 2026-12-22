@@ -134,12 +134,11 @@ class AlireTest < ActiveSupport::TestCase
         Registry.find(@registry.id).sync_package("ada_caser", force: true)
       end
       stale.define_singleton_method(:with_lock) do |*args, &block|
-        super(*args, &block).tap do
-          callback, restore = restore, nil
-          callback&.call
-        end
+        callback, restore = restore, nil
+        callback&.call
+        super(*args, &block)
       end
-      stale.packages.find(package.id).check_status
+      assert_raises(Registry::ConcurrentPackageSync) { stale.packages.find(package.id).check_status }
 
       assert_nil restore
       assert_nil package.reload.status
