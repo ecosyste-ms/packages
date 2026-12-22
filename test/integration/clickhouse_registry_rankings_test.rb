@@ -44,6 +44,30 @@ class ClickhouseRegistryRankingsTest < ActiveSupport::TestCase
     assert result.success?, result.body
   end
 
+  test "a missing fork count and minus one give the same score while zero remains ranked" do
+    @publisher.run(apply: true)
+    before = @packages.first.reload.rankings
+    sql(<<~SQL)
+      INSERT INTO #{@db}.repository_counts VALUES
+        (#{@packages[0].id},0,-1,toUnixTimestamp64Nano(now64(9))),
+        (#{@packages[1].id},1,0,toUnixTimestamp64Nano(now64(9))),
+        (#{@packages[2].id},2,1,toUnixTimestamp64Nano(now64(9)))
+    SQL
+    sql("SYSTEM RELOAD DICTIONARY #{@db}.repository_stats")
+    assert_equal 2, @publisher.run[:changes]
+    assert_equal 2, @publisher.run(apply: true)[:written]
+    assert_equal before, @packages.first.reload.rankings
+    assert_nil @packages.first.rankings["forks_count"]
+    assert_equal 0.025, @packages[1].reload.rankings["forks_count"]
+    assert_equal 0, @packages[2].reload.rankings["forks_count"]
+  end
+
+  test "other negative metrics still stop publication" do
+    @packages.first.update_column(:downloads, -1)
+    assert_raises(Net::HTTPFatalError) { @publisher.run(apply: true) }
+    assert_equal 0, @publisher.report[:written]
+  end
+
   test "an unreachable threshold preserves every flag while updating rankings" do
     @packages.last.update!(status: "deprecated")
     before = @packages.map(&:critical)
