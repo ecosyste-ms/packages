@@ -20,7 +20,7 @@ class DistroReleasesRakeTest < ActiveSupport::TestCase
   setup do
     Rails.application.load_tasks unless Rake::Task.task_defined?('distro:check_releases')
     {
-      'alpine' => %w[3.25 3.24 3.2], 'nura' => %w[26.06], 'nixos' => %w[26.05],
+      'alpine' => %w[3.25 3.24 3.2], 'nura' => %w[26.12 26.06], 'nixos' => %w[26.05],
       'ubuntu' => %w[26.10 20.10], 'debian' => %w[13], 'freebsd' => %w[14.5 15.1],
       'netbsd' => %w[10 11], 'openbsd' => %w[8.0]
     }.each { |product, versions| stub_feed(product, versions) }
