@@ -99,6 +99,7 @@ class EcosystemVersionRenderingTest < ActiveSupport::TestCase
       documentation: ['https://docs.juliahub.com/General/JSON/stable/', 'https://docs.juliahub.com/General/JSON/1.2.3/']
     },
     'lean' => { name: 'leanprover-community/mathlib4', install: nil, documentation: nil },
+    'luarocks' => { name: 'luasocket', install: ['luarocks install luasocket', 'luarocks install luasocket 1.2.3'], documentation: nil },
     'maven' => {
       name: 'org.apache.commons:commons-lang3', install: nil,
       documentation: ['https://appdoc.app/artifact/org.apache.commons/commons-lang3/', 'https://appdoc.app/artifact/org.apache.commons/commons-lang3/1.2.3']

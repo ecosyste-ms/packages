@@ -5,6 +5,17 @@ class SeedsTest < ActiveSupport::TestCase
     silence_warnings { load Rails.root.join('db/seeds.rb') }
   end
 
+  test 'seeds the default LuaRocks registry with a request limit' do
+    load_seeds
+
+    registry = Registry.find_by!(name: 'luarocks.org')
+    assert registry.default
+    assert_equal 'https://luarocks.org', registry.url
+    assert_equal 'luarocks', registry.ecosystem
+    assert_equal 'luarocks', registry.github
+    assert_equal 1, registry.rate_limit
+  end
+
   test 'seeds every current ubuntu release' do
     load_seeds
 
