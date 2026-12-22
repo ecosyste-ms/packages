@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_19_165700) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_22_152500) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "pg_stat_statements"
@@ -212,6 +212,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_19_165700) do
     t.index ["registry_id"], name: "index_registry_growth_stats_on_registry_id"
   end
 
+  create_table "registry_ranking_leases", primary_key: "registry_id", id: :bigint, default: nil, force: :cascade do |t|
+    t.uuid "token", null: false
+    t.timestamptz "expires_at", null: false
+  end
+
   create_table "repositories", id: :bigint, default: nil, force: :cascade do |t|
     t.json "metadata", default: {}, null: false
     t.datetime "tags_synced_at"
@@ -268,5 +273,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_19_165700) do
 
   add_foreign_key "advisories", "sources"
   add_foreign_key "registry_growth_stats", "registries"
+  add_foreign_key "registry_ranking_leases", "registries", on_delete: :cascade
   add_foreign_key "tags", "repositories", on_delete: :cascade
 end

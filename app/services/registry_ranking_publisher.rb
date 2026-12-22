@@ -20,12 +20,7 @@ class RegistryRankingPublisher
 
     Package.connection_pool.with_connection do |connection|
       @connection = connection
-      if apply
-        @token = SecureRandom.uuid
-        locked = REDIS.set(lock_key, @token, nx: true, ex: LOCK_TTL)
-        raise "ranking import already running" unless locked
-        @renew_at = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 60
-      end
+      locked = acquire_lock! if apply
       @report = { registry: @registry.name, mode: apply ? "apply" : "dry_run", packages: 0, changes: 0,
                   promotions: 0, demotions: 0, conflicts: 0, written: 0, retries: 0, through_id: nil }
       Tempfile.create("ranking-inputs") do |input|
@@ -42,26 +37,56 @@ class RegistryRankingPublisher
     end
   end
 
-  def lock_key
-    "registry-rankings:#{@registry.id}"
+  # Older publishers take an exclusive lock with a signed 32-bit registry ID.
+  def legacy_lock_available
+    return "TRUE" if @registry.id > 2_147_483_647
+
+    "pg_try_advisory_xact_lock_shared(hashtext('registry_rankings'), #{@registry.id.to_i})"
+  end
+
+  def acquire_lock!
+    @token = SecureRandom.uuid
+    acquired = @connection.exec_update(<<~SQL, "Acquire ranking lease", [@registry.id, @token])
+      INSERT INTO registry_ranking_leases (registry_id, token, expires_at)
+      SELECT $1::bigint, $2::uuid, clock_timestamp() + interval '#{LOCK_TTL} seconds'
+      WHERE #{legacy_lock_available}
+      ON CONFLICT (registry_id) DO UPDATE
+      SET token = EXCLUDED.token, expires_at = clock_timestamp() + interval '#{LOCK_TTL} seconds'
+      WHERE registry_ranking_leases.expires_at <= clock_timestamp()
+    SQL
+    raise "ranking import already running" unless acquired == 1
+
+    @renew_at = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 60
+    true
   end
 
   def release_lock
-    REDIS.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0",
-      keys: [lock_key], argv: [@token])
-  rescue Redis::BaseError => error
-    Rails.logger.warn("Could not release #{lock_key} (#{error.class}), leaving it to expire")
+    @connection.exec_delete("DELETE FROM registry_ranking_leases WHERE registry_id = $1 AND token = $2",
+      "Release ranking lease", [@registry.id, @token])
+  rescue ActiveRecord::ActiveRecordError => error
+    Rails.logger.warn("Could not release ranking lease for registry #{@registry.id} (#{error.class}), leaving it to expire")
   end
 
-  def renew_lock!
-    renewed = REDIS.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) end return 0",
-      keys: [lock_key], argv: [@token, LOCK_TTL])
+  def renew_lock!(connection = @connection)
+    renewed = connection.exec_update(<<~SQL, "Renew ranking lease", [@registry.id, @token])
+      UPDATE registry_ranking_leases SET expires_at = clock_timestamp() + interval '#{LOCK_TTL} seconds'
+      WHERE registry_id = $1::bigint AND token = $2 AND expires_at > clock_timestamp()
+        AND #{legacy_lock_available}
+    SQL
     raise "ranking import lock lost" unless renewed == 1
     @renew_at = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 60
   end
 
-  def refresh_lock_if_due
-    renew_lock! if @token && Process.clock_gettime(Process::CLOCK_MONOTONIC) >= @renew_at
+  def refresh_lock_if_due(copying: false)
+    return unless @token && Process.clock_gettime(Process::CLOCK_MONOTONIC) >= @renew_at
+    return renew_lock! unless copying
+
+    # PostgreSQL cannot execute another statement on the COPY connection.
+    raise "ranking export needs a second PostgreSQL connection to renew its lease" if Package.connection_pool.size < 2
+    connection = Package.connection_pool.checkout
+    renew_lock!(connection)
+  ensure
+    Package.connection_pool.checkin(connection) if connection
   end
 
   def export(file)
@@ -78,7 +103,7 @@ class RegistryRankingPublisher
     pg.copy_data(sql) do
       while (row = pg.get_copy_data)
         file.write(row)
-        refresh_lock_if_due
+        refresh_lock_if_due(copying: true)
       end
     end
     raise "empty ranking input" if file.size.zero?
@@ -227,7 +252,6 @@ class RegistryRankingPublisher
     delays = [1, 2]
     begin
       check_replication!
-      renew_lock!
       write_batch(batch)
     rescue ActiveRecord::LockWaitTimeout, ActiveRecord::Deadlocked, ActiveRecord::QueryCanceled, ReplicationCheck::UnhealthySlot => error
       raise if error.is_a?(ActiveRecord::QueryCanceled) && !error.message.include?("statement timeout")
@@ -244,6 +268,8 @@ class RegistryRankingPublisher
     Package.transaction(requires_new: true) do
       @connection.execute("SET LOCAL lock_timeout = '1s'")
       @connection.execute("SET LOCAL statement_timeout = '15s'")
+      # Hold the lease row until the package updates commit.
+      renew_lock!
       compare(batch, apply: true)
     end
   end

@@ -47,10 +47,8 @@ class RegistryRankingPublisherTest < ActiveSupport::TestCase
     assert_equal timestamp, @two.reload.updated_at
   end
 
-  test "preview works in a read-only PostgreSQL transaction without Redis" do
+  test "preview works in a read-only PostgreSQL transaction without a lease" do
     respond_with(rows)
-    REDIS.expects(:set).never
-    REDIS.expects(:eval).never
     Package.transaction(requires_new: true) do
       Package.connection.execute("SET TRANSACTION READ ONLY")
       assert_equal "on", Package.connection.select_value("SHOW transaction_read_only")
@@ -60,30 +58,27 @@ class RegistryRankingPublisherTest < ActiveSupport::TestCase
   end
 
   test "renews the lock while waiting for dictionary entries before any writes" do
-    key = @publisher.lock_key
     respond_with(rows.tap { |data| data.first[5] = 1 })
     @publisher.expects(:sleep).once.with do
-      REDIS.expire(key, 10)
+      Package.connection.execute("UPDATE registry_ranking_leases SET expires_at = now() + interval '10 seconds' WHERE registry_id = #{@registry.id}")
+      true
     end
     ClickhouseDependents.expects(:query).with do |sql, *|
       next false unless sql.include?("arrayAll")
-      assert_in_delta 900, REDIS.ttl(key), 2
+      assert_in_delta 900, Package.connection.select_value("SELECT extract(epoch FROM expires_at - clock_timestamp()) FROM registry_ranking_leases WHERE registry_id = #{@registry.id}"), 2
       true
     end.raises("stop polling")
     assert_equal "stop polling", assert_raises(RuntimeError) { @publisher.run(apply: true) }.message
     assert_equal 0, @publisher.report[:written]
   end
 
-  test "a Redis unlock failure preserves the result or original error" do
-    REDIS.stubs(:eval).with { |script, *| script.include?("'expire'") }.returns(1)
-    REDIS.stubs(:eval).with { |script, *| script.include?("'del'") }.raises(Redis::CannotConnectError)
+  test "a failed release preserves the result or original error" do
+    Package.connection.stubs(:exec_delete).raises(ActiveRecord::ConnectionNotEstablished)
     respond_with(rows)
     assert_equal 2, @publisher.run(apply: true)[:written]
-    REDIS.del(@publisher.lock_key)
+    expire_lease
     respond_with([])
     assert_equal "incomplete ranking results", assert_raises(RuntimeError) { @publisher.run(apply: true) }.message
-  ensure
-    REDIS.del(@publisher.lock_key)
   end
 
   test "does not reset critical flags for ineligible registries" do
@@ -162,35 +157,57 @@ class RegistryRankingPublisherTest < ActiveSupport::TestCase
     assert_equal 0, @publisher.run(apply: true)[:written]
   end
 
+  def lease_token
+    Package.connection.select_value("SELECT token FROM registry_ranking_leases WHERE registry_id = #{@registry.id}")
+  end
+
+  def expire_lease
+    Package.connection.execute("UPDATE registry_ranking_leases SET expires_at = clock_timestamp() WHERE registry_id = #{@registry.id}")
+  end
+
   test "a competing apply leaves the lock intact and previews remain available" do
-    key = @publisher.lock_key
-    REDIS.set(key, "other", ex: 60)
-    assert_match(/already running/, assert_raises(RuntimeError) { @publisher.run(apply: true) }.message)
     respond_with(rows)
-    assert_equal 0, @publisher.run[:written]
-    assert_equal "other", REDIS.get(key)
-  ensure
-    REDIS.del(key)
+    @publisher.expects(:check_replication!).with do
+      owner = lease_token
+      competitor = RegistryRankingPublisher.new(@registry)
+      assert_match(/already running/, assert_raises(RuntimeError) { competitor.run(apply: true) }.message)
+      assert_equal 0, competitor.run[:written]
+      assert_equal owner, lease_token
+      true
+    end
+    assert_equal 2, @publisher.run(apply: true)[:written]
+    assert_nil lease_token
+  end
+
+  test "an expired publisher cannot overwrite a successor that left the package unchanged" do
+    respond_with(rows)
+    @publisher.expects(:check_replication!).with do
+      expire_lease
+      successor = RegistryRankingPublisher.new(@registry)
+      successor.stubs(:check_replication!)
+      unchanged = rows.map { |id, revision, *| [id, revision, "{}", "\\N", 0, 0] }
+      respond_with(unchanged)
+      assert_equal 0, successor.run(apply: true)[:written]
+      true
+    end
+    assert_match(/lock lost/, assert_raises(RuntimeError) { @publisher.run(apply: true) }.message)
+    refute @one.reload.critical
+    assert @two.reload.critical
   end
 
   test "losing the lock stops the next batch without releasing its new owner" do
-    key = @publisher.lock_key
     respond_with(rows)
-    @publisher.expects(:check_replication!).twice.with do
-      REDIS.get(key) == "successor" || REDIS.expire(key, 30)
-    end
+    successor = SecureRandom.uuid
     @publisher.expects(:sleep).once.with do
-      assert_operator REDIS.ttl(key), :>, 30
-      REDIS.set(key, "successor", ex: 60)
+      Package.connection.execute("UPDATE registry_ranking_leases SET token = '#{successor}' WHERE registry_id = #{@registry.id}")
+      true
     end
     stub_const(RegistryRankingPublisher, :BATCH_SIZE, 1) do
       assert_match(/lock lost/, assert_raises(RuntimeError) { @publisher.run(apply: true) }.message)
     end
     assert @one.reload.critical
     assert @two.reload.critical
-    assert_equal "successor", REDIS.get(key)
-  ensure
-    REDIS.del(key)
+    assert_equal successor, lease_token
   end
 
   test "each batch works after PostgreSQL discards session temporary tables" do
@@ -204,7 +221,7 @@ class RegistryRankingPublisherTest < ActiveSupport::TestCase
     end
     assert @one.reload.critical
     refute @two.reload.critical
-    assert_nil REDIS.get(@publisher.lock_key)
+    assert_nil lease_token
   end
 
   test "skips packages changed after export" do
