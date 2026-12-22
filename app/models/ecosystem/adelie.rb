@@ -51,6 +51,7 @@ module Ecosystem
       cached_file = download_and_cache(url, cache_key)
       parse_apkindex(cached_file, repository)
     rescue
+      @incomplete_index = true
       []
     end
  

@@ -137,7 +137,7 @@ module Ecosystem
     end
 
     def all_package_names
-      refresh_md5_cache
+      @incomplete_index = refresh_md5_cache.nil?
       atom_paths.keys.sort
     end
 

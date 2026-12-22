@@ -120,6 +120,7 @@ module Ecosystem
         begin
           rec = Oj.load(line)
         rescue Oj::ParseError => e
+          @incomplete_index = true
           Rails.logger.warn("FreeBSD packagesite JSON parse error: #{e.message}")
           next
         end

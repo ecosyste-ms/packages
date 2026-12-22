@@ -87,6 +87,15 @@ module Ecosystem
       response = download_packages_json
       raise "Failed to download packages.json.br from #{packages_url}: #{response.status}" unless response.success?
 
+      modified = response.headers['last-modified']
+      if modified.present?
+        begin
+          @index_date = Time.httpdate(modified).utc.to_date
+        rescue ArgumentError
+          @index_date = nil
+        end
+      end
+
       begin
         decompressed = Brotli.inflate(response.body)
       rescue Brotli::Error => e
