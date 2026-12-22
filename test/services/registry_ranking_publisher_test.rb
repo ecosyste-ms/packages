@@ -47,6 +47,45 @@ class RegistryRankingPublisherTest < ActiveSupport::TestCase
     assert_equal timestamp, @two.reload.updated_at
   end
 
+  test "preview works in a read-only PostgreSQL transaction without Redis" do
+    respond_with(rows)
+    REDIS.expects(:set).never
+    REDIS.expects(:eval).never
+    Package.transaction(requires_new: true) do
+      Package.connection.execute("SET TRANSACTION READ ONLY")
+      assert_equal "on", Package.connection.select_value("SHOW transaction_read_only")
+      assert_equal [2, 0], @publisher.run.values_at(:changes, :written)
+      raise ActiveRecord::Rollback
+    end
+  end
+
+  test "renews the lock while waiting for dictionary entries before any writes" do
+    key = @publisher.lock_key
+    respond_with(rows.tap { |data| data.first[5] = 1 })
+    @publisher.expects(:sleep).once.with do
+      REDIS.expire(key, 10)
+    end
+    ClickhouseDependents.expects(:query).with do |sql, *|
+      next false unless sql.include?("arrayAll")
+      assert_in_delta 900, REDIS.ttl(key), 2
+      true
+    end.raises("stop polling")
+    assert_equal "stop polling", assert_raises(RuntimeError) { @publisher.run(apply: true) }.message
+    assert_equal 0, @publisher.report[:written]
+  end
+
+  test "a Redis unlock failure preserves the result or original error" do
+    REDIS.stubs(:eval).with { |script, *| script.include?("'expire'") }.returns(1)
+    REDIS.stubs(:eval).with { |script, *| script.include?("'del'") }.raises(Redis::CannotConnectError)
+    respond_with(rows)
+    assert_equal 2, @publisher.run(apply: true)[:written]
+    REDIS.del(@publisher.lock_key)
+    respond_with([])
+    assert_equal "incomplete ranking results", assert_raises(RuntimeError) { @publisher.run(apply: true) }.message
+  ensure
+    REDIS.del(@publisher.lock_key)
+  end
+
   test "does not reset critical flags for ineligible registries" do
     @registry.update_column(:packages_count, 2)
     respond_with(rows.each { |row| row[3] = "\\N" })

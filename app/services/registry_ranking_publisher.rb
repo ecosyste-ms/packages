@@ -4,7 +4,7 @@ require "tempfile"
 class RegistryRankingPublisher
   include ReplicationCheck
 
-  LOCK_TTL = 30.minutes.to_i
+  LOCK_TTL = 15.minutes.to_i
   BATCH_SIZE = 1_000
   STRUCTURE = "id Int64, revision UInt32, active UInt8, eligible UInt8, downloads Nullable(Int64), " \
               "dependent_repos_count Nullable(Int64), dependent_packages_count Nullable(Int64), docker_downloads_count Nullable(Int64)"
@@ -24,6 +24,7 @@ class RegistryRankingPublisher
         @token = SecureRandom.uuid
         locked = REDIS.set(lock_key, @token, nx: true, ex: LOCK_TTL)
         raise "ranking import already running" unless locked
+        @renew_at = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 60
       end
       @report = { registry: @registry.name, mode: apply ? "apply" : "dry_run", packages: 0, changes: 0,
                   promotions: 0, demotions: 0, conflicts: 0, written: 0, retries: 0, through_id: nil }
@@ -36,10 +37,8 @@ class RegistryRankingPublisher
       end
       @report
     ensure
-      if locked
-        REDIS.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0",
-          keys: [lock_key], argv: [@token])
-      end
+      release_lock if locked
+      @token = nil
     end
   end
 
@@ -47,10 +46,22 @@ class RegistryRankingPublisher
     "registry-rankings:#{@registry.id}"
   end
 
+  def release_lock
+    REDIS.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0",
+      keys: [lock_key], argv: [@token])
+  rescue Redis::BaseError => error
+    Rails.logger.warn("Could not release #{lock_key} (#{error.class}), leaving it to expire")
+  end
+
   def renew_lock!
     renewed = REDIS.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) end return 0",
       keys: [lock_key], argv: [@token, LOCK_TTL])
     raise "ranking import lock lost" unless renewed == 1
+    @renew_at = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 60
+  end
+
+  def refresh_lock_if_due
+    renew_lock! if @token && Process.clock_gettime(Process::CLOCK_MONOTONIC) >= @renew_at
   end
 
   def export(file)
@@ -67,6 +78,7 @@ class RegistryRankingPublisher
     pg.copy_data(sql) do
       while (row = pg.get_copy_data)
         file.write(row)
+        refresh_lock_if_due
       end
     end
     raise "empty ranking input" if file.size.zero?
@@ -84,6 +96,7 @@ class RegistryRankingPublisher
       remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
       break unless remaining.positive?
       sleep([30, remaining].min)
+      renew_lock! if @token
       status = ClickhouseDependents.query(<<~SQL, ids: missing.to_json).fetch(0)
         SELECT arrayAll(id -> dictHas('repository_stats', id), {ids:Array(UInt64)}) AS ready
       SQL
@@ -100,6 +113,7 @@ class RegistryRankingPublisher
   end
 
   def calculate(input, output)
+    renew_lock! if @token
     check_stats!
     uri = URI(ENV.fetch("CLICKHOUSE_URL"))
     uri.query = URI.encode_www_form(readonly: 2, query: Rails.root.join("lib/clickhouse/registry_rankings.sql").read,
@@ -112,7 +126,10 @@ class RegistryRankingPublisher
     Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: 5, read_timeout: 300) do |http|
       http.request(request) do |response|
         response.value
-        response.read_body { |chunk| output.write(chunk) }
+        response.read_body do |chunk|
+          output.write(chunk)
+          refresh_lock_if_due
+        end
       end
     end
     check_stats!
@@ -139,6 +156,7 @@ class RegistryRankingPublisher
       @report[:critical_threshold_unreachable] ||= line.end_with?("\t1\t0\n", "\t1\t1\n")
       missing << Integer(key.first) if missing.size < 100 && line.end_with?("\t1\n")
       @report[:packages] += 1
+      refresh_lock_if_due
     end
     raise "incomplete ranking results" unless input.eof?
     missing
