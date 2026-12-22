@@ -164,6 +164,22 @@ class AlireTest < ActiveSupport::TestCase
     end
   end
 
+  test "a poll cannot enqueue changes read before another poll advanced the index" do
+    stub_const(Ecosystem::Alire, :INDEX_URL, @dir.to_s) do
+      @registry.sync_recently_updated_packages_async
+      FileUtils.rm_rf(@dir.join("index/cu/curl"))
+      commit_index
+      stale = Registry.find(@registry.id).ecosystem_instance
+      changed = stale.recently_updated_package_names
+      @registry.sync_recently_updated_packages_async
+      SyncPackageWorker.clear
+
+      stale.stubs(:recently_updated_package_names).returns(changed)
+      assert_raises(Registry::ConcurrentPackageSync) { stale.sync_recently_updated_packages_async }
+      assert_empty SyncPackageWorker.jobs
+    end
+  end
+
   test "an explicitly empty maintainers list clears maintainers but a failed fetch keeps them" do
     path = @dir.join("index/ad/ada_caser/ada_caser-0.1.0.toml")
     path.write(path.read.sub("licenses =", "maintainers-logins = [\"ada-maintainer\"]\nlicenses ="))
