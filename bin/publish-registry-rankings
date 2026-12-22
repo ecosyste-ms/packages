@@ -1,0 +1,8 @@
+#!/usr/bin/env ruby
+abort "usage: bin/publish-registry-rankings REGISTRY [--apply]" unless
+  ARGV.size == 1 || (ARGV.size == 2 && ARGV.last == "--apply")
+
+require_relative "../config/environment"
+
+registry = Registry.find_by!(name: ARGV.first)
+puts RegistryRankingPublisher.new(registry).run(apply: ARGV.last == "--apply").to_json
