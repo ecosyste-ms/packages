@@ -1,4 +1,5 @@
 require "tempfile"
+require "zlib"
 
 class DependentRepoCountPublisher
   include DependentCountWrites
@@ -11,6 +12,21 @@ class DependentRepoCountPublisher
   end
 
   def run(apply: nil)
+    return reconcile(nil) unless apply
+
+    lock_id = Zlib.crc32("dependent-repo-counts:#{@registry.id}")
+    Package.connection_pool.with_connection do |pg|
+      raise "import already running for #{@registry.name}" unless pg.get_advisory_lock(lock_id)
+
+      begin
+        reconcile(apply)
+      ensure
+        pg.release_advisory_lock(lock_id)
+      end
+    end
+  end
+
+  def reconcile(apply)
     generation = serving_uuid
     raise "unexpected serving UUID" if apply && apply != generation
 
@@ -50,15 +66,21 @@ class DependentRepoCountPublisher
 
   # Close the ClickHouse request before throttling PostgreSQL writes.
   def download(file)
+    counts = <<~SQL
+      SELECT package_name, count() FROM dependent_repositories
+      WHERE ecosystem = {ecosystem:String}
+      GROUP BY ecosystem, package_name
+    SQL
+    expected = connection.post("", "SELECT count() FROM (#{counts})") do |request|
+      request.params["param_ecosystem"] = @ecosystem
+    end
+    total = Integer(expected.body.strip, 10)
+    raise "empty dependent counts" unless total.positive?
+
     connection.post do |request|
       request.params["param_ecosystem"] = @ecosystem
       request.options.on_data = proc { |chunk, _| file.write(chunk) }
-      request.body = <<~SQL
-        SELECT package_name, count() FROM dependent_repositories
-        WHERE ecosystem = {ecosystem:String}
-        GROUP BY ecosystem, package_name ORDER BY package_name
-        FORMAT JSONCompactEachRow
-      SQL
+      request.body = "#{counts} ORDER BY package_name FORMAT JSONCompactEachRow"
     end
     file.rewind
     previous = nil
@@ -68,7 +90,7 @@ class DependentRepoCountPublisher
       raise "invalid dependent count" unless value.between?(1, 2_147_483_647)
       previous = name
     end
-    raise "empty dependent counts" unless previous
+    raise "incomplete dependent counts" unless file.lineno == total
   end
 
   def parse_count(line)
@@ -98,7 +120,7 @@ class DependentRepoCountPublisher
       "(#{id}, #{connection.quote(name)}, #{connection.quote(old)}::integer, #{value})"
     end
     connection.update(<<~SQL)
-      UPDATE packages AS p SET dependent_repos_count = c.new_count
+      UPDATE packages AS p SET dependent_repos_count = c.new_count, updated_at = statement_timestamp()
       FROM (VALUES #{values.join(",")}) AS c(id, name, old_count, new_count)
       WHERE p.id = c.id AND p.registry_id = #{@registry.id} AND p.name = c.name
         AND p.dependent_repos_count IS NOT DISTINCT FROM c.old_count
