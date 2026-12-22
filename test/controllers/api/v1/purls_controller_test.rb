@@ -9,6 +9,21 @@ class ApiV1PurlsControllerTest < ActionDispatch::IntegrationTest
     @latest_version.dependencies.create!(ecosystem: "cargo", package_name: "serde", requirements: "^1.0", kind: "runtime")
   end
 
+  test "RPM epochs round trip across minor releases and component repositories" do
+    url = 'https://mirror.example/ubi9'
+    registry = Registry.create!(name: 'ubi-9', url: url, version: '9', ecosystem: 'rpm',
+      metadata: { distro: 'ubi', repositories: { base: url, apps: "#{url}/apps" } })
+    package = registry.packages.create!(name: 'vim', ecosystem: 'rpm')
+    version = package.versions.create!(number: '2:9.1-1.el9', metadata: { architecture: 'x86_64', repository: 'apps', location: 'vim.rpm' })
+    assert_equal 'pkg:rpm/ubi/vim@9.1-1.el9?arch=x86_64&distro=ubi-9&epoch=2', version.purl
+
+    [version.purl, "pkg:rpm/rhel/vim@9.1-1.el9?distro=rhel-9.4&epoch=2&repository_url=#{url}/apps"].each do |purl|
+      get lookup_api_v1_purls_path, params: { purl: purl }
+      assert_response :success
+      assert_equal '2:9.1-1.el9', Oj.load(@response.body).dig('version', 'version')
+    end
+  end
+
   test "looks up the version specified by a PURL" do
     get lookup_api_v1_purls_path, params: { purl: "pkg:cargo/rand@0.7.0" }
 

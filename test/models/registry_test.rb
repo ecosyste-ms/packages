@@ -694,7 +694,9 @@ class RegistryTest < ActiveSupport::TestCase
 
   test 'Registry.sync_all_packages_async' do
     @registry.expects(:sync_all_packages_async).returns(true)
-    Registry.stubs(:frequently_synced).returns([@registry])
+    scope = stub
+    scope.stubs(:find_each).yields(@registry)
+    Registry.stubs(:frequently_synced).returns(scope)
     Registry.sync_all_packages_async
   end
 

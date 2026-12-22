@@ -399,6 +399,24 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test 'RPM lookup scopes the binary name to the requested distribution and release' do
+    packages = %w[fedora-44 fedora-45 epel-10].map do |name|
+      distro, version = name.split('-')
+      url = "https://mirror.example/#{name}"
+      registry = Registry.create!(name: name, url: url, ecosystem: 'rpm', version: version,
+        metadata: { distro: distro, repositories: { os: url } })
+      registry.packages.create!(name: 'curl', ecosystem: 'rpm', metadata: { architecture: 'x86_64', repository: 'os' })
+    end
+
+    get lookup_api_v1_packages_path, params: { purl: packages.first.purl }
+    assert_response :success
+    assert_equal [packages.first.id], Oj.load(@response.body).pluck('id')
+
+    post bulk_lookup_api_v1_packages_path, params: { purls: ['pkg:rpm/fedora/curl'] }
+    assert_response :success
+    assert_equal packages.first(2).map(&:id).sort, Oj.load(@response.body).pluck('id').sort
+  end
+
   test 'API and HTML lookup use distro to select the Alpine package registry' do
     packages = create_alpine_packages
     purl = 'pkg:apk/alpine/curl@8.5.0-r0?arch=x86_64&distro=alpine-3.19'

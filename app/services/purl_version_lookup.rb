@@ -45,7 +45,10 @@ class PurlVersionLookup
     versions = if @purl.type == "oci"
       oci_versions(packages)
     elsif @purl.version.present?
-      Version.where(package: packages).where("LOWER(versions.number) = ?", @purl.version.downcase)
+      number = @purl.version.downcase
+      epoch = @purl.qualifiers.to_h["epoch"]
+      number = "#{epoch}:#{number}" if @purl.type == "rpm" && epoch.to_i.positive? && !number.include?(":")
+      Version.where(package: packages).where("LOWER(versions.number) = ?", number)
     else
       latest_versions_for(packages)
     end

@@ -106,16 +106,25 @@ class Registry < ApplicationRecord
     end
   end
 
+  def self.each_sync_registry
+    frequently_synced.find_each(batch_size: 1) do |registry|
+      yield registry
+    rescue => error
+      raise unless registry.ecosystem == 'rpm'
+      Rails.logger.error("Package sync failed for #{registry.name}: #{error.class}: #{error.message}")
+    end
+  end
+
   def self.sync_all_packages
-    frequently_synced.each(&:sync_all_packages)
+    each_sync_registry(&:sync_all_packages)
   end
 
   def self.sync_all_packages_async
-    frequently_synced.each(&:sync_all_packages_async)
+    each_sync_registry(&:sync_all_packages_async)
   end
 
   def self.sync_all_missing_packages_async
-    frequently_synced.each do |registry|
+    each_sync_registry do |registry|
       registry.sync_missing_packages_async
       GC.start
     end
@@ -149,6 +158,7 @@ class Registry < ApplicationRecord
   end
 
   def to_s
+    return name if ecosystem == 'rpm'
     if version.present?
       "#{ecosystem} #{version}"
     else

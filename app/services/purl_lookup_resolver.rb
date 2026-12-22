@@ -17,7 +17,7 @@ class PurlLookupResolver
   end
 
   def package_name(namespace: @purl.namespace)
-    return @purl.name if %w[apk deb].include?(@purl.type)
+    return @purl.name if %w[apk deb rpm].include?(@purl.type)
 
     separator = Ecosystem::Base.purl_type_to_namespace_separator(@purl.type)
     return if separator.nil?
@@ -29,6 +29,10 @@ class PurlLookupResolver
     return [] if ecosystem.blank?
 
     registries = Registry.where(ecosystem: ecosystem)
+    if @purl.type == "rpm" && @purl.namespace.present?
+      namespace = %w[rhel redhat].include?(@purl.namespace) ? "ubi" : @purl.namespace
+      registries = registries.where("metadata->>'distro' = ?", namespace)
+    end
     qualifiers = @purl.qualifiers || {}
     repository_url = qualifiers["repository_url"]
     distro = qualifiers["distro"]
@@ -60,6 +64,9 @@ class PurlLookupResolver
     ecosystem = registry.ecosystem_instance
     return false unless ecosystem.respond_to?(:distro_qualifier)
 
+    if @purl.type == "rpm"
+      distro = distro.sub(/\A(?:rhel|redhat)-/, "ubi-").sub(/\Acentos-(?=\d)/, "centos-stream-")
+    end
     qualifier = ecosystem.distro_qualifier
     return false if qualifier.blank?
 
