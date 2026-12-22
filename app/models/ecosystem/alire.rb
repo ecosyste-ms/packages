@@ -5,6 +5,7 @@ require "open3"
 module Ecosystem
   class Alire < Base
     INDEX_URL = "https://github.com/alire-project/alire-index.git"
+    FETCH_STALL_SECONDS = 30
 
     def registry_url(package, _version = nil)
       "#{@registry_url}/crates/#{package.name}"
@@ -227,7 +228,8 @@ module Ecosystem
         lock.flock(File::LOCK_EX)
         git("init", "--bare", "--quiet") unless index_dir.join("HEAD").file?
         if refresh || (@cursor ? !commit_available?(@cursor) : !index_dir.join("refs/heads/index").file?)
-          git("fetch", "--quiet", "--no-tags", INDEX_URL, "+HEAD:refs/heads/index")
+          git("-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=#{FETCH_STALL_SECONDS}",
+              "fetch", "--quiet", "--no-tags", INDEX_URL, "+HEAD:refs/heads/index")
         end
         return @cursor if !refresh && @cursor&.match?(/\A[0-9a-f]{40}\z/)
 

@@ -86,6 +86,24 @@ class AlireTest < ActiveSupport::TestCase
     end
   end
 
+  test "a stalled index fetch gives up" do
+    server = TCPServer.new("127.0.0.1", 0)
+    silent = Thread.new do
+      client = server.accept
+      sleep 10
+      client.close
+    end
+    stub_const(Ecosystem::Alire, :INDEX_URL, "http://127.0.0.1:#{server.addr[1]}/") do
+      stub_const(Ecosystem::Alire, :FETCH_STALL_SECONDS, 1) do
+        error = assert_raises(RuntimeError) { @registry.sync_recently_updated_packages_async }
+        assert_match "Operation too slow", error.message
+      end
+    end
+  ensure
+    silent&.kill
+    server&.close
+  end
+
   test "a deleted crate is included in the changes and marked removed" do
     stub_const(Ecosystem::Alire, :INDEX_URL, @dir.to_s) do
       package = @registry.sync_package("ada_caser")
