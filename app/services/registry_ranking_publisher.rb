@@ -1,0 +1,215 @@
+require "net/http"
+require "tempfile"
+
+class RegistryRankingPublisher
+  include ReplicationCheck
+
+  BATCH_SIZE = 1_000
+  STRUCTURE = "id Int64, revision UInt32, active UInt8, eligible UInt8, downloads Nullable(Int64), " \
+              "dependent_repos_count Nullable(Int64), dependent_packages_count Nullable(Int64), docker_downloads_count Nullable(Int64)"
+
+  attr_reader :report
+
+  def initialize(registry)
+    @registry = registry
+  end
+
+  def run(apply: false)
+    raise "empty registry" unless @registry.packages_count.positive?
+
+    Package.connection_pool.with_connection do |connection|
+      @connection = connection
+      lock = @connection.select_value("SELECT pg_try_advisory_lock(hashtext('registry_rankings'), #{@registry.id.to_i})") if apply
+      raise "ranking import already running" if apply && !lock
+      @report = { registry: @registry.name, mode: apply ? "apply" : "dry_run", packages: 0, changes: 0,
+                  promotions: 0, demotions: 0, conflicts: 0, written: 0, retries: 0, through_id: nil }
+      Tempfile.create("ranking-inputs") do |input|
+        Tempfile.create("ranking-results") do |output|
+          export(input)
+          prepare(input, output)
+          Package.uncached { publish(output, apply) }
+        end
+      end
+      @report
+    ensure
+      @connection.execute("SELECT pg_advisory_unlock(hashtext('registry_rankings'), #{@registry.id.to_i})") if lock
+    end
+  end
+
+  def export(file)
+    # xmin lets a concurrent change invalidate just that package's result.
+    sql = <<~SQL
+      COPY (
+        SELECT id, xmin, coalesce(status = 'active', false)::int,
+               coalesce(status NOT IN ('removed','unpublished'), false)::int,
+               downloads, dependent_repos_count, dependent_packages_count, docker_downloads_count
+        FROM packages WHERE registry_id = #{@registry.id.to_i} ORDER BY id
+      ) TO STDOUT
+    SQL
+    pg = @connection.raw_connection
+    pg.copy_data(sql) do
+      while (row = pg.get_copy_data)
+        file.write(row)
+      end
+    end
+    raise "empty ranking input" if file.size.zero?
+    file.rewind
+  end
+
+  def prepare(input, output)
+    calculate(input, output)
+    missing = validate(input, output)
+    return if missing.empty?
+
+    # Reuse the export so new packages cannot move the cutoff while the dictionary catches up.
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 15.minutes.to_i
+    30.times do
+      remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      break unless remaining.positive?
+      sleep([30, remaining].min)
+      status = ClickhouseDependents.query(<<~SQL, ids: missing.to_json).fetch(0)
+        SELECT arrayAll(id -> dictHas('repository_stats', id), {ids:Array(UInt64)}) AS ready
+      SQL
+      next unless status["ready"] == 1
+
+      input.rewind
+      output.rewind
+      output.truncate(0)
+      calculate(input, output)
+      missing = validate(input, output)
+      return if missing.empty?
+    end
+    raise "missing repository statistics"
+  end
+
+  def calculate(input, output)
+    check_stats!
+    uri = URI(ENV.fetch("CLICKHOUSE_URL"))
+    uri.query = URI.encode_www_form(readonly: 2, query: Rails.root.join("lib/clickhouse/registry_rankings.sql").read,
+                                   param_packages: @registry.packages_count, param_hackage: @registry.ecosystem == "hackage" ? 1 : 0)
+    request = Net::HTTP::Post.new(uri)
+    request.basic_auth(ENV.fetch("CLICKHOUSE_USER"), ENV.fetch("CLICKHOUSE_PASSWORD"))
+    request["X-ClickHouse-Database"] = ENV.fetch("CLICKHOUSE_DATABASE")
+    request.set_form([["ranking_inputs_structure", STRUCTURE], ["ranking_inputs_format", "TSV"],
+                      ["ranking_inputs", input, { filename: "packages.tsv" }]], "multipart/form-data")
+    Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: 5, read_timeout: 300) do |http|
+      http.request(request) do |response|
+        response.value
+        response.read_body { |chunk| output.write(chunk) }
+      end
+    end
+    check_stats!
+  end
+
+  def check_stats!
+    row = ClickhouseDependents.query(<<~SQL).fetch(0)
+      SELECT toUInt8(loaded_at >= now() - INTERVAL 15 MINUTE AND
+        (SELECT fromUnixTimestamp64Nano(max(version)) FROM repository_counts) >= now() - INTERVAL 15 MINUTE) AS fresh
+      FROM repository_stats_health
+    SQL
+    raise "stale repository statistics" unless row["fresh"] == 1
+  end
+
+  def validate(input, output)
+    input.rewind
+    output.rewind
+    @report[:packages] = 0
+    @report[:critical_threshold_unreachable] = false
+    missing = []
+    output.each_line do |line|
+      key = input.gets&.split("\t", 3)&.first(2)
+      raise "unexpected ranking row" unless key && line.start_with?("#{key.join("\t")}\t{") && line.match?(/\t[01]\t[01]\n\z/)
+      @report[:critical_threshold_unreachable] ||= line.end_with?("\t1\t0\n", "\t1\t1\n")
+      missing << Integer(key.first) if missing.size < 100 && line.end_with?("\t1\n")
+      @report[:packages] += 1
+    end
+    raise "incomplete ranking results" unless input.eof?
+    missing
+  end
+
+  def publish(output, apply)
+    @connection.execute(<<~SQL)
+      CREATE TEMP TABLE ranking_batch (
+        id bigint PRIMARY KEY, revision xid, scores jsonb NOT NULL, flag boolean, unreachable boolean, missing integer
+      )
+    SQL
+    output.rewind
+    output.each_line.each_slice(BATCH_SIZE) do |lines|
+      @connection.execute("TRUNCATE pg_temp.ranking_batch")
+      pg = @connection.raw_connection
+      pg.copy_data("COPY pg_temp.ranking_batch FROM STDIN") { pg.put_copy_data(lines.join) }
+      result = apply ? write : compare
+      @report[:through_id] = lines.last.to_i
+      @report[:conflicts] += lines.size - result["matched"] + result["changed"] - result["affected"]
+      @report[:changes] += result["changed"]
+      @report[:promotions] += result["promotions"]
+      @report[:demotions] += result["demotions"]
+      next unless apply
+
+      @report[:written] += result["affected"]
+      sleep(result["affected"].fdiv(150)) if result["affected"].positive?
+    end
+  ensure
+    @connection.execute("DROP TABLE IF EXISTS pg_temp.ranking_batch")
+  end
+
+  def compare(apply: false)
+    update = <<~SQL if apply
+      , written AS (
+        UPDATE packages p
+        SET rankings = (CASE WHEN jsonb_typeof(p.rankings::jsonb) = 'object' THEN p.rankings::jsonb ELSE '{}' END || c.scores)::json,
+            critical = CASE WHEN c.flag OR (c.flag IS FALSE AND p.critical) THEN c.flag ELSE p.critical END,
+            updated_at = statement_timestamp()
+        FROM changes c WHERE p.id = c.id AND p.xmin = c.revision
+        RETURNING p.id
+      )
+    SQL
+    @connection.select_one(<<~SQL)
+      WITH matched AS (
+        SELECT d.*, coalesce(p.critical, false) AS was_critical,
+               CASE WHEN p.rankings::jsonb @> d.scores THEN true ELSE NOT EXISTS (
+                 -- Different decimal spellings can round to the same Ruby Float.
+                 SELECT 1 FROM jsonb_each(d.scores) metric
+                 WHERE CASE WHEN json_typeof(p.rankings -> metric.key) = 'number' AND jsonb_typeof(metric.value) = 'number'
+                   THEN (p.rankings ->> metric.key)::float8 <> metric.value::float8
+                   ELSE (p.rankings -> metric.key)::jsonb IS DISTINCT FROM metric.value END
+               ) END AS current_rankings
+        FROM packages p JOIN pg_temp.ranking_batch d
+          ON p.id = d.id AND p.xmin = d.revision
+        WHERE p.registry_id = #{@registry.id.to_i}
+      ), changes AS (
+        SELECT * FROM matched WHERE NOT current_rankings OR flag <> was_critical
+      )
+      #{update}
+      SELECT (SELECT count(*) FROM matched) AS matched, count(*) AS changed,
+             count(*) FILTER (WHERE flag AND NOT was_critical) AS promotions,
+             count(*) FILTER (WHERE NOT flag AND was_critical) AS demotions,
+             (SELECT count(*) FROM #{apply ? 'written' : 'changes'}) AS affected
+      FROM changes
+    SQL
+  end
+
+  def write
+    delays = [1, 2]
+    begin
+      check_replication!
+      write_batch
+    rescue ActiveRecord::LockWaitTimeout, ActiveRecord::Deadlocked, ActiveRecord::QueryCanceled, ReplicationCheck::UnhealthySlot => error
+      raise if error.is_a?(ActiveRecord::QueryCanceled) && !error.message.include?("statement timeout")
+      delay = delays.shift
+      raise unless delay
+
+      @report[:retries] += 1
+      sleep(delay)
+      retry
+    end
+  end
+
+  def write_batch
+    Package.transaction(requires_new: true) do
+      @connection.execute("SET LOCAL lock_timeout = '1s'")
+      @connection.execute("SET LOCAL statement_timeout = '15s'")
+      compare(apply: true)
+    end
+  end
+end
