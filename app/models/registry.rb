@@ -206,9 +206,11 @@ class Registry < ApplicationRecord
 
     missing = []
     scanned = 0
+    existing = packages
+    existing = existing.where.not(status: 'removed') if ecosystem_instance.is_a?(Ecosystem::Deb)
     all_names.each_slice(10_000) do |batch|
       scanned += batch.length
-      existing_in_batch = packages.where(name: batch).pluck(:name).to_set
+      existing_in_batch = existing.where(name: batch).pluck(:name).to_set
       missing.concat(batch.reject { |name| existing_in_batch.include?(name) })
       break if missing.length >= MISSING_PACKAGE_NAMES_LIMIT
     end
@@ -355,7 +357,8 @@ class Registry < ApplicationRecord
       end
       package ||= packages.find_or_initialize_by(name: package_metadata[:name])
 
-      if !force && !package.will_save_change_to_name? && package.next_sync_at && package.next_sync_at > Time.current
+      restoring = package.status == 'removed' && ecosystem_instance.is_a?(Ecosystem::Deb)
+      if !force && !restoring && !package.will_save_change_to_name? && package.next_sync_at && package.next_sync_at > Time.current
         unless sync_in_batches?
           SyncPackageWorker.perform_at(package.next_sync_at, id, name)
         end
@@ -444,6 +447,7 @@ class Registry < ApplicationRecord
         end
       end
 
+      package.status = 'active' if restoring
       package.update(versions_count: package.versions.count, last_synced_at: Time.zone.now)
       package.update_details
       package

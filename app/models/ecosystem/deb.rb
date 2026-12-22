@@ -448,6 +448,7 @@ module Ecosystem
       package.versions.where(number: incoming.keys).find_each do |version|
         entry = incoming.fetch(version.number)
         version.with_lock do
+          version.status = nil if version.status == 'removed'
           metadata = version.metadata.to_h.merge(entry[:metadata].deep_stringify_keys)
           formulas = metadata['build_dependencies']
           if version.metadata.to_h['build_dependencies'] != formulas || (formulas.present? && !version.dependencies.exists?)
