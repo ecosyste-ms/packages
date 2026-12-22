@@ -28,7 +28,7 @@ class RegistryImportCoverageTest < ActiveSupport::TestCase
     refute registry.reload.metadata.key?('import_coverage')
   end
 
-  test 'Nixpkgs coverage records the Last-Modified date of the index' do
+  test 'Nixpkgs coverage retains Last-Modified across memory and disk cache hits' do
     registry = Registry.create!(name: 'nixpkgs-26.05', ecosystem: 'nixpkgs', version: '26.05',
                                 url: 'https://channels.nixos.org/nixos-26.05')
     source = registry.ecosystem_instance
@@ -39,11 +39,35 @@ class RegistryImportCoverageTest < ActiveSupport::TestCase
         body: Brotli.deflate({ packages: { redis: { pname: 'redis' } } }.to_json),
         headers: { 'Last-Modified' => 'Thu, 12 Nov 2026 11:15:00 GMT' }
       )
-      assert_equal ['redis'], registry.missing_package_names
-      assert_equal '2026-11-12', registry.reload.metadata.dig('import_coverage', 'index_date')
+      3.times do |i|
+        Ecosystem::Nixpkgs.clear_packages_cache! if i == 2
+        assert_equal ['redis'], Registry.find(registry.id).missing_package_names
+        assert_equal '2026-11-12', registry.reload.metadata.dig('import_coverage', 'index_date')
+      end
+      assert_requested :get, source.packages_url, times: 1
     end
   ensure
     Ecosystem::Nixpkgs.clear_packages_cache!
+  end
+
+  test 'skipped FreeBSD records preserve the previous complete comparison' do
+    registry = Registry.create!(name: 'freebsd-14', ecosystem: 'freebsd', url: 'https://pkg.freebsd.org/')
+    Tempfile.create('packagesite') do |file|
+      [nil, [], { 'name' => '' }].each do |invalid|
+        row = Registry.find(registry.id)
+        row.ecosystem_instance.stubs(:packagesite_yaml_path).returns(file.path)
+        records = [{ 'name' => 'redis' }, invalid].compact
+        File.write(file.path, records.map(&:to_json).join("\n"))
+        assert_equal ['redis'], row.missing_package_names
+        snapshot = row.reload.metadata.fetch('import_coverage')
+        if invalid
+          assert_equal 'partial', snapshot['state']
+          assert_equal 'complete', snapshot.dig('last_complete', 'state')
+        else
+          assert_equal 'complete', snapshot['state']
+        end
+      end
+    end
   end
 
   test 'failed download and extraction commands discard partial index files' do

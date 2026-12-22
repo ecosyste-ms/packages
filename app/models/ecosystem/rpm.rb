@@ -90,6 +90,7 @@ module Ecosystem
 
     def packages_by_name
       @packages_by_name ||= begin
+        @index_date = nil
         packages = {}
         repositories.each do |repository, url|
           read_repository(url) do |entry|

@@ -14,7 +14,7 @@ class NixpkgsTest < ActiveSupport::TestCase
   end
 
   def stub_packages(packages)
-    Ecosystem::Nixpkgs.class_variable_set(:@@packages_cache, { 'unstable' => packages })
+    Ecosystem::Nixpkgs.class_variable_set(:@@packages_cache, { 'unstable' => { 'packages' => packages } })
   end
 
   test 'registry_url' do
