@@ -6,6 +6,7 @@ module DependentCountWrites
     changes.each_slice(WRITE_SIZE) do |batch|
       raise "serving table changed" unless serving_uuid == generation
       check_replication!
+      yield if block_given?
       written = Package.transaction do
         Package.connection.execute("SET LOCAL lock_timeout = '1s'")
         Package.connection.execute("SET LOCAL statement_timeout = '15s'")

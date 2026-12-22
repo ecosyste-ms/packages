@@ -1,9 +1,9 @@
 require "tempfile"
-require "zlib"
 
 class DependentRepoCountPublisher
   include DependentCountWrites
 
+  LOCK_TTL = 15.minutes.to_i
   REGISTRIES = { "cargo" => "crates.io", "npm" => "npmjs.org", "pypi" => "pypi.org", "rubygems" => "rubygems.org" }.freeze
 
   def initialize(ecosystem)
@@ -14,19 +14,23 @@ class DependentRepoCountPublisher
   def run(apply: nil)
     return reconcile(nil) unless apply
 
-    lock_id = Zlib.crc32("dependent-repo-counts:#{@registry.id}")
-    Package.connection_pool.with_connection do |pg|
-      raise "import already running for #{@registry.name}" unless pg.get_advisory_lock(lock_id)
+    key = "dependent-repo-counts:#{@registry.id}"
+    token = SecureRandom.uuid
+    raise "import already running for #{@registry.name}" unless REDIS.set(key, token, nx: true, ex: LOCK_TTL)
 
-      begin
-        reconcile(apply)
-      ensure
-        pg.release_advisory_lock(lock_id)
+    begin
+      reconcile(apply) do
+        renewed = REDIS.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) end return 0",
+          keys: [key], argv: [token, LOCK_TTL])
+        raise "import lock lost for #{@registry.name}" unless renewed == 1
       end
+    ensure
+      REDIS.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0",
+        keys: [key], argv: [token])
     end
   end
 
-  def reconcile(apply)
+  def reconcile(apply, &before_write)
     generation = serving_uuid
     raise "unexpected serving UUID" if apply && apply != generation
 
@@ -41,7 +45,7 @@ class DependentRepoCountPublisher
         file.each_line.each_slice(DependentCountPublisher::BATCH_SIZE) do |lines|
           counts = lines.to_h { |line| parse_count(line) }
           changes = compare(counts, report[:stats])
-          write_batches(changes, generation, report) if apply
+          write_batches(changes, generation, report, &before_write) if apply
         end
       end
     end
@@ -77,6 +81,8 @@ class DependentRepoCountPublisher
     total = Integer(expected.body.strip, 10)
     raise "empty dependent counts" unless total.positive?
 
+    # HTTP chunks can split a UTF-8 character across writes.
+    file.binmode
     connection.post do |request|
       request.params["param_ecosystem"] = @ecosystem
       request.options.on_data = proc { |chunk, _| file.write(chunk) }

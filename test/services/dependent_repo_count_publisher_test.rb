@@ -28,7 +28,7 @@ class DependentRepoCountPublisherTest < ActionDispatch::IntegrationTest
   def export(*rows, total: rows.size)
     clickhouse(/SELECT count\(\) FROM/, param_ecosystem: "rubygems").to_return(body: total.to_s)
     clickhouse(/FORMAT JSONCompactEachRow/, param_ecosystem: "rubygems")
-      .to_return(body: rows.map { |row| row.to_json + "\n" }.join)
+      .to_return(body: rows.map { |row| row.to_json + "\n" }.join.b)
   end
 
   test "count changes invalidate conditional package responses but replays keep the ETag" do
@@ -48,13 +48,43 @@ class DependentRepoCountPublisherTest < ActionDispatch::IntegrationTest
     assert_response :not_modified
   end
 
-  test "refuses overlapping writes before fetching counts" do
-    pg = PG.connect(Package.connection.raw_connection.conninfo_hash.compact)
-    lock_id = Zlib.crc32("dependent-repo-counts:#{@registry.id}")
-    assert_equal "t", pg.exec("SELECT pg_try_advisory_lock(#{lock_id})").getvalue(0, 0)
+  test "imports a multibyte name from a binary response" do
+    @pkg.update_column(:name, "café")
+    export(["café", 9])
+    assert_equal 1, @publisher.run(apply: "snapshot")[:written]
+    assert_equal 9, @pkg.reload.dependent_repos_count
+  end
+
+  test "a concurrent writer blocks apply but leaves previews available" do
+    key = "dependent-repo-counts:#{@registry.id}"
+    REDIS.set(key, "other", ex: 60)
     assert_match(/already running/, assert_raises(RuntimeError) { @publisher.run(apply: "snapshot") }.message)
+    export(["example", 9])
+    assert_equal 0, @publisher.run[:written]
+    assert_equal "other", REDIS.get(key)
   ensure
-    pg&.close
+    REDIS.del(key)
+  end
+
+  test "renews before a write and stops if another importer owns the next batch" do
+    key = "dependent-repo-counts:#{@registry.id}"
+    other = @registry.packages.create!(name: "other", ecosystem: "rubygems", dependent_repos_count: 3)
+    export(["example", 9], ["other", 12])
+    @publisher.expects(:check_replication!).twice.with do
+      REDIS.get(key) == "successor" || REDIS.expire(key, 30)
+    end
+    @publisher.expects(:sleep).once.with do
+      assert_operator REDIS.ttl(key), :>, 30
+      REDIS.set(key, "successor", ex: 60)
+    end
+    stub_const(DependentCountWrites, :WRITE_SIZE, 1) do
+      assert_match(/lock lost/, assert_raises(RuntimeError) { @publisher.run(apply: "snapshot") }.message)
+    end
+    assert_equal "successor", REDIS.get(key)
+    assert_operator REDIS.ttl(key), :<=, 60
+    assert_includes [[3, 9], [12, 5]], [other.reload.dependent_repos_count, @pkg.reload.dependent_repos_count]
+  ensure
+    REDIS.del(key)
   end
 
   test "rejects a truncated export ending on a complete line before writing" do
