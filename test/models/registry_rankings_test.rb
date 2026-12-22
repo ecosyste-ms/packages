@@ -39,6 +39,21 @@ class RegistryRankingsTest < ActiveSupport::TestCase
     assert_equal expected, stored_rankings(packages)
   end
 
+  test 'individual and batch rankings ignore unknown forks but rank zero' do
+    missing = create_package('org/missing', downloads: 20)
+    unknown = create_package('org/unknown', downloads: 20, repo_metadata: { 'forks_count' => -1 })
+    zero = create_package('org/zero', downloads: 20, repo_metadata: { 'forks_count' => 0 })
+    leader = create_package('org/leader', downloads: 30, repo_metadata: { 'forks_count' => 1 })
+    packages = [missing, unknown, zero, leader]
+    expected = expected_rankings(packages)
+
+    assert_equal expected[missing.id], expected[unknown.id]
+    assert_nil expected[unknown.id]['forks_count']
+    assert_equal 25.0, expected[zero.id]['forks_count']
+    @registry.update_rankings
+    assert_equal expected, stored_rankings(packages)
+  end
+
   test 'matches load_rankings on a larger set with many ties' do
     random = Random.new(1888)
     packages = 60.times.map do |i|

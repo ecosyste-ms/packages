@@ -47,6 +47,9 @@ class ClickhouseRegistryRankingsTest < ActiveSupport::TestCase
   test "a missing fork count and minus one give the same score while zero remains ranked" do
     @publisher.run(apply: true)
     before = @packages.first.reload.rankings
+    [-1, 0, 1].each_with_index do |forks, i|
+      @packages[i].update_column(:repo_metadata, { "stargazers_count" => i, "forks_count" => forks })
+    end
     sql(<<~SQL)
       INSERT INTO #{@db}.repository_counts VALUES
         (#{@packages[0].id},0,-1,toUnixTimestamp64Nano(now64(9))),
@@ -57,6 +60,7 @@ class ClickhouseRegistryRankingsTest < ActiveSupport::TestCase
     assert_equal 2, @publisher.run[:changes]
     assert_equal 2, @publisher.run(apply: true)[:written]
     assert_equal before, @packages.first.reload.rankings
+    assert_equal @packages.map { |package| package.load_rankings.deep_stringify_keys }, @packages.map { |package| package.reload.rankings }
     assert_nil @packages.first.rankings["forks_count"]
     assert_equal 0.025, @packages[1].reload.rankings["forks_count"]
     assert_equal 0, @packages[2].reload.rankings["forks_count"]
@@ -66,6 +70,32 @@ class ClickhouseRegistryRankingsTest < ActiveSupport::TestCase
     @packages.first.update_column(:downloads, -1)
     assert_raises(Net::HTTPFatalError) { @publisher.run(apply: true) }
     assert_equal 0, @publisher.report[:written]
+  end
+
+  test "negative stars and forks below minus one stop publication" do
+    [[-1, 0], [0, -2]].each do |stars, forks|
+      sql("INSERT INTO #{@db}.repository_counts VALUES (#{@packages.first.id},#{stars},#{forks},toUnixTimestamp64Nano(now64(9)))")
+      sql("SYSTEM RELOAD DICTIONARY #{@db}.repository_stats")
+      assert_raises(Net::HTTPFatalError) { @publisher.run(apply: true) }
+      assert_equal 0, @publisher.report[:written]
+    end
+  end
+
+  test "multi-block external sorting preserves export order, rankings and critical flags" do
+    ids = @registry.packages.insert_all!(8_192.times.map do |i|
+      { name: "sort-#{i}", ecosystem: "cargo", status: "active", downloads: i % 41, dependent_repos_count: i % 23 }
+    end, returning: [:id]).rows.flatten
+    sql("INSERT INTO #{@db}.repository_counts VALUES " + ids.map { |id| "(#{id},1,0,1)" }.join(","))
+    sql("SYSTEM RELOAD DICTIONARY #{@db}.repository_stats")
+    @registry.update_column(:packages_count, @registry.packages.count)
+    assert_equal @registry.packages_count, @publisher.run(apply: true)[:written]
+
+    query = @publisher.ranking_sql
+    assert query.sub!(/max_bytes_before_external_sort = \d+/, "max_bytes_before_external_sort = 65536, max_block_size = 512")
+    @publisher.stubs(:ranking_sql).returns(query)
+    report = @publisher.run
+    assert_equal @registry.packages_count, report[:packages]
+    assert_equal [0, 0], report.values_at(:changes, :conflicts)
   end
 
   test "an unreachable threshold preserves every flag while updating rankings" do

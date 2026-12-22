@@ -47,6 +47,7 @@ SELECT id, revision,
        toUInt8(unreachable),
        (1 - dictHas('repository_stats', toUInt64(id)))
          + throwIf(arrayExists(v -> v < 0, vals), 'Negative ranking metric') AS missing
+-- Match the export order before JSON formatting expands the rows.
 FROM (SELECT * FROM percentiles ORDER BY id)
 SETTINGS max_threads = 4, max_memory_usage = 8000000000,
          max_bytes_before_external_sort = 256000000, max_bytes_ratio_before_external_sort = 0
