@@ -67,6 +67,13 @@ class DebSuitesTest < ActiveSupport::TestCase
     end
   end
 
+  test 'missing scan skips existing source packages with a null status' do
+    @registry.packages.create!(name: 'openssl', ecosystem: 'debian', status: nil)
+    @ecosystem.stubs(:all_package_names).returns(%w[openssl redis])
+
+    assert_equal ['redis'], @registry.missing_package_names
+  end
+
   test 'missing sync restores a removed source package and only the versions still published' do
     package = @registry.packages.create!(name: 'openssl', ecosystem: 'debian')
     historical = package.versions.create!(number: '3.0.19-1')
@@ -87,7 +94,9 @@ class DebSuitesTest < ActiveSupport::TestCase
       assert_equal 'removed', historical.reload.status
       assert_equal '3.0.22-1', package.latest_release_number
       assert_empty @registry.missing_package_names
-      @registry.sync_missing_packages_async
+
+      @registry.sync_package('openssl', force: true)
+      assert_equal 'removed', historical.reload.status
       assert_equal %w[3.0.20-1 3.0.22-1], package.versions.active.order(:number).pluck(:number)
     end
   end

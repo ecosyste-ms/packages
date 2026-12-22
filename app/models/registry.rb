@@ -207,7 +207,7 @@ class Registry < ApplicationRecord
     missing = []
     scanned = 0
     existing = packages
-    existing = existing.where.not(status: 'removed') if ecosystem_instance.is_a?(Ecosystem::Deb)
+    existing = existing.where("status IS DISTINCT FROM 'removed'") if ecosystem_instance.is_a?(Ecosystem::Deb)
     all_names.each_slice(10_000) do |batch|
       scanned += batch.length
       existing_in_batch = existing.where(name: batch).pluck(:name).to_set
