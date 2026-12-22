@@ -1,8 +1,9 @@
 #!/usr/bin/env ruby
-abort "usage: bin/publish-dependent-repo-counts ECOSYSTEM [--apply SERVING_UUID]" unless
+abort "usage: bin/publish-dependent-repo-counts (ECOSYSTEM | --all) [--apply SERVING_UUID]" unless
   ARGV.size == 1 || (ARGV.size == 3 && ARGV[1] == "--apply")
 
 require_relative "../config/environment"
 
 STDOUT.sync = true
-puts DependentRepoCountPublisher.new(ARGV.first).run(apply: ARGV[2]).to_json
+ecosystem = ARGV.first unless ARGV.first == "--all"
+puts DependentRepoCountPublisher.new(ecosystem).run(apply: ARGV[2]).to_json
