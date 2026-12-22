@@ -44,6 +44,19 @@ class ClickhouseRegistryRankingsTest < ActiveSupport::TestCase
     assert result.success?, result.body
   end
 
+  test "an unreachable threshold preserves every flag while updating rankings" do
+    @packages.last.update!(status: "deprecated")
+    before = @packages.map(&:critical)
+    preview = @publisher.run
+    assert preview[:critical_threshold_unreachable]
+    assert_equal [0, 0, 0], preview.values_at(:promotions, :demotions, :written)
+    result = @publisher.run(apply: true)
+    assert result[:critical_threshold_unreachable]
+    assert_equal @packages.length, result[:written]
+    assert_equal before, @packages.map { |package| package.reload.critical }
+    assert_equal 0, @publisher.run[:changes]
+  end
+
   test "matches Rails percentiles and breaks ties by ID when crossing 80 percent" do
     expected = @packages.map { |package| package.load_rankings.deep_stringify_keys }
     assert_equal @packages.size, @publisher.run(apply: true)[:written]

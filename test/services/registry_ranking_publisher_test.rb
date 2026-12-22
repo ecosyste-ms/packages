@@ -22,7 +22,7 @@ class RegistryRankingPublisherTest < ActiveSupport::TestCase
   def rows
     [@one, @two].each_with_index.map do |package, index|
       revision = Package.where(id: package.id).pick(Arel.sql("xmin::text")).to_i
-      [package.id, revision, { downloads: index * 0.025, average: index * 0.025 }.to_json, 1 - index, 0]
+      [package.id, revision, { downloads: index * 0.025, average: index * 0.025 }.to_json, 1 - index, 0, 0]
     end
   end
 
@@ -56,7 +56,7 @@ class RegistryRankingPublisherTest < ActiveSupport::TestCase
   end
 
   test "rejects incomplete, reordered or corrupt output before writing" do
-    [rows.take(1), rows.reverse, rows.tap { |data| data.last[4] = 9 }].each do |bad|
+    [rows.take(1), rows.reverse, rows.tap { |data| data.last[5] = 9 }].each do |bad|
       respond_with(bad)
       assert_raises(RuntimeError) { @publisher.run(apply: true) }
       refute @one.reload.critical
@@ -64,7 +64,7 @@ class RegistryRankingPublisherTest < ActiveSupport::TestCase
   end
 
   test "recalculates the same snapshot when the dictionary catches up" do
-    pending = rows.tap { |data| data.last[4] = 1 }
+    pending = rows.tap { |data| data.last[5] = 1 }
     stub_request(:post, %r{http://ranking.test/}).to_return(*[pending, rows].map do |data|
       { body: data.map { |row| row.join("\t") + "\n" }.join }
     end)
@@ -72,8 +72,43 @@ class RegistryRankingPublisherTest < ActiveSupport::TestCase
     assert_equal [2, 2], @publisher.run(apply: true).values_at(:packages, :written)
   end
 
+  test "polls the next missing IDs after the first hundred arrive" do
+    @registry.packages.insert_all!(99.times.map { |i| { name: "extra-#{i}", ecosystem: "cargo" } })
+    complete = @registry.packages.order(:id).pluck(:id, Arel.sql("xmin::text")).map do |id, revision|
+      [id, revision, '{"average":10}', 0, 0, 0]
+    end
+    stub_request(:post, %r{http://ranking.test/}).to_return(*[0, 100, 101].map do |ready|
+      { body: complete.each_with_index.map { |row, i| (row.take(5) << (i < ready ? 0 : 1)).join("\t") + "\n" }.join }
+    end)
+    ClickhouseDependents.expects(:query).with(regexp_matches(/arrayAll/), ids: complete.first(100).map(&:first).to_json)
+      .returns([{ "ready" => 1 }])
+    ClickhouseDependents.expects(:query).with(regexp_matches(/arrayAll/), ids: [complete.last.first].to_json)
+      .returns([{ "ready" => 1 }])
+    assert_equal 101, @publisher.run[:packages]
+  end
+
+  test "rechecks replication and retries the same batch after a lock timeout" do
+    respond_with(rows)
+    @publisher.expects(:check_replication!).twice
+    @publisher.expects(:write_batch).raises(ActiveRecord::LockWaitTimeout).then.returns(
+      { "matched" => 2, "changed" => 2, "affected" => 2, "promotions" => 1, "demotions" => 1 }
+    ).twice
+    assert_equal [1, 2], @publisher.run(apply: true).values_at(:retries, :written)
+  end
+
+  test "reports committed progress when replication stays unhealthy" do
+    respond_with(rows)
+    @publisher.stubs(:check_replication!).returns(true).then.raises(ReplicationCheck::UnhealthySlot)
+    stub_const(RegistryRankingPublisher, :BATCH_SIZE, 1) do
+      assert_raises(ReplicationCheck::UnhealthySlot) { @publisher.run(apply: true) }
+    end
+    assert_equal [@one.id, 1, 2], @publisher.report.values_at(:through_id, :written, :retries)
+    assert @one.reload.critical
+    assert @two.reload.critical
+  end
+
   test "refuses a snapshot with persistently missing dictionary entries" do
-    respond_with(rows.tap { |data| data.first[4] = 1 })
+    respond_with(rows.tap { |data| data.first[5] = 1 })
     assert_raises(RuntimeError) { @publisher.run(apply: true) }
     refute @one.reload.critical
   end

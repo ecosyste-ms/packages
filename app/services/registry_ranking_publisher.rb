@@ -8,6 +8,8 @@ class RegistryRankingPublisher
   STRUCTURE = "id Int64, revision UInt32, active UInt8, eligible UInt8, downloads Nullable(Int64), " \
               "dependent_repos_count Nullable(Int64), dependent_packages_count Nullable(Int64), docker_downloads_count Nullable(Int64)"
 
+  attr_reader :report
+
   def initialize(registry)
     @registry = registry
   end
@@ -20,7 +22,7 @@ class RegistryRankingPublisher
       lock = @connection.select_value("SELECT pg_try_advisory_lock(hashtext('registry_rankings'), #{@registry.id.to_i})") if apply
       raise "ranking import already running" if apply && !lock
       @report = { registry: @registry.name, mode: apply ? "apply" : "dry_run", packages: 0, changes: 0,
-                  promotions: 0, demotions: 0, conflicts: 0, written: 0 }
+                  promotions: 0, demotions: 0, conflicts: 0, written: 0, retries: 0, through_id: nil }
       Tempfile.create("ranking-inputs") do |input|
         Tempfile.create("ranking-results") do |output|
           export(input)
@@ -60,8 +62,11 @@ class RegistryRankingPublisher
     return if missing.empty?
 
     # Reuse the export so new packages cannot move the cutoff while the dictionary catches up.
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 15.minutes.to_i
     30.times do
-      sleep(30)
+      remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      break unless remaining.positive?
+      sleep([30, remaining].min)
       status = ClickhouseDependents.query(<<~SQL, ids: missing.to_json).fetch(0)
         SELECT arrayAll(id -> dictHas('repository_stats', id), {ids:Array(UInt64)}) AS ready
       SQL
@@ -71,8 +76,8 @@ class RegistryRankingPublisher
       output.rewind
       output.truncate(0)
       calculate(input, output)
-      return if validate(input, output).empty?
-      break
+      missing = validate(input, output)
+      return if missing.empty?
     end
     raise "missing repository statistics"
   end
@@ -109,10 +114,12 @@ class RegistryRankingPublisher
     input.rewind
     output.rewind
     @report[:packages] = 0
+    @report[:critical_threshold_unreachable] = false
     missing = []
     output.each_line do |line|
       key = input.gets&.split("\t", 3)&.first(2)
-      raise "unexpected ranking row" unless key && line.start_with?("#{key.join("\t")}\t{") && line.end_with?("\t0\n", "\t1\n")
+      raise "unexpected ranking row" unless key && line.start_with?("#{key.join("\t")}\t{") && line.match?(/\t[01]\t[01]\n\z/)
+      @report[:critical_threshold_unreachable] ||= line.end_with?("\t1\t0\n", "\t1\t1\n")
       missing << Integer(key.first) if missing.size < 100 && line.end_with?("\t1\n")
       @report[:packages] += 1
     end
@@ -123,7 +130,7 @@ class RegistryRankingPublisher
   def publish(output, apply)
     @connection.execute(<<~SQL)
       CREATE TEMP TABLE ranking_batch (
-        id bigint PRIMARY KEY, revision xid, scores jsonb NOT NULL, flag boolean, missing integer
+        id bigint PRIMARY KEY, revision xid, scores jsonb NOT NULL, flag boolean, unreachable boolean, missing integer
       )
     SQL
     output.rewind
@@ -132,6 +139,7 @@ class RegistryRankingPublisher
       pg = @connection.raw_connection
       pg.copy_data("COPY pg_temp.ranking_batch FROM STDIN") { pg.put_copy_data(lines.join) }
       result = apply ? write : compare
+      @report[:through_id] = lines.last.to_i
       @report[:conflicts] += lines.size - result["matched"] + result["changed"] - result["affected"]
       @report[:changes] += result["changed"]
       @report[:promotions] += result["promotions"]
@@ -182,8 +190,23 @@ class RegistryRankingPublisher
   end
 
   def write
-    check_replication!
-    Package.transaction do
+    delays = [1, 2]
+    begin
+      check_replication!
+      write_batch
+    rescue ActiveRecord::LockWaitTimeout, ActiveRecord::Deadlocked, ActiveRecord::QueryCanceled, ReplicationCheck::UnhealthySlot => error
+      raise if error.is_a?(ActiveRecord::QueryCanceled) && !error.message.include?("statement timeout")
+      delay = delays.shift
+      raise unless delay
+
+      @report[:retries] += 1
+      sleep(delay)
+      retry
+    end
+  end
+
+  def write_batch
+    Package.transaction(requires_new: true) do
       @connection.execute("SET LOCAL lock_timeout = '1s'")
       @connection.execute("SET LOCAL statement_timeout = '15s'")
       compare(apply: true)

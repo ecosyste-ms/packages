@@ -1,4 +1,6 @@
 module ReplicationCheck
+  class UnhealthySlot < RuntimeError; end
+
   def check_replication!
     slot = ENV.fetch("PEERDB_SLOT")
     healthy = Package.connection.select_value(Package.sanitize_sql_array([<<~SQL, slot]))
@@ -7,6 +9,6 @@ module ReplicationCheck
         AND pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) < 2000000000
       FROM pg_replication_slots WHERE slot_name = ?
     SQL
-    raise "unhealthy PeerDB replication slot" unless healthy
+    raise UnhealthySlot, "unhealthy PeerDB replication slot" unless healthy
   end
 end

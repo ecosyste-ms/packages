@@ -34,7 +34,8 @@ WITH metrics AS (
             a.2 + if(abs(a.1) >= abs(x), (a.1 - (a.1 + x)) + x, (x - (a.1 + x)) + a.1)
         ), arrayMap(p -> assumeNotNull(p), valid), (0., 0.)) AS acc,
         if(empty(valid), 100., (acc.1 + acc.2) / length(valid)) AS mean,
-        {packages:UInt64} >= 4000 AND ifNull(total, 0) > 0 AS classify
+        {packages:UInt64} >= 4000 AND ifNull(total, 0) > 0 AS classify,
+        classify AND ifNull(available, 0) < ifNull(target, 0) AS unreachable
     FROM scores
 )
 SELECT id, revision,
@@ -42,9 +43,9 @@ SELECT id, revision,
          'Tuple(downloads Nullable(Float64), dependent_repos_count Nullable(Float64),
                 dependent_packages_count Nullable(Float64), stargazers_count Nullable(Float64),
                 forks_count Nullable(Float64), docker_downloads_count Nullable(Float64), average Float64)')),
-       if(classify, active AND ifNull(prior, 0) <= target, NULL) AS critical,
+       if(classify AND NOT unreachable, active AND ifNull(prior, 0) <= target, NULL) AS critical,
+       toUInt8(unreachable),
        (1 - dictHas('repository_stats', toUInt64(id)))
-         + throwIf(classify AND ifNull(available, 0) < ifNull(target, 0), 'Unreachable critical threshold')
          + throwIf(arrayExists(v -> v < 0, vals), 'Negative ranking metric') AS missing
 FROM percentiles
 ORDER BY id

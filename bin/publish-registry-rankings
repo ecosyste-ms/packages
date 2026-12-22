@@ -5,4 +5,10 @@ abort "usage: bin/publish-registry-rankings REGISTRY [--apply]" unless
 require_relative "../config/environment"
 
 registry = Registry.find_by!(name: ARGV.first)
-puts RegistryRankingPublisher.new(registry).run(apply: ARGV.last == "--apply").to_json
+publisher = RegistryRankingPublisher.new(registry)
+begin
+  puts publisher.run(apply: ARGV.last == "--apply").to_json
+rescue StandardError, Interrupt => error
+  warn publisher.report.merge(error: error.class.name).to_json if publisher.report
+  raise
+end
