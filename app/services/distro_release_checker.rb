@@ -5,6 +5,11 @@ require 'yaml'
 class DistroReleaseChecker
   Result = Data.define(:missing, :errors)
   PRODUCTS = { 'postmarketos' => 'nura', 'nixpkgs' => 'nixos', 'pkgsrc' => 'netbsd' }.freeze
+  ROLLING = %w[edge master unstable].freeze
+
+  def self.tracked_releases
+    YAML.safe_load_file(Rails.root.join('config/distro_releases.yml'))
+  end
 
   def self.feed_url(ecosystem)
     "https://endoflife.date/api/v1/products/#{PRODUCTS.fetch(ecosystem, ecosystem)}/"
@@ -13,11 +18,11 @@ class DistroReleaseChecker
   def call
     missing = {}
     errors = {}
-    YAML.safe_load_file(Rails.root.join('config/distro_releases.yml')).each do |ecosystem, entries|
+    self.class.tracked_releases.each do |ecosystem, entries|
       names = entries.is_a?(Hash) ? entries.keys : entries
-      seeded = names.reject { |name| %w[edge master unstable].include?(name) }
-                    .map { |name| version(ecosystem, name) }
-      gaps = (published_versions(ecosystem) - seeded).select { |release| release >= seeded.min }.sort
+      seeded = (names - ROLLING).map { |name| version(ecosystem, name) }
+      published = published_releases(ecosystem).map { |release| version(ecosystem, release.fetch('name')) }
+      gaps = (published.uniq - seeded).select { |release| release >= seeded.min }.sort
       missing[ecosystem] = gaps.map(&:to_s) if gaps.any?
     rescue StandardError => e
       errors[ecosystem] = e.message
@@ -25,20 +30,17 @@ class DistroReleaseChecker
     Result.new(missing: missing, errors: errors)
   end
 
-  def published_versions(ecosystem)
+  def published_releases(ecosystem)
     body = URI(self.class.feed_url(ecosystem)).open(open_timeout: 10, read_timeout: 20, &:read)
     releases = JSON.parse(body).fetch('result').fetch('releases')
-    published = releases.filter_map do |release|
+    published = releases.select do |release|
       next if Date.iso8601(release.fetch('releaseDate')) > Date.today
 
-      name = release.fetch('name')
-      next if Gem::Version.new(name).prerelease?
-
-      version(ecosystem, name)
+      !Gem::Version.new(release.fetch('name')).prerelease?
     end
     raise 'no published releases in feed' if published.empty?
 
-    published.uniq
+    published
   end
 
   def version(ecosystem, name)

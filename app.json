@@ -41,6 +41,10 @@
       "schedule": "26 * * * *"
     },
     {
+      "command": "bundle exec rake distro:sync_lifecycles",
+      "schedule": "23 9 * * 1"
+    },
+    {
       "command": "bundle exec rake packages:sync_missing",
       "schedule": "0 0 * * *"
     },
