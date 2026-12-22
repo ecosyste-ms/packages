@@ -87,6 +87,44 @@ class DependentRepoCountPublisherTest < ActionDispatch::IntegrationTest
     REDIS.del(key)
   end
 
+  test "rechecks replication and retries only the failed batch after contention" do
+    other = @registry.packages.create!(name: "other", ecosystem: "rubygems", dependent_repos_count: 3)
+    export(["example", 9], ["other", 12])
+    @publisher.expects(:check_replication!).times(4)
+    @publisher.define_singleton_method(:publish) do |batch|
+      @attempts = (@attempts || 0) + 1
+      written = super(batch)
+      raise ActiveRecord::LockWaitTimeout if @attempts == 2
+      raise ActiveRecord::Deadlocked if @attempts == 3
+      written
+    end
+    stub_const(DependentCountWrites, :WRITE_SIZE, 1) do
+      report = @publisher.run(apply: "snapshot")
+      assert_equal [2, 0], report.values_at(:written, :conflicts)
+    end
+    assert_equal [9, 12], [@pkg.reload.dependent_repos_count, other.reload.dependent_repos_count]
+  end
+
+  test "stops retrying if another importer acquires the lock during backoff" do
+    key = "dependent-repo-counts:ecosystem:rubygems"
+    export(["example", 9])
+    @publisher.expects(:publish).once.raises(ActiveRecord::LockWaitTimeout)
+    @publisher.expects(:sleep).once.with { |delay| delay == 1 && REDIS.set(key, "successor", ex: 60) }
+    assert_match(/lock lost/, assert_raises(RuntimeError) { @publisher.run(apply: "snapshot") }.message)
+    assert_equal "successor", REDIS.get(key)
+  ensure
+    REDIS.del(key)
+  end
+
+  test "propagates persistent lock timeouts after two retries" do
+    export(["example", 9])
+    @publisher.expects(:publish).times(3).raises(ActiveRecord::LockWaitTimeout)
+    @publisher.expects(:sleep).with(1).once
+    @publisher.expects(:sleep).with(2).once
+    assert_raises(ActiveRecord::LockWaitTimeout) { @publisher.run(apply: "snapshot") }
+    assert_equal 5, @pkg.reload.dependent_repos_count
+  end
+
   test "rejects a truncated export ending on a complete line before writing" do
     export(["example", 9], total: 2)
     assert_match(/incomplete/, assert_raises(RuntimeError) { @publisher.run(apply: "snapshot") }.message)
