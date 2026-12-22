@@ -233,7 +233,7 @@ class Package < ApplicationRecord
 
   def self.check_statuses_async
     return if Sidekiq::Queue.new('default').size > 20_000
-    Package.frequently_synced.active.where('last_synced_at < ?', 5.weeks.ago).limit(1000).select('packages.id, packages.registry_id').each(&:check_status_async)
+    Package.frequently_synced.active.where.not(registries: { ecosystem: 'rpm' }).where('last_synced_at < ?', 5.weeks.ago).limit(1000).select('packages.id, packages.registry_id').each(&:check_status_async)
   end
 
   def self.sync_download_counts_async
@@ -1238,8 +1238,14 @@ class Package < ApplicationRecord
           hash[pkg['name']] = { docker_dependents_count: pkg['dependents_count'], docker_downloads_count: pkg['downloads_count'] }
         end
 
-        Package.where(registry_id: registry_ids, name: updates.keys).find_each do |package|
-          data = updates[package.name]
+        names = if ecosystem_name == 'rpm'
+                  updates.keys.map { |key| key.partition('/').last }.uniq
+                else
+                  updates.keys
+                end
+        Package.where(registry_id: registry_ids, name: names).find_each do |package|
+          key = ecosystem_name == 'rpm' ? "#{package.namespace}/#{package.name}" : package.name
+          data = updates[key]
           package.update(data) if data
         end
 
@@ -1310,11 +1316,18 @@ class Package < ApplicationRecord
 
     by_ecosystem = Hash.new { |h, k| h[k] = [] }
     repo_urls = []
+    rpm_groups = {}
 
     purl_strings.each do |purl_string|
       purl = Purl.parse(purl_string.gsub('npm/@', 'npm/%40'))
       if purl.type == 'github'
         repo_urls << "https://github.com/#{purl.namespace}/#{purl.name}".downcase
+        next
+      end
+      if purl.type == 'rpm'
+        key = [purl.namespace, purl.qualifiers.to_h.slice('distro', 'repository_url')]
+        group = rpm_groups[key] ||= { registry_ids: PurlLookupResolver.new(purl).registry_ids, names: [] }
+        group[:names] << purl.name
         next
       end
       next if purl.type == 'oci' && PurlLookupResolver.new(purl).registry_ids.empty?
@@ -1328,7 +1341,9 @@ class Package < ApplicationRecord
       Rails.logger.warn("Invalid PURL in bulk lookup: #{purl_string} - #{e.message}")
     end
 
-    ids = []
+    ids = rpm_groups.values.flat_map do |group|
+      where(registry_id: group[:registry_ids], name: group[:names].uniq).pluck(:id)
+    end
     by_ecosystem.each do |ecosystem, names|
       registry_ids = Registry.where(ecosystem: ecosystem).pluck(:id)
       next if registry_ids.empty?

@@ -146,6 +146,7 @@ class EcosystemVersionRenderingTest < ActiveSupport::TestCase
       documentation: ['https://requests.readthedocs.io/', 'https://requests.readthedocs.io/en/1.2.3']
     },
     'racket' => { name: 'rackunit', install: 'raco pkg install rackunit', documentation: 'https://docs.racket-lang.org/rackunit/index.html' },
+    'rpm' => { name: 'curl', install: ['dnf install curl', 'dnf install curl-1.2.3'], documentation: nil },
     'rubygems' => {
       name: 'rails', url: 'https://rubygems.org',
       install: ['gem install rails -s https://rubygems.org', 'gem install rails -s https://rubygems.org -v 1.2.3'],

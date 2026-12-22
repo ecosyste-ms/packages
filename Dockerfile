@@ -25,6 +25,7 @@ RUN apk add --update \
     brotli \
     libarchive-tools \
     xz \
+    zstd \
  && rm -rf /var/cache/apk/*
 
 ARG POM_VERSION=0.1.10
