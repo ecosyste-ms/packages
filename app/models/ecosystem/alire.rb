@@ -171,8 +171,6 @@ module Ecosystem
       end
     end
 
-    private
-
     def enqueue_changes(names, period)
       return [] if names.empty?
 
