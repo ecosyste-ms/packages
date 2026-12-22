@@ -28,6 +28,27 @@ class DistroReleasesRakeTest < ActiveSupport::TestCase
     Registry.create!(name: name, ecosystem: ecosystem, version: version, url: "https://example.org/#{name}")
   end
 
+  test 'an overlapping lifecycle task skips the feed and leaves the lock with the first run' do
+    debian = registry('debian', '13')
+    with_rake_lock('distro:sync_lifecycles') do |owned|
+      assert_output(/Skipping distro:sync_lifecycles/) { sync_lifecycles }
+      assert owned.call
+      assert_not_requested :get, DistroReleaseChecker.feed_url('debian')
+    end
+    sync_lifecycles
+    assert_equal '2026-01-01', debian.reload.metadata.dig('lifecycle', 'release_date')
+  end
+
+  test 'reseeding a registry read before a lifecycle sync preserves the committed dates' do
+    stale = registry('openbsd', '8.0')
+    sync_lifecycles
+    previous = Registry.find(stale.id).metadata.fetch('lifecycle')
+    Registry.stubs(:find_or_initialize_by).with(url: stale.url).returns(stale)
+    Registry.seed(url: stale.url, metadata: { sqlports_version: '7.55' })
+    assert_equal '7.55', stale.reload.metadata['sqlports_version']
+    assert_equal previous, stale.metadata['lifecycle']
+  end
+
   test 'sync stores standard and extended support separately without replacing other registry metadata' do
     ubuntu = registry('Ubuntu', '24.04')
     ubuntu.update!(metadata: { 'import_coverage' => { 'state' => 'complete' } })
@@ -61,7 +82,7 @@ class DistroReleasesRakeTest < ActiveSupport::TestCase
       { name: '15', releaseDate: '2025-12-02', eolFrom: '2029-12-31' },
       { name: '15.1', releaseDate: '2026-06-16', eolFrom: '2027-03-31' }
     ] } }.to_json)
-    sync_lifecycles
+    assert_output('', /No release for postmarketos-v23.12/) { sync_lifecycles }
     rolling.each { |row| assert_equal true, row.reload.metadata.dig('lifecycle', 'rolling') }
     assert_equal false, legacy.reload.metadata.dig('lifecycle', 'rolling')
     assert_nil legacy.metadata.dig('lifecycle', 'support_end')
@@ -77,7 +98,8 @@ class DistroReleasesRakeTest < ActiveSupport::TestCase
     url = DistroReleaseChecker.feed_url('alpine')
     releases = [{ name: '3.25', releaseDate: '2026-01-01' }, { name: '3.26', releaseDate: '2099-01-01' }]
     stub_request(:get, url).to_return(body: { result: { releases: releases } }.to_json)
-    sync_lifecycles
+    assert_output('', /No release for alpine-v3.26/) { sync_lifecycles }
+    assert_silent { sync_lifecycles }
     snapshot = registry.reload.metadata.fetch('lifecycle')
     assert_equal false, snapshot['rolling']
     assert_nil snapshot.fetch('release_date')
@@ -106,14 +128,23 @@ class DistroReleasesRakeTest < ActiveSupport::TestCase
     previous = debian.reload.metadata.fetch('lifecycle')
     stub_feed('debian', ['12'])
     assert_output('', /No release for debian-13/) { sync_lifecycles }
-    assert_equal previous, debian.reload.metadata['lifecycle']
+    missing = debian.reload.metadata.fetch('lifecycle')
+    assert_equal previous, missing.except('missing_since')
+    assert_predicate missing['missing_since'], :present?
+    assert_silent { sync_lifecycles }
 
     nix = registry('nixpkgs', '26.05')
     stub_request(:get, DistroReleaseChecker.feed_url('debian')).to_return(status: 503)
     _, error = capture_io { assert_raises(SystemExit) { sync_lifecycles } }
     assert_includes error, 'debian'
-    assert_equal previous, debian.reload.metadata['lifecycle']
+    assert_equal missing, debian.reload.metadata['lifecycle']
     assert_equal '2026-01-01', nix.reload.metadata.dig('lifecycle', 'release_date')
+
+    stub_feed('debian', ['13'])
+    assert_silent { sync_lifecycles }
+    refute debian.reload.metadata['lifecycle'].key?('missing_since')
+    stub_feed('debian', ['12'])
+    assert_output('', /No release for debian-13/) { sync_lifecycles }
   end
 
   setup do

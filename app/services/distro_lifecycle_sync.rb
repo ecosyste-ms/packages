@@ -32,9 +32,12 @@ class DistroLifecycleSync
     }
     registry.with_lock do
       metadata = registry.metadata.to_h
-      if !rolling && !release && metadata.dig('lifecycle', 'release_date')
-        warn "No release for #{registry.name} in #{source}, keeping previous lifecycle dates"
-        next
+      if !rolling && !release
+        previous = metadata['lifecycle']
+        next if previous&.key?('missing_since')
+
+        warn "No release for #{registry.name} in #{source}"
+        snapshot = (previous || snapshot).merge('missing_since' => snapshot[:checked_at])
       end
 
       registry.update!(metadata: metadata.merge('lifecycle' => snapshot))

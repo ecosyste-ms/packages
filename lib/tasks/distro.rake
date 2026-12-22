@@ -1,9 +1,11 @@
 namespace :distro do
   desc 'Refresh distribution release and support dates on registries'
   task sync_lifecycles: :environment do
-    errors = DistroLifecycleSync.new.call
-    errors.each { |ecosystem, message| warn "Could not sync #{ecosystem} lifecycle: #{message}" }
-    exit 2 if errors.any?
+    with_rake_lock('distro:sync_lifecycles', renew: true) do
+      errors = DistroLifecycleSync.new.call
+      errors.each { |ecosystem, message| warn "Could not sync #{ecosystem} lifecycle: #{message}" }
+      exit 2 if errors.any?
+    end
   end
 
   desc 'Report missing distro releases as a Markdown checklist'
