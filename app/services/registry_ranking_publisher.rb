@@ -4,6 +4,7 @@ require "tempfile"
 class RegistryRankingPublisher
   include ReplicationCheck
 
+  LOCK_TTL = 30.minutes.to_i
   BATCH_SIZE = 1_000
   STRUCTURE = "id Int64, revision UInt32, active UInt8, eligible UInt8, downloads Nullable(Int64), " \
               "dependent_repos_count Nullable(Int64), dependent_packages_count Nullable(Int64), docker_downloads_count Nullable(Int64)"
@@ -19,8 +20,11 @@ class RegistryRankingPublisher
 
     Package.connection_pool.with_connection do |connection|
       @connection = connection
-      lock = @connection.select_value("SELECT pg_try_advisory_lock(hashtext('registry_rankings'), #{@registry.id.to_i})") if apply
-      raise "ranking import already running" if apply && !lock
+      if apply
+        @token = SecureRandom.uuid
+        locked = REDIS.set(lock_key, @token, nx: true, ex: LOCK_TTL)
+        raise "ranking import already running" unless locked
+      end
       @report = { registry: @registry.name, mode: apply ? "apply" : "dry_run", packages: 0, changes: 0,
                   promotions: 0, demotions: 0, conflicts: 0, written: 0, retries: 0, through_id: nil }
       Tempfile.create("ranking-inputs") do |input|
@@ -32,8 +36,21 @@ class RegistryRankingPublisher
       end
       @report
     ensure
-      @connection.execute("SELECT pg_advisory_unlock(hashtext('registry_rankings'), #{@registry.id.to_i})") if lock
+      if locked
+        REDIS.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0",
+          keys: [lock_key], argv: [@token])
+      end
     end
+  end
+
+  def lock_key
+    "registry-rankings:#{@registry.id}"
+  end
+
+  def renew_lock!
+    renewed = REDIS.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) end return 0",
+      keys: [lock_key], argv: [@token, LOCK_TTL])
+    raise "ranking import lock lost" unless renewed == 1
   end
 
   def export(file)
@@ -118,7 +135,7 @@ class RegistryRankingPublisher
     missing = []
     output.each_line do |line|
       key = input.gets&.split("\t", 3)&.first(2)
-      raise "unexpected ranking row" unless key && line.start_with?("#{key.join("\t")}\t{") && line.match?(/\t[01]\t[01]\n\z/)
+      raise "unexpected ranking row" unless key && line.start_with?("#{key.join("\t")}\t{") && line.match?(/\}\t(?:[01]|\\N)\t[01]\t[01]\n\z/)
       @report[:critical_threshold_unreachable] ||= line.end_with?("\t1\t0\n", "\t1\t1\n")
       missing << Integer(key.first) if missing.size < 100 && line.end_with?("\t1\n")
       @report[:packages] += 1
@@ -128,17 +145,10 @@ class RegistryRankingPublisher
   end
 
   def publish(output, apply)
-    @connection.execute(<<~SQL)
-      CREATE TEMP TABLE ranking_batch (
-        id bigint PRIMARY KEY, revision xid, scores jsonb NOT NULL, flag boolean, unreachable boolean, missing integer
-      )
-    SQL
     output.rewind
     output.each_line.each_slice(BATCH_SIZE) do |lines|
-      @connection.execute("TRUNCATE pg_temp.ranking_batch")
-      pg = @connection.raw_connection
-      pg.copy_data("COPY pg_temp.ranking_batch FROM STDIN") { pg.put_copy_data(lines.join) }
-      result = apply ? write : compare
+      batch = lines.join.chomp
+      result = apply ? write(batch) : compare(batch)
       @report[:through_id] = lines.last.to_i
       @report[:conflicts] += lines.size - result["matched"] + result["changed"] - result["affected"]
       @report[:changes] += result["changed"]
@@ -149,11 +159,9 @@ class RegistryRankingPublisher
       @report[:written] += result["affected"]
       sleep(result["affected"].fdiv(150)) if result["affected"].positive?
     end
-  ensure
-    @connection.execute("DROP TABLE IF EXISTS pg_temp.ranking_batch")
   end
 
-  def compare(apply: false)
+  def compare(batch, apply: false)
     update = <<~SQL if apply
       , written AS (
         UPDATE packages p
@@ -164,8 +172,16 @@ class RegistryRankingPublisher
         RETURNING p.id
       )
     SQL
-    @connection.select_one(<<~SQL)
-      WITH matched AS (
+    # A transaction pool can assign a different PostgreSQL session to each statement.
+    @connection.select_one(<<~SQL, "Registry rankings", [batch])
+      WITH batch AS MATERIALIZED (
+        SELECT fields[1]::bigint AS id, fields[2]::xid AS revision,
+               fields[3]::jsonb AS scores, fields[4]::boolean AS flag
+        FROM (
+          SELECT string_to_array(line, chr(9), '\\N') AS fields
+          FROM string_to_table($1, chr(10)) AS rows(line)
+        ) parsed
+      ), matched AS (
         SELECT d.*, coalesce(p.critical, false) AS was_critical,
                CASE WHEN p.rankings::jsonb @> d.scores THEN true ELSE NOT EXISTS (
                  -- Different decimal spellings can round to the same Ruby Float.
@@ -174,7 +190,7 @@ class RegistryRankingPublisher
                    THEN (p.rankings ->> metric.key)::float8 <> metric.value::float8
                    ELSE (p.rankings -> metric.key)::jsonb IS DISTINCT FROM metric.value END
                ) END AS current_rankings
-        FROM packages p JOIN pg_temp.ranking_batch d
+        FROM packages p JOIN batch d
           ON p.id = d.id AND p.xmin = d.revision
         WHERE p.registry_id = #{@registry.id.to_i}
       ), changes AS (
@@ -189,11 +205,12 @@ class RegistryRankingPublisher
     SQL
   end
 
-  def write
+  def write(batch)
     delays = [1, 2]
     begin
       check_replication!
-      write_batch
+      renew_lock!
+      write_batch(batch)
     rescue ActiveRecord::LockWaitTimeout, ActiveRecord::Deadlocked, ActiveRecord::QueryCanceled, ReplicationCheck::UnhealthySlot => error
       raise if error.is_a?(ActiveRecord::QueryCanceled) && !error.message.include?("statement timeout")
       delay = delays.shift
@@ -205,11 +222,11 @@ class RegistryRankingPublisher
     end
   end
 
-  def write_batch
+  def write_batch(batch)
     Package.transaction(requires_new: true) do
       @connection.execute("SET LOCAL lock_timeout = '1s'")
       @connection.execute("SET LOCAL statement_timeout = '15s'")
-      compare(apply: true)
+      compare(batch, apply: true)
     end
   end
 end

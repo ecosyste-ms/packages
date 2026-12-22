@@ -56,7 +56,7 @@ class RegistryRankingPublisherTest < ActiveSupport::TestCase
   end
 
   test "rejects incomplete, reordered or corrupt output before writing" do
-    [rows.take(1), rows.reverse, rows.tap { |data| data.last[5] = 9 }].each do |bad|
+    [rows.take(1), rows.reverse, rows.tap { |data| data.last.delete_at(3) }, rows.tap { |data| data.last[5] = 9 }].each do |bad|
       respond_with(bad)
       assert_raises(RuntimeError) { @publisher.run(apply: true) }
       refute @one.reload.critical
@@ -121,6 +121,51 @@ class RegistryRankingPublisherTest < ActiveSupport::TestCase
     data.last[2] = '{"average":25.82250897282516,"downloads":0.025}'
     respond_with(data)
     assert_equal 0, @publisher.run(apply: true)[:written]
+  end
+
+  test "a competing apply leaves the lock intact and previews remain available" do
+    key = @publisher.lock_key
+    REDIS.set(key, "other", ex: 60)
+    assert_match(/already running/, assert_raises(RuntimeError) { @publisher.run(apply: true) }.message)
+    respond_with(rows)
+    assert_equal 0, @publisher.run[:written]
+    assert_equal "other", REDIS.get(key)
+  ensure
+    REDIS.del(key)
+  end
+
+  test "losing the lock stops the next batch without releasing its new owner" do
+    key = @publisher.lock_key
+    respond_with(rows)
+    @publisher.expects(:check_replication!).twice.with do
+      REDIS.get(key) == "successor" || REDIS.expire(key, 30)
+    end
+    @publisher.expects(:sleep).once.with do
+      assert_operator REDIS.ttl(key), :>, 30
+      REDIS.set(key, "successor", ex: 60)
+    end
+    stub_const(RegistryRankingPublisher, :BATCH_SIZE, 1) do
+      assert_match(/lock lost/, assert_raises(RuntimeError) { @publisher.run(apply: true) }.message)
+    end
+    assert @one.reload.critical
+    assert @two.reload.critical
+    assert_equal "successor", REDIS.get(key)
+  ensure
+    REDIS.del(key)
+  end
+
+  test "each batch works after PostgreSQL discards session temporary tables" do
+    respond_with(rows)
+    @publisher.expects(:sleep).twice.with do
+      Package.connection.execute("DISCARD TEMP")
+      true
+    end
+    stub_const(RegistryRankingPublisher, :BATCH_SIZE, 1) do
+      assert_equal 2, @publisher.run(apply: true)[:written]
+    end
+    assert @one.reload.critical
+    refute @two.reload.critical
+    assert_nil REDIS.get(@publisher.lock_key)
   end
 
   test "skips packages changed after export" do
