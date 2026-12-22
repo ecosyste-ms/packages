@@ -4,6 +4,7 @@ require "tempfile"
 class RegistryRankingPublisher
   include ReplicationCheck
 
+  LOCK_TTL = 15.minutes.to_i
   BATCH_SIZE = 1_000
   STRUCTURE = "id Int64, revision UInt32, active UInt8, eligible UInt8, downloads Nullable(Int64), " \
               "dependent_repos_count Nullable(Int64), dependent_packages_count Nullable(Int64), docker_downloads_count Nullable(Int64)"
@@ -19,8 +20,7 @@ class RegistryRankingPublisher
 
     Package.connection_pool.with_connection do |connection|
       @connection = connection
-      lock = @connection.select_value("SELECT pg_try_advisory_lock(hashtext('registry_rankings'), #{@registry.id.to_i})") if apply
-      raise "ranking import already running" if apply && !lock
+      locked = acquire_lock! if apply
       @report = { registry: @registry.name, mode: apply ? "apply" : "dry_run", packages: 0, changes: 0,
                   promotions: 0, demotions: 0, conflicts: 0, written: 0, retries: 0, through_id: nil }
       Tempfile.create("ranking-inputs") do |input|
@@ -32,8 +32,61 @@ class RegistryRankingPublisher
       end
       @report
     ensure
-      @connection.execute("SELECT pg_advisory_unlock(hashtext('registry_rankings'), #{@registry.id.to_i})") if lock
+      release_lock if locked
+      @token = nil
     end
+  end
+
+  # Older publishers take an exclusive lock with a signed 32-bit registry ID.
+  def legacy_lock_available
+    return "TRUE" if @registry.id > 2_147_483_647
+
+    "pg_try_advisory_xact_lock_shared(hashtext('registry_rankings'), #{@registry.id.to_i})"
+  end
+
+  def acquire_lock!
+    @token = SecureRandom.uuid
+    acquired = @connection.exec_update(<<~SQL, "Acquire ranking lease", [@registry.id, @token])
+      INSERT INTO registry_ranking_leases (registry_id, token, expires_at)
+      SELECT $1::bigint, $2::uuid, clock_timestamp() + interval '#{LOCK_TTL} seconds'
+      WHERE #{legacy_lock_available}
+      ON CONFLICT (registry_id) DO UPDATE
+      SET token = EXCLUDED.token, expires_at = clock_timestamp() + interval '#{LOCK_TTL} seconds'
+      WHERE registry_ranking_leases.expires_at <= clock_timestamp()
+    SQL
+    raise "ranking import already running" unless acquired == 1
+
+    @renew_at = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 60
+    true
+  end
+
+  def release_lock
+    @connection.exec_delete("DELETE FROM registry_ranking_leases WHERE registry_id = $1 AND token = $2",
+      "Release ranking lease", [@registry.id, @token])
+  rescue ActiveRecord::ActiveRecordError => error
+    Rails.logger.warn("Could not release ranking lease for registry #{@registry.id} (#{error.class}), leaving it to expire")
+  end
+
+  def renew_lock!(connection = @connection)
+    renewed = connection.exec_update(<<~SQL, "Renew ranking lease", [@registry.id, @token])
+      UPDATE registry_ranking_leases SET expires_at = clock_timestamp() + interval '#{LOCK_TTL} seconds'
+      WHERE registry_id = $1::bigint AND token = $2 AND expires_at > clock_timestamp()
+        AND #{legacy_lock_available}
+    SQL
+    raise "ranking import lock lost" unless renewed == 1
+    @renew_at = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 60
+  end
+
+  def refresh_lock_if_due(copying: false)
+    return unless @token && Process.clock_gettime(Process::CLOCK_MONOTONIC) >= @renew_at
+    return renew_lock! unless copying
+
+    # PostgreSQL cannot execute another statement on the COPY connection.
+    raise "ranking export needs a second PostgreSQL connection to renew its lease" if Package.connection_pool.size < 2
+    connection = Package.connection_pool.checkout
+    renew_lock!(connection)
+  ensure
+    Package.connection_pool.checkin(connection) if connection
   end
 
   def export(file)
@@ -50,6 +103,7 @@ class RegistryRankingPublisher
     pg.copy_data(sql) do
       while (row = pg.get_copy_data)
         file.write(row)
+        refresh_lock_if_due(copying: true)
       end
     end
     raise "empty ranking input" if file.size.zero?
@@ -67,6 +121,7 @@ class RegistryRankingPublisher
       remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
       break unless remaining.positive?
       sleep([30, remaining].min)
+      renew_lock! if @token
       status = ClickhouseDependents.query(<<~SQL, ids: missing.to_json).fetch(0)
         SELECT arrayAll(id -> dictHas('repository_stats', id), {ids:Array(UInt64)}) AS ready
       SQL
@@ -83,6 +138,7 @@ class RegistryRankingPublisher
   end
 
   def calculate(input, output)
+    renew_lock! if @token
     check_stats!
     uri = URI(ENV.fetch("CLICKHOUSE_URL"))
     uri.query = URI.encode_www_form(readonly: 2, query: Rails.root.join("lib/clickhouse/registry_rankings.sql").read,
@@ -95,7 +151,10 @@ class RegistryRankingPublisher
     Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: 5, read_timeout: 300) do |http|
       http.request(request) do |response|
         response.value
-        response.read_body { |chunk| output.write(chunk) }
+        response.read_body do |chunk|
+          output.write(chunk)
+          refresh_lock_if_due
+        end
       end
     end
     check_stats!
@@ -118,27 +177,21 @@ class RegistryRankingPublisher
     missing = []
     output.each_line do |line|
       key = input.gets&.split("\t", 3)&.first(2)
-      raise "unexpected ranking row" unless key && line.start_with?("#{key.join("\t")}\t{") && line.match?(/\t[01]\t[01]\n\z/)
+      raise "unexpected ranking row" unless key && line.start_with?("#{key.join("\t")}\t{") && line.match?(/\}\t(?:[01]|\\N)\t[01]\t[01]\n\z/)
       @report[:critical_threshold_unreachable] ||= line.end_with?("\t1\t0\n", "\t1\t1\n")
       missing << Integer(key.first) if missing.size < 100 && line.end_with?("\t1\n")
       @report[:packages] += 1
+      refresh_lock_if_due
     end
     raise "incomplete ranking results" unless input.eof?
     missing
   end
 
   def publish(output, apply)
-    @connection.execute(<<~SQL)
-      CREATE TEMP TABLE ranking_batch (
-        id bigint PRIMARY KEY, revision xid, scores jsonb NOT NULL, flag boolean, unreachable boolean, missing integer
-      )
-    SQL
     output.rewind
     output.each_line.each_slice(BATCH_SIZE) do |lines|
-      @connection.execute("TRUNCATE pg_temp.ranking_batch")
-      pg = @connection.raw_connection
-      pg.copy_data("COPY pg_temp.ranking_batch FROM STDIN") { pg.put_copy_data(lines.join) }
-      result = apply ? write : compare
+      batch = lines.join.chomp
+      result = apply ? write(batch) : compare(batch)
       @report[:through_id] = lines.last.to_i
       @report[:conflicts] += lines.size - result["matched"] + result["changed"] - result["affected"]
       @report[:changes] += result["changed"]
@@ -149,11 +202,9 @@ class RegistryRankingPublisher
       @report[:written] += result["affected"]
       sleep(result["affected"].fdiv(150)) if result["affected"].positive?
     end
-  ensure
-    @connection.execute("DROP TABLE IF EXISTS pg_temp.ranking_batch")
   end
 
-  def compare(apply: false)
+  def compare(batch, apply: false)
     update = <<~SQL if apply
       , written AS (
         UPDATE packages p
@@ -164,8 +215,16 @@ class RegistryRankingPublisher
         RETURNING p.id
       )
     SQL
-    @connection.select_one(<<~SQL)
-      WITH matched AS (
+    # A transaction pool can assign a different PostgreSQL session to each statement.
+    @connection.select_one(<<~SQL, "Registry rankings", [batch])
+      WITH batch AS MATERIALIZED (
+        SELECT fields[1]::bigint AS id, fields[2]::xid AS revision,
+               fields[3]::jsonb AS scores, fields[4]::boolean AS flag
+        FROM (
+          SELECT string_to_array(line, chr(9), '\\N') AS fields
+          FROM string_to_table($1, chr(10)) AS rows(line)
+        ) parsed
+      ), matched AS (
         SELECT d.*, coalesce(p.critical, false) AS was_critical,
                CASE WHEN p.rankings::jsonb @> d.scores THEN true ELSE NOT EXISTS (
                  -- Different decimal spellings can round to the same Ruby Float.
@@ -174,7 +233,7 @@ class RegistryRankingPublisher
                    THEN (p.rankings ->> metric.key)::float8 <> metric.value::float8
                    ELSE (p.rankings -> metric.key)::jsonb IS DISTINCT FROM metric.value END
                ) END AS current_rankings
-        FROM packages p JOIN pg_temp.ranking_batch d
+        FROM packages p JOIN batch d
           ON p.id = d.id AND p.xmin = d.revision
         WHERE p.registry_id = #{@registry.id.to_i}
       ), changes AS (
@@ -189,11 +248,11 @@ class RegistryRankingPublisher
     SQL
   end
 
-  def write
+  def write(batch)
     delays = [1, 2]
     begin
       check_replication!
-      write_batch
+      write_batch(batch)
     rescue ActiveRecord::LockWaitTimeout, ActiveRecord::Deadlocked, ActiveRecord::QueryCanceled, ReplicationCheck::UnhealthySlot => error
       raise if error.is_a?(ActiveRecord::QueryCanceled) && !error.message.include?("statement timeout")
       delay = delays.shift
@@ -205,11 +264,13 @@ class RegistryRankingPublisher
     end
   end
 
-  def write_batch
+  def write_batch(batch)
     Package.transaction(requires_new: true) do
       @connection.execute("SET LOCAL lock_timeout = '1s'")
       @connection.execute("SET LOCAL statement_timeout = '15s'")
-      compare(apply: true)
+      # Hold the lease row until the package updates commit.
+      renew_lock!
+      compare(batch, apply: true)
     end
   end
 end
