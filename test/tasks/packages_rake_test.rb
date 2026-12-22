@@ -13,6 +13,24 @@ class PackagesRakeTest < ActiveSupport::TestCase
     end
   end
 
+  test 'recheck selects only previously checked missing upstreams after the cursor' do
+    registry = Registry.create!(name: 'ubuntu-24.04', ecosystem: 'ubuntu', url: 'https://launchpad.net/ubuntu/noble')
+    checked = { 'upstream_repository_checked' => '1.0-1' }
+    packages = %w[first found homepage missing pending removed].index_with do |name|
+      registry.packages.create!(name: name, ecosystem: 'ubuntu', latest_release_number: '1.0-1', metadata: checked)
+    end
+    packages['found'].update!(metadata: checked.merge('upstream_repository_url' => 'https://github.com/org/repo'))
+    packages['homepage'].update!(metadata: checked.merge('upstream_repository_url' => 'https://github.com/org/mirror', 'upstream_repository_source' => 'homepage'))
+    packages['pending'].update!(latest_release_number: '1.1-1')
+    packages['removed'].update!(status: 'removed')
+    UpdateUpstreamRepositoryWorker.expects(:perform_async).once.with(packages['missing'].id)
+    UpdateUpstreamRepositoryWorker.expects(:perform_async).once.with(packages['homepage'].id)
+    ENV.stubs(:fetch).with('REGISTRY').returns('Ubuntu-24.04')
+    ENV.stubs(:fetch).with('AFTER', '').returns('first')
+
+    capture_io { Rake::Task['packages:recheck_deb_upstreams'].execute }
+  end
+
   test "should sync recent packages" do
     Registry.expects(:sync_all_recently_updated_packages_async).returns(:true)
     Rake::Task["packages:sync_recent"].invoke

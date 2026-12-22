@@ -22,6 +22,20 @@ def with_rake_lock(task_name, ttl: 3600, renew: false)
 end
 
 namespace :packages do
+  desc 'Recheck missing and homepage-only Debian or Ubuntu upstreams (REGISTRY, optional AFTER package name)'
+  task recheck_deb_upstreams: :environment do
+    registry = Registry.find_by!('lower(name) = ?', ENV.fetch('REGISTRY').downcase)
+    raise ArgumentError, 'Expected a Debian or Ubuntu registry' unless registry.ecosystem_instance.is_a?(Ecosystem::Deb)
+
+    batch = registry.packages.active.where('name > ?', ENV.fetch('AFTER', ''))
+      .where("metadata->>'upstream_repository_checked' = latest_release_number")
+      .where("coalesce(metadata->>'upstream_repository_url', '') = '' OR metadata->>'upstream_repository_source' = 'homepage'")
+      .order(:name).limit(100).pluck(:id, :name)
+    batch.each { |id, _| UpdateUpstreamRepositoryWorker.perform_async(id) }
+    puts "Selected #{batch.size} packages for #{registry.name}"
+    puts "Resume with AFTER=#{batch.last.last}" if batch.any?
+  end
+
   desc 'Populate indexed names for Hugging Face packages with stored model IDs'
   task backfill_huggingface_normalized_names: :environment do
     Registry.where("lower(ecosystem) = ?", "huggingface").find_each do |registry|

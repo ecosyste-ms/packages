@@ -1,5 +1,5 @@
 class ForgeUrlParser < UrlParser
-  Host = Data.define(:hostname, :port, :path_prefix) do
+  Host = Data.define(:hostname, :port, :path_prefix, :gitlab) do
     def authority
       port ? "#{hostname}:#{port}" : hostname
     end
@@ -11,31 +11,37 @@ class ForgeUrlParser < UrlParser
   end
 
   DEFAULT_HOSTS = %w[https://codeberg.org https://gitea.com].freeze
+  DEFAULT_GITLAB_HOSTS = [].freeze
+  GITLAB_SITE_ROUTES = %w[groups explore api users help dashboard snippets -].freeze
+  GITLAB_PROJECT_ROUTES = %w[tree blob raw commits commit issues merge_requests wikis tags releases uploads pipelines archive].freeze
   COMMON_SUBDOMAINS = %w[www ssh raw git wiki].freeze
   COMMON_SUBDOMAIN_PATTERN = "(?:(?:#{COMMON_SUBDOMAINS.join('|')})\\.)?".freeze
 
   def self.hosts
-    configured_hosts_value = ENV.fetch('FORGE_HOSTS', '')
-    return @hosts if defined?(@hosts) && @configured_hosts == configured_hosts_value
+    forges = ENV.fetch('FORGE_HOSTS', '')
+    gitlabs = ENV.fetch('GITLAB_HOSTS', '')
+    return @hosts if @configuration == [forges, gitlabs]
 
-    @configured_hosts = configured_hosts_value
-    @hosts = (DEFAULT_HOSTS + configured_hosts(configured_hosts_value))
-      .filter_map { |url| build_host(url) }
-      .uniq(&:base_url)
+    gitlab_hosts = (self::DEFAULT_GITLAB_HOSTS + configured_hosts(gitlabs)).filter_map { |url| build_host(url, gitlab: true) }
+    other_hosts = (DEFAULT_HOSTS + configured_hosts(forges)).filter_map { |url| build_host(url) }
+    @hosts = (gitlab_hosts + other_hosts).uniq(&:base_url)
+    @configuration = [forges, gitlabs]
+    @hosts
   end
 
   def self.configured_hosts(hosts)
     hosts.split(',').map(&:strip)
   end
 
-  def self.build_host(url)
+  def self.build_host(url, gitlab: false)
     uri = URI.parse(url)
     return unless uri.is_a?(URI::HTTPS) && uri.host.present? && uri.userinfo.nil? && uri.query.nil? && uri.fragment.nil?
 
     Host.new(
       hostname: uri.host.downcase,
       port: uri.port == uri.default_port ? nil : uri.port,
-      path_prefix: uri.path.split('/').reject(&:blank?)
+      path_prefix: uri.path.split('/').reject(&:blank?),
+      gitlab: gitlab
     )
   rescue URI::InvalidURIError
     nil
@@ -74,7 +80,19 @@ class ForgeUrlParser < UrlParser
     path_prefix = host_config.path_prefix
     return self.url = [] unless segments.first(path_prefix.length) == path_prefix
 
-    self.url = segments.drop(path_prefix.length).first(2)
+    segments = segments.drop(path_prefix.length)
+    return self.url = segments.first(2) unless host_config.gitlab
+
+    return self.url = [] if GITLAB_SITE_ROUTES.include?(segments.first)
+    return self.url = GitlabUrlParser.repository_segments(segments) if segments.include?('-')
+
+    # A final segment like "issues" can itself be a project name.
+    route = (2...(segments.length - 1)).find { |i| GITLAB_PROJECT_ROUTES.include?(segments[i]) }
+    self.url = route ? segments.take(route) : segments
+  end
+
+  def format_url
+    url.join('/') if url.is_a?(Array) && url.length >= 2
   end
 
   def host_config
