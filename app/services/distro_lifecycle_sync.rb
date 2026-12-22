@@ -1,6 +1,7 @@
 class DistroLifecycleSync
   def call
     errors = {}
+    sync_read_only_registries(errors)
     checker = DistroReleaseChecker.new
     DistroReleaseChecker.tracked_releases.each_key do |ecosystem|
       registries = Registry.where('LOWER(ecosystem) = ?', ecosystem).where.not(version: nil)
@@ -21,6 +22,21 @@ class DistroLifecycleSync
       errors[ecosystem] = e.message
     end
     errors
+  end
+
+  def sync_read_only_registries(errors)
+    entries = YAML.safe_load_file(Rails.root.join('config/read_only_registries.yml'))
+    Registry.where('LOWER(name) IN (?)', entries.keys).each do |registry|
+      snapshot = entries.fetch(registry.name.downcase).merge(
+        'status' => 'read_only', 'rolling' => false, 'release_date' => nil,
+        'support_end' => nil, 'extended_support_end' => nil
+      )
+      registry.with_lock do
+        registry.update!(metadata: registry.metadata.to_h.merge('lifecycle' => snapshot))
+      end
+    rescue StandardError => e
+      errors[registry.name] = e.message
+    end
   end
 
   def store(registry, source, rolling:, release: nil)

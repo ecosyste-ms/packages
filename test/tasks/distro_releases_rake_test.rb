@@ -28,6 +28,31 @@ class DistroReleasesRakeTest < ActiveSupport::TestCase
     Registry.create!(name: name, ecosystem: ecosystem, version: version, url: "https://example.org/#{name}")
   end
 
+  test 'sync reports publishing restrictions only for the named registries' do
+    deno = Registry.create!(name: 'Deno.land', ecosystem: 'deno', url: 'https://deno.land',
+                            metadata: { 'funded_packages_count' => 7 })
+    mirror = Registry.create!(name: 'mirror.example.org', ecosystem: 'deno', url: 'https://mirror.example.org')
+    bower = Registry.create!(name: 'bower.io', ecosystem: 'bower', url: 'https://bower.io')
+    pods = Registry.create!(name: 'cocoapods.org', ecosystem: 'cocoapods', url: 'https://cocoapods.org')
+    assert_silent { sync_lifecycles }
+
+    assert_equal 7, deno.reload.metadata['funded_packages_count']
+    snapshot = deno.metadata.fetch('lifecycle')
+    assert_equal 'read_only', snapshot['status']
+    assert_equal 'JSR', snapshot['replacement']
+    assert_nil snapshot.fetch('support_end')
+    refute mirror.reload.metadata.key?('lifecycle')
+    assert_equal 'read_only', bower.reload.metadata.dig('lifecycle', 'status')
+    assert_equal 'npm', bower.metadata.dig('lifecycle', 'replacement')
+    assert_equal 'read_only', pods.reload.metadata.dig('lifecycle', 'status')
+    assert_equal 'Swift Package Manager', pods.metadata.dig('lifecycle', 'replacement')
+
+    travel 1.week do
+      assert_silent { sync_lifecycles }
+      assert_equal snapshot, deno.reload.metadata['lifecycle']
+    end
+  end
+
   test 'an overlapping lifecycle task skips the feed and leaves the lock with the first run' do
     debian = registry('debian', '13')
     with_rake_lock('distro:sync_lifecycles') do |owned|

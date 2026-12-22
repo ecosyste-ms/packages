@@ -1,5 +1,5 @@
 namespace :distro do
-  desc 'Refresh distribution release and support dates on registries'
+  desc 'Refresh distribution support dates and read-only registry status'
   task sync_lifecycles: :environment do
     with_rake_lock('distro:sync_lifecycles', renew: true) do
       errors = DistroLifecycleSync.new.call
