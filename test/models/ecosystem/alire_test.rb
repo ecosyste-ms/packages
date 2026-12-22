@@ -146,6 +146,24 @@ class AlireTest < ActiveSupport::TestCase
     end
   end
 
+  test "a package sync cannot overwrite release data synced after it read the index" do
+    stub_const(Ecosystem::Alire, :INDEX_URL, @dir.to_s) do
+      package = @registry.sync_package("ada_caser")
+      @registry.sync_recently_updated_packages_async
+      stale = Registry.find(@registry.id)
+      assert stale.ecosystem_instance.package_metadata("ada_caser")
+
+      path = @dir.join("index/ad/ada_caser/ada_caser-0.1.0.toml")
+      path.write(path.read.sub('gnatcoll = "^25.0.0"', 'gnatcoll = "^26.0.0"'))
+      commit_index
+      @registry.sync_recently_updated_packages_async
+      Registry.find(@registry.id).sync_package("ada_caser", force: true)
+
+      assert_raises(Registry::ConcurrentPackageSync) { stale.sync_package("ada_caser", force: true) }
+      assert_equal "^26.0.0", package.versions.sole.dependencies.find_by!(package_name: "gnatcoll").requirements
+    end
+  end
+
   test "an explicitly empty maintainers list clears maintainers but a failed fetch keeps them" do
     path = @dir.join("index/ad/ada_caser/ada_caser-0.1.0.toml")
     path.write(path.read.sub("licenses =", "maintainers-logins = [\"ada-maintainer\"]\nlicenses ="))
