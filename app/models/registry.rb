@@ -258,6 +258,8 @@ class Registry < ApplicationRecord
   end
 
   def sync_all_packages_async
+    return sync_packages_spread_async(all_package_names, period: 1.minute) if ecosystem_instance.is_a?(Ecosystem::Chocolatey)
+
     sync_in_batches? ? sync_all_packages : sync_packages_async(all_package_names)
   end
 
@@ -307,6 +309,10 @@ class Registry < ApplicationRecord
   def sync_packages_spread_async(package_names, period: 15.minutes)
     budget = sync_budget(period)
     return sync_packages_async(package_names, period: period) unless budget
+    if budget.zero?
+      budget = 1
+      period = (1.0 / rate_limit).ceil.seconds
+    end
     package_names.each_slice(budget).with_index do |slice, index|
       slice.each_slice(1_000) do |batch|
         SyncPackageWorker.set(wait: index * period).perform_bulk(batch.map { |name| [id, name] })

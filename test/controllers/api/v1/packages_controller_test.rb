@@ -607,6 +607,19 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_equal actual_response.first['name'], @package.name
   end
 
+  test 'Chocolatey package and bulk lookups resolve mixed-case IDs' do
+    registry = Registry.create!(name: 'community.chocolatey.org', url: 'https://community.chocolatey.org', ecosystem: 'chocolatey', default: true)
+    package = registry.packages.create!(ecosystem: 'chocolatey', name: 'adobeair')
+
+    get lookup_api_v1_registry_path(id: registry.name), params: { name: 'AdobeAIR' }
+    assert_response :success
+    assert_equal [package.id], Oj.load(response.body).pluck('id')
+
+    post bulk_lookup_api_v1_packages_path, params: { purls: ['pkg:chocolatey/AdobeAIR'] }
+    assert_response :success
+    assert_equal [package.id], Oj.load(response.body).pluck('id')
+  end
+
   test 'lookup by alpm purl drops distro namespace and searches all arch registries' do
     official = Registry.create!(name: 'archlinux.org', url: 'https://archlinux.org', ecosystem: 'arch', default: true, metadata: { 'kind' => 'official' })
     aur = Registry.create!(name: 'aur.archlinux.org', url: 'https://aur.archlinux.org', ecosystem: 'arch', default: false, metadata: { 'kind' => 'aur' })

@@ -19,6 +19,7 @@ default_registries = [
   {name: 'snapcraft.io', url: 'https://snapcraft.io', ecosystem: 'snap', github: 'snapcore', default: true, rate_limit: 1},
   {name: 'flathub.org', url: 'https://flathub.org', ecosystem: 'flathub', github: 'flathub', default: true},
   {name: 'formulae.brew.sh', url: 'https://formulae.brew.sh', ecosystem: 'homebrew', github: 'homebrew', default: true},
+  {name: 'community.chocolatey.org', url: 'https://community.chocolatey.org', ecosystem: 'chocolatey', github: 'chocolatey', default: true, rate_limit: 0.5},
   {name: 'forge.puppet.com', url: 'https://forge.puppet.com', ecosystem: 'puppet', github: 'puppet', default: true},
   {name: 'alire.ada.dev', url: 'https://alire.ada.dev', ecosystem: 'alire', github: 'alire-project', default: true},
   {name: 'juliahub.com', url: 'https://juliahub.com', ecosystem: 'julia', github: 'JuliaRegistries', default: true},

@@ -22,6 +22,7 @@ class EcosystemVersionRenderingTest < ActiveSupport::TestCase
       documentation: ['https://docs.rs/rand/', 'https://docs.rs/rand/1.2.3']
     },
     'carthage' => { name: 'Alamofire/Alamofire', install: nil, documentation: nil },
+    'chocolatey' => { name: 'git', install: ['choco install git', 'choco install git --version=1.2.3'], documentation: nil },
     'clojars' => {
       name: 'ring/ring-core', install: nil,
       documentation: ['https://cljdoc.org/d/ring/ring-core/', 'https://cljdoc.org/d/ring/ring-core/1.2.3']
