@@ -1,8 +1,17 @@
 class Api::V1::VersionsController < Api::V1::ApplicationController
+  include ClickhouseReads
+
+  prepend_around_action :version_read_headers, only: :recent
+
+  def version_read_headers(&block)
+    @clickhouse_versions = clickhouse_enabled?("CLICKHOUSE_VERSIONS_REGISTRIES", params[:id])
+    with_clickhouse_headers(@clickhouse_versions, &block)
+  end
+
   def index
     @registry = Registry.find_by_name!(params[:registry_id])
-    @package = find_package_with_normalization!(@registry, params[:package_id])
-    scope = @package.versions#.includes(:dependencies)
+    @package = find_package_with_normalization!(@registry, params[:package_id], packages: @registry.packages.for_version_response)
+    scope = @package.versions
 
     scope = scope.created_after(params[:created_after]) if params[:created_after].present?
     scope = scope.published_after(params[:published_after]) if params[:published_after].present?
@@ -12,31 +21,28 @@ class Api::V1::VersionsController < Api::V1::ApplicationController
     scope = scope.updated_before(params[:updated_before]) if params[:updated_before].present?
 
     if params[:sort].present? || params[:order].present?
-      sort = sanitize_sort(Version.sortable_columns, default: 'published_at')
-      if params[:order] == 'asc'
-        scope = scope.order(sort.asc.nulls_last)
-      else
-        scope = scope.order(sort.desc.nulls_last)
-      end
+      scope = scope.order(sanitize_sort(Version, default: 'published_at'))
     else
       scope = scope.order('published_at DESC nulls last, created_at DESC')
     end
 
     @pagy, @versions = pagy_countless(scope)
-    fresh_when @versions, public: true
+    Version.preload_repository_tags(@versions)
+    fresh_when [@package, *@versions], public: true
   end
 
   def show
     @registry = Registry.find_by_name!(params[:registry_id])
-    @package = find_package_with_normalization!(@registry, params[:package_id])
+    @package = find_package_with_normalization!(@registry, params[:package_id], packages: @registry.packages.for_version_response)
     @version = @package.versions.find_by_number!(params[:id])
-    fresh_when @version, public: true
+    Version.preload_repository_tags([@version])
+    fresh_when [@package, @version], public: true
   end
 
   def recent
     @registry = Registry.find_by_name!(params[:id])
 
-    scope = @registry.versions.includes(package: :registry).where("EXISTS (SELECT 1 FROM packages WHERE packages.id = versions.package_id)")
+    scope = @registry.versions.where("EXISTS (SELECT 1 FROM packages WHERE packages.id = versions.package_id)")
 
     scope = scope.created_after(params[:created_after]) if params[:created_after].present?
     scope = scope.published_after(params[:published_after]) if params[:published_after].present?
@@ -45,23 +51,35 @@ class Api::V1::VersionsController < Api::V1::ApplicationController
     scope = scope.created_before(params[:created_before]) if params[:created_before].present?
     scope = scope.updated_before(params[:updated_before]) if params[:updated_before].present?
 
-    if params[:sort].present? || params[:order].present?
-      sort = sanitize_sort(Version.sortable_columns, default: 'published_at')
-      if params[:order] == 'asc'
-        scope = scope.order(sort.asc.nulls_last)
-      else
-        scope = scope.order(sort.desc.nulls_last)
-      end
+    if (page = clickhouse_version_page(scope))
+      @pagy, @versions = page
+      response.headers["X-Source"] = "clickhouse"
     else
-      scope = scope.order('published_at DESC nulls last, created_at DESC')
-    end
+      if params[:sort].present? || params[:order].present?
+        scope = scope.order(sanitize_sort(Version, default: 'published_at'))
+      else
+        scope = scope.order('published_at DESC nulls last, created_at DESC')
+      end
 
-    @pagy, @versions = pagy_countless(scope)
+      @pagy, @versions = pagy_countless(scope)
+    end
+    Version.preload_recent_packages(@versions)
+    fresh_when [*@versions, *@versions.map(&:package)], public: true
+  end
+
+  def clickhouse_version_page(scope)
+    return unless @clickhouse_versions
+
+    pagy = Pagy::Countless.new(page: pagy_get_page({}), limit: pagy_get_limit({}))
+    ClickhouseRegistryVersions.page(@registry, params, scope, pagy)
+  rescue ClickhouseReader::Unavailable => error
+    Rails.logger.warn("ClickHouse versions unavailable for registry #{@registry.id}: #{error.message}")
+    nil
   end
 
   def version_numbers
     @registry = Registry.find_by_name!(params[:registry_id])
-    @package = find_package_with_normalization!(@registry, params[:id])
+    @package = find_package_with_normalization!(@registry, params[:id], packages: @registry.packages.select(:id, :updated_at))
     if stale?(@package, public: true)
       numbers = @package.versions.pluck(:number)
       render json: numbers
@@ -73,5 +91,21 @@ class Api::V1::VersionsController < Api::V1::ApplicationController
     @package = find_package_with_normalization!(@registry, params[:package_id])
     @version = @package.versions.find_by_number!(params[:id])
     fresh_when @version, public: true
+  end
+
+  def lookup
+    integrity = Version.normalize_integrity(params)
+
+    if integrity.blank?
+      return render json: { error: 'Missing integrity parameter' }, status: :bad_request
+    end
+
+    scope = Version.where(integrity: integrity)
+                   .includes(:dependencies, package: :registry)
+                   .order('published_at DESC nulls last, created_at DESC, id DESC')
+
+    @pagy, @versions = pagy_countless(scope)
+    packages = @versions.map(&:package)
+    stale_package_response?(packages, records: [*@versions, *packages])
   end
 end

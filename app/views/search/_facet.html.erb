@@ -1,0 +1,16 @@
+<% options = counts.sort_by { |value, count| [-count, value] }.filter_map do |value, count|
+     label = key == :registry ? @registries[value] : value
+     [label, count] if label.present? && label.bytesize <= SearchController::MAX_BYTES
+   end %>
+<% if options.any? %>
+  <div class="mb-5 pt-3 pt-lg-0">
+    <h2 class="h4 mx-3">Filter by <%= title %></h2>
+    <%= render "facet_rows", items: options.first(10), filters: filters, key: key %>
+    <% if options.size > 10 %>
+      <details>
+        <summary class="px-3 py-2 text-primary">Show all <%= options.size %></summary>
+        <%= render "facet_rows", items: options.drop(10), filters: filters, key: key %>
+      </details>
+    <% end %>
+  </div>
+<% end %>

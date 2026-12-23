@@ -1,7 +1,14 @@
 production:
   ignore_errors:
+    - EcosystemsApiClient::ServerError
+    - Ecosystem::Packagist::RetryableError
+    - Ecosystem::Huggingface::RetryableError
+    - Ecosystem::Opam::ManifestUnavailable
+    - Ecosystem::Opam::PackageNotFound
+    - Ecosystem::Snap::RateLimited
     - ActiveRecord::RecordNotFound
     - ActionController::RoutingError
+    - ActionController::UnknownFormat
     - ActiveRecord::QueryCanceled
     - Rack::Timeout::RequestTimeoutException
     - Faraday::ConnectionFailed 
@@ -14,5 +21,7 @@ production:
     - Pagy::VariableError
     - Pagy::OverflowError 
     - ActiveRecord::StatementInvalid
-    - ActionDispatch::Http::MimeNegotiation::InvalidType 
+    - Ecosystem::Ollama::RegistryConflict
+    - ActionDispatch::Http::MimeNegotiation::InvalidType
     - ActionController::BadRequest
+    - Registry::ConcurrentPackageSync

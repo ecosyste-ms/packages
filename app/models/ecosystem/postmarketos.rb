@@ -14,14 +14,28 @@ module Ecosystem
       false
     end
 
+    def version_scheme
+      'apk'
+    end
+
     def purl_params(package, version = nil)
+      qualifiers = { 'arch' => package.metadata['architecture'] }
+      qualifiers['distro'] = distro_qualifier if @registry.version.present?
       {
-        type: 'apk',
+        type: version_scheme,
         namespace: 'postmarketos',
         name: package.name.encode('iso-8859-1'),
         version: version.try(:number).try(:encode,'iso-8859-1'),
-        qualifiers: { 'arch' => package.metadata['architecture'] }
+        qualifiers: qualifiers
       }
+    end
+
+    def distro_qualifier
+      "postmarketos-#{@registry.version.delete_prefix('v')}"
+    end
+
+    def include_repository_url_in_purl?
+      false
     end
 
     def registry_url(package, version = nil)
@@ -29,6 +43,7 @@ module Ecosystem
     end
 
     def download_url(package, version)
+      return nil unless version.present?
       "https://mirror.postmarketos.org/postmarketos/#{@registry.version}/#{package.metadata['architecture']}/#{package.name}-#{version.number}.apk"
     end
 
@@ -133,6 +148,7 @@ module Ecosystem
       [{
         uuid: email,
         name: name,
+        email: email,
         url: "https://pkgs.postmarketoslinux.org/packages?maintainer=#{name}",
       }]
     end

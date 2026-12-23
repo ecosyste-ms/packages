@@ -7,6 +7,7 @@ class CargoTest < ActiveSupport::TestCase
     @package = Package.new(ecosystem: 'Cargo', name: 'rand')
     @version = @package.versions.build(number: '0.8.5')
     @maintainer = @registry.maintainers.build(login: 'foo')
+    @ecosystem.stubs(:sleep)
   end
 
   test 'registry_url' do
@@ -79,9 +80,47 @@ class CargoTest < ActiveSupport::TestCase
     assert_equal recently_updated_package_names.last, 'findsrouce'
   end
 
+  def stub_crate(name, fixture = name)
+    stub_request(:get, "https://crates.io/api/v1/crates/#{name}?include=keywords,categories")
+      .to_return({ status: 200, body: file_fixture("cargo/#{fixture}") })
+    stub_request(:get, "https://crates.io/api/v1/crates/#{name}/versions?per_page=100&sort=date")
+      .to_return({ status: 200, body: file_fixture("cargo/#{fixture}_versions") })
+  end
+
+  test 'package_metadata follows meta.next_page to collect every version' do
+    stub_crate('parameters_lib')
+    versions = JSON.parse(file_fixture('cargo/parameters_lib_versions').read)['versions']
+    stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib/versions?per_page=100&sort=date")
+      .to_return({ status: 200, body: { versions: versions.first(2), meta: { total: 4, next_page: '?per_page=100&sort=date&seek=abc' } }.to_json })
+    stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib/versions?per_page=100&sort=date&seek=abc")
+      .to_return({ status: 200, body: { versions: versions.last(2), meta: { total: 4, next_page: nil } }.to_json })
+    @ecosystem.expects(:sleep).with(1).twice
+
+    package_metadata = @ecosystem.package_metadata('parameters_lib')
+
+    assert_equal ["0.2.2", "0.1.0", "0.1.0-dev.2", "0.1.0-dev.1"], package_metadata[:versions].map { |v| v['num'] }
+  end
+
+  test 'package_metadata raises when a versions page fails' do
+    stub_crate('parameters_lib')
+    versions = JSON.parse(file_fixture('cargo/parameters_lib_versions').read)['versions']
+    stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib/versions?per_page=100&sort=date")
+      .to_return({ status: 200, body: { versions: versions.first(2), meta: { total: 4, next_page: '?per_page=100&sort=date&seek=abc' } }.to_json })
+    stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib/versions?per_page=100&sort=date&seek=abc")
+      .to_return({ status: 429, body: { errors: [{ detail: 'Too many requests' }] }.to_json })
+
+    assert_raises(Ecosystem::Cargo::VersionsUnavailable) { @ecosystem.package_metadata('parameters_lib') }
+  end
+
+  test 'package_metadata is false for a missing crate' do
+    stub_request(:get, "https://crates.io/api/v1/crates/nope?include=keywords,categories")
+      .to_return({ status: 404, body: { errors: [{ detail: 'crate `nope` does not exist' }] }.to_json })
+
+    assert_equal false, @ecosystem.package_metadata('nope')
+  end
+
   test 'package_metadata' do
-    stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib")
-      .to_return({ status: 200, body: file_fixture('cargo/parameters_lib') })
+    stub_crate('parameters_lib')
     package_metadata = @ecosystem.package_metadata('parameters_lib')
     
     assert_equal package_metadata[:name], "parameters_lib"
@@ -96,14 +135,14 @@ class CargoTest < ActiveSupport::TestCase
   end
 
   test 'versions_metadata' do
-    stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib")
-      .to_return({ status: 200, body: file_fixture('cargo/parameters_lib') })
+    stub_crate('parameters_lib')
     package_metadata = @ecosystem.package_metadata('parameters_lib')
     versions_metadata = @ecosystem.versions_metadata(package_metadata)
 
     assert_equal versions_metadata, [{:number=>"0.2.2",
     :published_at=>"2022-03-29T13:35:06.927472+00:00",
     :status=>nil,
+    :integrity=>"sha256-bced3bcb3f52104ec2c5d32d23b0b76fb4079a3567025f64ef500082bc29f2c3",
     :metadata=>
      {:uuid=>523961,
       :downloads=>473,
@@ -130,6 +169,7 @@ class CargoTest < ActiveSupport::TestCase
    {:number=>"0.1.0",
     :published_at=>"2022-03-24T16:19:57.595451+00:00",
     :status=>nil,
+    :integrity=>"sha256-3c73ba40f4d2fc31375a39ce83d08695993f14c411f6907fe032535843811806",
     :metadata=>
      {:uuid=>521540,
       :downloads=>120,
@@ -156,6 +196,7 @@ class CargoTest < ActiveSupport::TestCase
    {:number=>"0.1.0-dev.2",
     :published_at=>"2022-03-24T16:08:54.337646+00:00",
     :status=>nil,
+    :integrity=>"sha256-5f9bef8f40cfbd69b1cb8e9de369940adb6fc676dddcb878afcd5683f883e5de",
     :metadata=>
      {:uuid=>521537,
       :downloads=>100,
@@ -182,6 +223,7 @@ class CargoTest < ActiveSupport::TestCase
    {:number=>"0.1.0-dev.1",
     :published_at=>"2022-03-24T15:58:36.858899+00:00",
     :status=>nil,
+    :integrity=>"sha256-dcd44068a1f7ff7a8069aab2b41c6c5f378806bf22119e399ca04e4da1633ab6",
     :metadata=>
      {:uuid=>521532,
       :downloads=>102,
@@ -220,8 +262,7 @@ class CargoTest < ActiveSupport::TestCase
   end
 
   test 'versions_metadata includes cargo specific fields' do
-    stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib")
-      .to_return({ status: 200, body: file_fixture('cargo/parameters_lib') })
+    stub_crate('parameters_lib')
     package_metadata = @ecosystem.package_metadata('parameters_lib')
     versions_metadata = @ecosystem.versions_metadata(package_metadata)
     
@@ -234,8 +275,7 @@ class CargoTest < ActiveSupport::TestCase
   end
 
   test 'versions_metadata includes newer cargo api fields' do
-    stub_request(:get, "https://crates.io/api/v1/crates/serde")
-      .to_return({ status: 200, body: file_fixture('cargo/serde_fresh') })
+    stub_crate('serde', 'serde_fresh')
     package_metadata = @ecosystem.package_metadata('serde')
     versions_metadata = @ecosystem.versions_metadata(package_metadata)
     
@@ -250,8 +290,7 @@ class CargoTest < ActiveSupport::TestCase
   end
 
   test 'check_status reuses memoized metadata without extra HTTP request' do
-    stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib")
-      .to_return({ status: 200, body: file_fixture('cargo/parameters_lib') })
+    stub_crate('parameters_lib')
 
     package = Package.new(ecosystem: 'Cargo', name: 'parameters_lib')
 
@@ -263,6 +302,6 @@ class CargoTest < ActiveSupport::TestCase
     assert_nil status
 
     # The API should only have been called once (for the initial fetch)
-    assert_requested(:get, "https://crates.io/api/v1/crates/parameters_lib", times: 1)
+    assert_requested(:get, "https://crates.io/api/v1/crates/parameters_lib?include=keywords,categories", times: 1)
   end
 end

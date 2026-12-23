@@ -1,0 +1,36 @@
+fedora:
+  github: fedora-infra
+  versions: ['44', '45']
+  repositories:
+    everything: https://dl.fedoraproject.org/pub/fedora/linux/releases/%{version}/Everything/x86_64/os
+    updates: https://dl.fedoraproject.org/pub/fedora/linux/updates/%{version}/Everything/x86_64
+centos:
+  github: CentOS
+  name: centos-stream
+  versions: ['9', '10']
+  repositories:
+    BaseOS: https://mirror.stream.centos.org/%{version}-stream/BaseOS/x86_64/os
+    AppStream: https://mirror.stream.centos.org/%{version}-stream/AppStream/x86_64/os
+ubi:
+  github: RedHatOfficial
+  versions: ['9', '10']
+  repositories:
+    BaseOS: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi%{version}/%{version}/x86_64/baseos/os
+    AppStream: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi%{version}/%{version}/x86_64/appstream/os
+almalinux:
+  github: AlmaLinux
+  versions: ['9', '10']
+  repositories:
+    BaseOS: https://repo.almalinux.org/almalinux/%{version}/BaseOS/x86_64/os
+    AppStream: https://repo.almalinux.org/almalinux/%{version}/AppStream/x86_64/os
+rocky:
+  github: rocky-linux
+  versions: ['9', '10']
+  repositories:
+    BaseOS: https://download.rockylinux.org/pub/rocky/%{version}/BaseOS/x86_64/os
+    AppStream: https://download.rockylinux.org/pub/rocky/%{version}/AppStream/x86_64/os
+epel:
+  github: fedora-infra
+  versions: ['9', '10']
+  repositories:
+    Everything: https://dl.fedoraproject.org/pub/epel/%{version}/Everything/x86_64

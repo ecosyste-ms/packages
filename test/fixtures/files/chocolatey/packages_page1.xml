@@ -17,5 +17,5 @@
     <author><name>Stephen Dolan</name></author>
     <content type="application/zip" src="https://community.chocolatey.org/api/v2/package/jq/1.8.1" />
   </entry>
-  <link rel="next" href="https://community.chocolatey.org/api/v2/Packages()?$filter=IsLatestVersion&amp;$select=Id&amp;$skiptoken='1','jq'" />
+  <link rel="next" href="https://community.chocolatey.org/api/v2/Packages()?$filter=IsLatestVersion%20or%20IsAbsoluteLatestVersion&amp;$select=Id&amp;$skiptoken='1','jq'" />
 </feed>

@@ -34,27 +34,41 @@ class ChocolateyTest < ActiveSupport::TestCase
   end
 
   test 'all_package_names follows next links' do
-    stub_request(:get, "https://community.chocolatey.org/api/v2/Packages()?$filter=IsLatestVersion&$select=Id")
+    stub_request(:get, "https://community.chocolatey.org/api/v2/Packages()?$filter=IsLatestVersion%20or%20IsAbsoluteLatestVersion&$select=Id")
       .to_return({ status: 200, body: file_fixture('chocolatey/packages_page1.xml') })
-    stub_request(:get, "https://community.chocolatey.org/api/v2/Packages()?$filter=IsLatestVersion&$select=Id&$skiptoken='1','jq'")
+    stub_request(:get, "https://community.chocolatey.org/api/v2/Packages()?$filter=IsLatestVersion%20or%20IsAbsoluteLatestVersion&$select=Id&$skiptoken='1','jq'")
       .to_return({ status: 200, body: file_fixture('chocolatey/packages_page2.xml') })
     names = @ecosystem.all_package_names
     assert_equal %w[0ad jq zoom], names
   end
 
   test 'all_package_names returns partial results on error' do
-    stub_request(:get, "https://community.chocolatey.org/api/v2/Packages()?$filter=IsLatestVersion&$select=Id")
+    stub_request(:get, "https://community.chocolatey.org/api/v2/Packages()?$filter=IsLatestVersion%20or%20IsAbsoluteLatestVersion&$select=Id")
       .to_return({ status: 200, body: file_fixture('chocolatey/packages_page1.xml') })
-    stub_request(:get, "https://community.chocolatey.org/api/v2/Packages()?$filter=IsLatestVersion&$select=Id&$skiptoken='1','jq'")
+    stub_request(:get, "https://community.chocolatey.org/api/v2/Packages()?$filter=IsLatestVersion%20or%20IsAbsoluteLatestVersion&$select=Id&$skiptoken='1','jq'")
       .to_raise(Faraday::ConnectionFailed.new('boom'))
     names = @ecosystem.all_package_names
     assert_equal %w[0ad jq], names
+    assert @ecosystem.incomplete_index
+  end
+
+  test 'repeated pagination links stop discovery and flag an incomplete index' do
+    stub_request(:get, %r{\Ahttps://community\.chocolatey\.org/api/v2/Packages})
+      .to_return(body: file_fixture('chocolatey/packages_page1.xml'))
+    assert_equal %w[0ad jq], @registry.all_package_names
+    assert @registry.ecosystem_instance.incomplete_index
   end
 
   test 'recently_updated_package_names' do
     stub_request(:get, "https://feeds.feedburner.com/chocolatey")
       .to_return({ status: 200, body: file_fixture('chocolatey/feed.xml') })
     assert_equal %w[wwphone foldersizes jq], @ecosystem.recently_updated_package_names
+  end
+
+  test 'the RSS feed returns normalized package names without version or query strings' do
+    stub_request(:get, 'https://feeds.feedburner.com/chocolatey')
+      .to_return(body: '<rss><channel><item><link>https://community.chocolatey.org/packages/AdobeAIR/51.5?source=rss</link></item></channel></rss>')
+    assert_equal ['adobeair'], @registry.recently_updated_package_names
   end
 
   test 'package_metadata' do
@@ -67,10 +81,10 @@ class ChocolateyTest < ActiveSupport::TestCase
     assert_equal 'https://git-for-windows.github.io/', pkg[:homepage]
     assert_equal 'https://github.com/git-for-windows/git', pkg[:repository_url]
     assert_equal %w[git vcs], pkg[:keywords_array]
-    assert_equal 'http://www.gnu.org/licenses/old-licenses/gpl-2.0.html', pkg[:licenses]
+    assert_equal 'http://www.gnu.org/licenses/old-licenses/gpl-2.0.html', pkg[:metadata][:license_url]
     assert_equal 35821940, pkg[:downloads]
     assert_equal 'total', pkg[:downloads_period]
-    assert_equal 'The Git Development Community', pkg[:namespace]
+    assert_equal 'The Git Development Community', pkg[:metadata][:authors]
     assert_equal 'Git', pkg[:metadata][:title]
     assert_equal 'https://git-scm.com/doc', pkg[:metadata][:docs_url]
     assert_equal 'https://github.com/chocolatey-community/chocolatey-packages/tree/master/automatic/git', pkg[:metadata][:package_source_url]
@@ -85,7 +99,7 @@ class ChocolateyTest < ActiveSupport::TestCase
     pkg = @ecosystem.package_metadata('jq')
 
     assert_equal 'jq', pkg[:name]
-    assert_equal 11, pkg[:entries].length
+    assert_equal 11, pkg[:releases].length
     assert_includes pkg[:keywords_array], 'json'
     assert pkg[:downloads] > 1_000_000
   end
@@ -94,6 +108,43 @@ class ChocolateyTest < ActiveSupport::TestCase
     stub_request(:get, "https://community.chocolatey.org/api/v2/FindPackagesById()?id='nope'")
       .to_return({ status: 200, body: file_fixture('chocolatey/find_empty.xml') })
     assert_equal false, @ecosystem.package_metadata('nope')
+  end
+
+  test 'sync worker imports mixed-case IDs and four-part releases with dependencies' do
+    @registry.save!
+    body = file_fixture('chocolatey/find_git.xml').read.gsub('2.54.0', '2.54.0.1').gsub('2.53.0', '2.54.0')
+    stub_request(:get, "https://community.chocolatey.org/api/v2/FindPackagesById()?id='Git'").to_return(body: body)
+    stub_request(:get, @ecosystem.check_status_url(@package)).to_return(body: body)
+    SyncPackageWorker.new.perform(@registry.id, 'Git')
+
+    package = @registry.packages.find_by!(name: 'git')
+    assert_equal 2, package.versions.count
+    latest = package.latest_version
+    assert_equal '2.54.0.1', latest.number
+    assert_equal '[2.54.0.1]', latest.dependencies.find_by!(package_name: 'git.install').requirements
+    assert_equal latest, PurlVersionLookup.new('pkg:chocolatey/Git@2.54.0.1').call.version
+  end
+
+  test 'unlisted releases do not override the listed project source' do
+    body = file_fixture('chocolatey/find_git.xml').read.sub('>Approved<', '>Unlisted<')
+      .sub('https://github.com/git-for-windows/git', 'https://github.com/example/obsolete')
+    stub_request(:get, "https://community.chocolatey.org/api/v2/FindPackagesById()?id='git'").to_return(body: body)
+    assert_equal 'https://github.com/git-for-windows/git', @ecosystem.package_metadata('git')[:repository_url]
+  end
+
+  test 'the worker retries failed continuation pages without importing partial history' do
+    @registry.save!
+    stub_request(:get, "https://community.chocolatey.org/api/v2/FindPackagesById()?id='jq'")
+      .to_return(body: file_fixture('chocolatey/find_jq.xml'))
+    stub_request(:get, %r{\Ahttps://community\.chocolatey\.org/api/v2/FindPackagesById.*skiptoken})
+      .to_return(status: 429)
+    assert_raises(Faraday::Error) { SyncPackageWorker.new.perform(@registry.id, 'jq') }
+    assert_empty @registry.packages
+  end
+
+  test 'a failed status check does not mark the package removed' do
+    stub_request(:get, @ecosystem.check_status_url(@package)).to_return(status: 503, body: '<html>Unavailable</html>')
+    assert_equal false, @ecosystem.check_status(@package)
   end
 
   test 'versions_metadata' do

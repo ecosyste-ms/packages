@@ -16,6 +16,111 @@ externalDocs:
 servers:
 - url: https://packages.ecosyste.ms/api/v1
 paths:
+  /search:
+    get:
+      summary: Search packages across registries
+      operationId: searchPackages
+      tags: [Packages]
+      description: |
+        Supply a search term or at least one filter. Each value may contain up to 256 bytes.
+        Facet counts cover all matches before pagination. Keyword counts include up to ten
+        suggestions and exclude selected keywords. Follow package_url for the full record.
+      parameters:
+        - name: q
+          in: query
+          description: Search names, descriptions and keywords.
+          schema: {type: string}
+        - name: registry
+          in: query
+          schema: {type: string, example: npmjs.org}
+        - name: ecosystem
+          in: query
+          schema: {type: string, example: npm}
+        - name: 'keywords[]'
+          in: query
+          description: Repeat for packages matching all selected keywords.
+          schema:
+            type: array
+            maxItems: 5
+            items: {type: string}
+        - name: license
+          in: query
+          description: Match a normalized license, ignoring case.
+          schema: {type: string, example: MIT}
+        - name: critical
+          in: query
+          description: Set to true to return only critical packages.
+          schema: {type: boolean, default: false}
+        - name: released_within
+          in: query
+          description: Filter by the date of the latest release.
+          schema: {type: string, enum: [month, year, 3years]}
+        - name: sort
+          in: query
+          description: Rank and name sort in ascending order. Counts and dates sort in descending order.
+          schema:
+            type: string
+            default: relevance
+            enum: [relevance, rank, dependent_packages_count, dependent_repos_count, latest_release_published_at, first_release_published_at, downloads, stargazers_count, name]
+        - name: page
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 1}
+        - name: per_page
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 1000, default: 100}
+      responses:
+        '200':
+          description: A page of matching packages with counts for the full search.
+          headers:
+            Current-Page:
+              schema: {type: integer}
+            Page-Items:
+              schema: {type: integer}
+            Total-Pages:
+              description: Accessible pages, capped at 100.
+              schema: {type: integer}
+            Total-Count:
+              schema: {type: integer}
+            Link:
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [total, results, facets]
+                properties:
+                  total: {type: integer}
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, ecosystem, registry, status, description, latest_release_number, dependent_packages_count, package_url]
+                      properties:
+                        id: {type: integer, format: int64}
+                        name: {type: string}
+                        ecosystem: {type: string}
+                        registry: {type: string, nullable: true}
+                        status: {type: string}
+                        description: {type: string, nullable: true}
+                        latest_release_number: {type: string, nullable: true}
+                        dependent_packages_count: {type: integer, nullable: true}
+                        package_url: {type: string, format: uri, nullable: true}
+                  facets:
+                    type: object
+                    required: [ecosystems, registries, licenses, critical, released_within, keywords]
+                    properties:
+                      ecosystems: {$ref: '#/components/schemas/SearchCounts'}
+                      registries: {$ref: '#/components/schemas/SearchCounts'}
+                      licenses: {$ref: '#/components/schemas/SearchCounts'}
+                      critical: {type: integer}
+                      released_within: {$ref: '#/components/schemas/SearchCounts'}
+                      keywords: {$ref: '#/components/schemas/SearchCounts'}
+        '400':
+          description: Missing search term and filters, invalid parameters or page above 100.
+        '404':
+          description: Unknown registry or page beyond the last result.
+        '503':
+          description: Package search unavailable.
   /critical:
     get:
       summary: list critical packages
@@ -199,22 +304,135 @@ paths:
                       type: array
                       items:
                         $ref: '#/components/schemas/PackageWithRegistry'
+  /versions/lookup:
+    get:
+      summary: lookup versions by integrity hash
+      operationId: lookupVersions
+      tags:
+        - versions
+      parameters:
+        - name: integrity
+          in: query
+          description: integrity hash (SRI format)
+          required: false
+          schema:
+            type: string
+        - name: sha256
+          in: query
+          description: sha256 hash (hex)
+          required: false
+          schema:
+            type: string
+        - name: sha1
+          in: query
+          description: sha1 hash (hex)
+          required: false
+          schema:
+            type: string
+        - name: sha512
+          in: query
+          description: sha512 hash (hex)
+          required: false
+          schema:
+            type: string
+        - name: page
+          in: query
+          description: page number
+          required: false
+          schema:
+            type: integer
+        - name: per_page
+          in: query
+          description: Number of records to return
+          required: false
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: successful operation
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/VersionLookup'
+        '400':
+          description: missing integrity parameter
+
+  /purls/lookup:
+    get:
+      summary: lookup a package version by PURL
+      operationId: lookupPurl
+      tags:
+        - packages
+      parameters:
+        - name: purl
+          in: query
+          description: package URL, with an optional version. A deb binary package (libssl3) is resolved to its source package through the upstream qualifier or the source package's Binary field, and a binNMU version (+bN) matches the source version it was rebuilt from
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: successful operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PurlLookupResult'
+        '400':
+          description: missing PURL parameter
+
+  /purls/bulk_lookup:
+    post:
+      summary: lookup package versions by PURL
+      operationId: bulkLookupPurls
+      tags:
+        - packages
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - purls
+              properties:
+                purls:
+                  type: array
+                  description: package URLs to lookup (maximum 100)
+                  maxItems: 100
+                  items:
+                    type: string
+      responses:
+        '200':
+          description: successful operation
+          content:
+            application/json:
+              schema:
+                type: array
+                description: results in the same order as the requested PURLs
+                items:
+                  $ref: '#/components/schemas/PurlLookupResult'
+        '400':
+          description: missing PURLs parameter or too many PURLs
+
   /packages/lookup:
     get:
-      summary: lookup a package by repository URL, purl or ecosystem+name
+      summary: lookup a single package by repository URL, purl or ecosystem+name. For multiple packages use POST /packages/bulk_lookup.
       operationId: lookupPackage
       tags:
         - packages
       parameters:
+        - $ref: '#/components/parameters/Compact'
         - name: repository_url
           in: query
-          description: repository URL
+          description: repository URL, also matching the upstream repository of Debian and Ubuntu packages (metadata.upstream_repository_url)
           required: false
           schema:
             type: string
         - name: purl
           in: query
-          description: package URL
+          description: single package URL. For multiple purls use POST /packages/bulk_lookup.
           required: false
           schema:
             type: string
@@ -264,7 +482,11 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/PackageWithRegistry'
+                  oneOf:
+                    - $ref: '#/components/schemas/PackageWithRegistry'
+                    - $ref: '#/components/schemas/CompactPackage'
+        '400':
+          description: missing repository_url, purl or name parameter
   /packages/critical:
     get:
       summary: list all critical packages
@@ -466,7 +688,7 @@ paths:
                 $ref: '#/components/schemas/KeywordWithPackages'
   /registries:
     get:
-      summary: list registies
+      summary: list registries
       operationId: getRegistries
       tags:
         - registries
@@ -537,6 +759,7 @@ paths:
       tags:
         - packages
       parameters:
+        - $ref: '#/components/parameters/Compact'
         - in: path
           name: registryName
           schema:
@@ -551,7 +774,7 @@ paths:
             type: string
         - name: purl
           in: query
-          description: package URL
+          description: single package URL. For multiple purls use POST /packages/bulk_lookup.
           required: false
           schema:
             type: string
@@ -601,7 +824,9 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/PackageWithRegistry'
+                  oneOf:
+                    - $ref: '#/components/schemas/PackageWithRegistry'
+                    - $ref: '#/components/schemas/CompactPackage'
   /registries/{registryName}/maintainers:
     get:
       summary: get a list of maintainers from a registry
@@ -842,6 +1067,7 @@ paths:
       tags:
         - packages
       parameters:
+        - $ref: '#/components/parameters/Compact'
         - in: path
           name: registryName
           schema:
@@ -928,7 +1154,9 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/Package'
+                  oneOf:
+                    - $ref: '#/components/schemas/Package'
+                    - $ref: '#/components/schemas/CompactPackage'
   /registries/{registryName}/package_names:
     get:
       summary: get a list of package names from a registry
@@ -1167,6 +1395,7 @@ paths:
       tags:
         - packages
       parameters:
+        - $ref: '#/components/parameters/Compact'
         - in: path
           name: registryName
           schema:
@@ -1233,10 +1462,11 @@ paths:
             type: string
         - name: latest
           in: query
-          description: filter by latest version
+          description: only include packages whose latest version depends on this package (default true). Set to false to include historical dependents.
           required: false
           schema:
             type: boolean
+            default: true
         - name: kind
           in: query
           description: filter by dependency kind
@@ -1251,7 +1481,9 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/Package'
+                  oneOf:
+                    - $ref: '#/components/schemas/Package'
+                    - $ref: '#/components/schemas/CompactPackage'
   /registries/{registryName}/packages/{packageName}/codemeta:
     get:
       summary: get CodeMeta metadata for a package
@@ -1299,10 +1531,11 @@ paths:
           description: name of package
         - name: latest
           in: query
-          description: filter by latest version
+          description: only count packages whose latest version depends on this package (default true). Set to false to include historical dependents.
           required: false
           schema:
             type: boolean
+            default: true
       responses:
         200:
           description: OK
@@ -1319,6 +1552,7 @@ paths:
       tags:
         - packages
       parameters:
+        - $ref: '#/components/parameters/Compact'
         - in: path
           name: registryName
           schema:
@@ -1391,7 +1625,9 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/Package'
+                  oneOf:
+                    - $ref: '#/components/schemas/Package'
+                    - $ref: '#/components/schemas/CompactPackage'
   /registries/{registryName}/packages/{packageName}/latest_version:
     get:
       summary: get the latest version of a package
@@ -1420,6 +1656,67 @@ paths:
                 $ref: '#/components/schemas/VersionWithDependencies'
         404:
           description: package not found or no versions available
+  /registries/{registryName}/package_tags/{packageName}:
+    get:
+      summary: List Git tags for a package's repository
+      description: Packages stores up to 1,000 tags per repository. Packages without a linked repository or stored tags return an empty array.
+      operationId: getRegistryPackageTags
+      tags:
+        - packages
+      parameters:
+        - in: path
+          name: registryName
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: packageName
+          required: true
+          description: URL-encode slashes in package names.
+          schema:
+            type: string
+        - in: query
+          name: page
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 1
+        - in: query
+          name: per_page
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+      responses:
+        200:
+          description: Git tags in repository order
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [related_versions]
+                  properties:
+                    name:
+                      type: string
+                    related_versions:
+                      type: array
+                      description: Versions of this package whose numbers match the tag after removing one leading lowercase v from each. Unmatched tags have an empty array.
+                      items:
+                        type: object
+                        required: [number, version_url]
+                        properties:
+                          number:
+                            type: string
+                          version_url:
+                            type: string
+                            format: uri
+                  additionalProperties: true
+        404:
+          description: Unknown registry or package
   /registries/{registryName}/packages/{packageName}/version_numbers:
     get:
       summary: get a list of version numbers for a package from a registry
@@ -1636,6 +1933,12 @@ paths:
           required: false
           schema:
             type: string
+        - name: version_id
+          in: query
+          description: id of the version that declares the dependencies
+          required: false
+          schema:
+            type: integer
         - name: package_name
           in: query
           description: package name
@@ -1701,7 +2004,18 @@ paths:
                 items:
                   $ref: '#/components/schemas/Dependency'
 components:
+  parameters:
+    Compact:
+      name: compact
+      in: query
+      description: Set to true to return CompactPackage records. The default returns full package records with the same ordering and pagination.
+      schema:
+        type: boolean
+        default: false
   schemas:
+    SearchCounts:
+      type: object
+      additionalProperties: {type: integer}
     Registry:
       required:
         - name
@@ -1755,6 +2069,36 @@ components:
         metadata:
           type: object
           nullable: true
+          description: Registry metadata can include publishing restrictions, distribution release dates and import counts.
+          additionalProperties: true
+          properties:
+            lifecycle:
+              $ref: '#/components/schemas/RegistryLifecycle'
+            import_coverage:
+              description: Counts distinct package names before the daily sync imports or restores packages. A complete scan can still have missing packages.
+              example:
+                state: partial
+                checked_at: '2026-12-22T19:24:03Z'
+                index_date: null
+                published: 144060
+                scanned: 120000
+                matched: 109998
+                inactive: 0
+                missing: 10002
+              allOf:
+                - $ref: '#/components/schemas/RegistryImportScan'
+                - type: object
+                  properties:
+                    last_complete:
+                      description: The most recent complete comparison, if one exists and the latest scan was partial or failed.
+                      allOf:
+                        - $ref: '#/components/schemas/RegistryImportScan'
+                        - type: object
+                          required: [index_date, published, scanned, matched, inactive, missing, unlisted]
+                          properties:
+                            state:
+                              type: string
+                              enum: [complete]
         created_at:
           type: string
           format: date-time
@@ -1769,6 +2113,186 @@ components:
           type: string
         purl_type:
           type: string
+    RegistryLifecycle:
+      type: object
+      description: Publishing restrictions apply to the registry. Support dates apply to distribution releases. FreeBSD and pkgsrc use the corresponding FreeBSD and NetBSD major branch dates.
+      required: [rolling, source, checked_at, release_date, support_end, extended_support_end]
+      properties:
+        status:
+          type: string
+          enum: [read_only]
+          description: A read-only registry no longer accepts new package registrations. Existing Bower packages can still receive versions through Git tags. An absent status gives no information about write access.
+          example: read_only
+        replacement:
+          type: string
+          description: Suggested alternative for publishing or managing packages, such as npm for Bower.
+          example: npm
+        rolling:
+          type: boolean
+          description: True for rolling channels such as Alpine edge. A numbered release with unknown dates has a value of false.
+        source:
+          type: string
+          description: Registry announcement or release feed URL, or a configuration path for a rolling channel.
+        checked_at:
+          type: string
+          format: date-time
+          description: Last successful lifecycle check. For read-only registries this is the date and time of manual verification.
+        release_date:
+          type: string
+          format: date
+          nullable: true
+          description: Distribution release date, or null when unknown or inapplicable.
+        support_end:
+          type: string
+          format: date
+          nullable: true
+          description: End of ordinary support, including Debian LTS. Null if unknown or inapplicable.
+        extended_support_end:
+          type: string
+          format: date
+          nullable: true
+          description: End of extended support, or null when the source provides no date.
+        missing_since:
+          type: string
+          format: date-time
+          description: When a successful feed check first found the release missing. Packages retains previous dates and checked_at until the release reappears.
+      example:
+        rolling: false
+        source: https://endoflife.date/api/v1/products/ubuntu/
+        checked_at: '2026-12-22T20:16:05Z'
+        release_date: '2024-04-25'
+        support_end: '2029-05-31'
+        extended_support_end: '2034-04-25'
+    RegistryImportScan:
+      type: object
+      required: [state, checked_at]
+      properties:
+        state:
+          type: string
+          enum: [complete, partial, failed]
+          description: A complete scan compared the whole index. A partial scan stopped early or used an incomplete index. Failed scans omit counts.
+        checked_at:
+          type: string
+          format: date-time
+          description: When the scan ran.
+        index_date:
+          type: string
+          format: date
+          nullable: true
+          description: Date of the source index, or null when unavailable.
+        published:
+          type: integer
+          description: Distinct names in the available index, which may be incomplete.
+        scanned:
+          type: integer
+          description: Names compared with Packages before the scan stopped.
+        matched:
+          type: integer
+          description: Scanned names already in Packages, including inactive packages.
+        inactive:
+          type: integer
+          description: Matched names whose package status differs from active.
+        interrupted:
+          type: integer
+          description: Active RPM packages among the matched names with no completed sync. These packages count as matched and remain eligible for retry.
+        missing:
+          type: integer
+          description: Scanned names absent from Packages. This is a lower bound for a partial scan.
+        unlisted:
+          type: integer
+          description: Names in Packages absent from the index. Only complete scans include this count, which can change during concurrent imports.
+    CompactPackage:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - updated_at
+        - name
+        - ecosystem
+        - registry
+        - description
+        - latest_release_number
+        - latest_release_published_at
+        - repository_url
+        - repo_metadata
+        - dependent_packages_count
+        - dependent_repos_count
+        - downloads
+        - downloads_period
+        - licenses
+        - status
+        - critical
+        - purl
+        - package_url
+      properties:
+        updated_at:
+          type: string
+          format: date-time
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        ecosystem:
+          type: string
+        registry:
+          type: object
+          required: [name]
+          properties:
+            name:
+              type: string
+        description:
+          type: string
+          nullable: true
+        latest_release_number:
+          type: string
+          nullable: true
+        latest_release_published_at:
+          type: string
+          format: date-time
+          nullable: true
+        repository_url:
+          type: string
+          nullable: true
+        repo_metadata:
+          type: object
+          required: [id, fork]
+          properties:
+            id:
+              type: integer
+              format: int64
+              nullable: true
+            fork:
+              type: boolean
+              nullable: true
+        dependent_packages_count:
+          type: integer
+          nullable: true
+        dependent_repos_count:
+          type: integer
+          nullable: true
+        downloads:
+          type: integer
+          format: int64
+          nullable: true
+        downloads_period:
+          type: string
+          nullable: true
+        licenses:
+          type: string
+          nullable: true
+        status:
+          type: string
+          nullable: true
+        critical:
+          type: boolean
+          nullable: true
+        purl:
+          type: string
+          nullable: true
+        package_url:
+          type: string
+          format: uri
     Package:
       required:
         - id
@@ -1778,6 +2302,7 @@ components:
         - homepage
         - licenses
         - normalized_licenses
+        - license_expression
         - repository_url
         - keywords_array
         - namespace
@@ -1785,6 +2310,7 @@ components:
         - first_release_published_at
         - latest_release_published_at
         - latest_release_number
+        - latest_published_release_number
         - last_synced_at
         - created_at
         - updated_at
@@ -1837,6 +2363,10 @@ components:
           type: array
           items:
             type: string
+        license_expression:
+          type: string
+          nullable: true
+          description: SPDX license expression keeping AND, OR and WITH, null when it cannot be derived without guessing
         repository_url:
           type: string
           nullable: true
@@ -1860,6 +2390,10 @@ components:
         latest_release_number:
           type: string
           nullable: true
+        latest_published_release_number:
+          type: string
+          nullable: true
+          description: Newest published release number, including deprecated or unlisted versions. Null when the package has no versions. Differs from latest_release_number when every version is deprecated or unlisted.
         last_synced_at:
           type: string
           format: date-time
@@ -1880,8 +2414,16 @@ components:
           type: string
           nullable: true
         metadata:
+          description: Gentoo packages with upstream identifiers include remote_ids, an object mapping each Gentoo remote-id type to a list of identifiers.
           type: object
           nullable: true
+          properties:
+            go_import_paths:
+              type: array
+              description: Go import paths declared by the Debian or Ubuntu source package.
+              items:
+                type: string
+              example: ["filippo.io/age"]
         repo_metadata:
           type: object
           nullable: true
@@ -1906,6 +2448,9 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Advisory'
+        tags_url:
+          type: string
+          description: Paginated Git tags for the package's repository
         versions_url:
           type: string
         latest_version_url:
@@ -1958,6 +2503,8 @@ components:
         - number
         - published_at
         - licenses
+        - normalized_licenses
+        - license_expression
         - integrity
         - status
         - download_url
@@ -1972,6 +2519,7 @@ components:
         - codemeta_url
         - related_tag
         - latest
+        - advisories
       type: object
       properties:
         id:
@@ -1981,9 +2529,25 @@ components:
         published_at:
           type: string
           nullable: true
+          description: The stored version timestamp, or created_at when the stored timestamp is missing.
+        registry_published_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: The timestamp stored by the ecosystem adapter, or null when absent. Some adapters use build or update times, so this field alone cannot verify a release date.
         licenses:
           type: string
           nullable: true
+        normalized_licenses:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: SPDX license ids normalized from licenses, null when the version has no license
+        license_expression:
+          type: string
+          nullable: true
+          description: SPDX license expression keeping AND, OR and WITH, null when it cannot be derived without guessing
         integrity:
           type: string
           nullable: true
@@ -2019,11 +2583,17 @@ components:
           type: string
         related_tag:
           type: object
+        advisories:
+          type: array
+          items:
+            $ref: '#/components/schemas/VersionAdvisory'
     VersionWithDependencies:
       required:
         - number
         - published_at
         - licenses
+        - normalized_licenses
+        - license_expression
         - integrity
         - status
         - download_url
@@ -2039,6 +2609,7 @@ components:
         - related_tag
         - latest
         - dependencies
+        - advisories
       type: object
       properties:
           id:
@@ -2048,9 +2619,25 @@ components:
           published_at:
             type: string
             nullable: true
+            description: The stored version timestamp, or created_at when the stored timestamp is missing.
+          registry_published_at:
+            type: string
+            format: date-time
+            nullable: true
+            description: The timestamp stored by the ecosystem adapter, or null when absent. Some adapters use build or update times, so this field alone cannot verify a release date.
           licenses:
             type: string
             nullable: true
+          normalized_licenses:
+            type: array
+            nullable: true
+            items:
+              type: string
+            description: SPDX license ids normalized from licenses, null when the version has no license
+          license_expression:
+            type: string
+            nullable: true
+            description: SPDX license expression keeping AND, OR and WITH, null when it cannot be derived without guessing
           integrity:
             type: string
             nullable: true
@@ -2092,12 +2679,89 @@ components:
             type: array
             items:
               $ref: '#/components/schemas/Dependency'
+          advisories:
+            type: array
+            items:
+              $ref: '#/components/schemas/VersionAdvisory'
+    VersionLookup:
+      allOf:
+        - $ref: '#/components/schemas/VersionWithDependencies'
+        - type: object
+          required:
+            - package
+          properties:
+            package:
+              $ref: '#/components/schemas/PackageWithRegistry'
+    PurlLookupResult:
+      required:
+        - purl
+        - match_status
+      type: object
+      properties:
+        purl:
+          type: string
+        match_status:
+          type: string
+          enum:
+            - matched
+            - missing
+            - ambiguous
+        version:
+          $ref: '#/components/schemas/PurlVersion'
+          nullable: true
+    PurlVersion:
+      required:
+        - name
+        - version
+        - purl
+        - identifiers
+        - artifacts
+        - dependencies
+        - advisories
+      type: object
+      properties:
+        name:
+          type: string
+        version:
+          type: string
+        purl:
+          type: string
+        license_expression:
+          type: string
+          nullable: true
+          description: SPDX license expression for the version, or for the package when the version has no license, null when it cannot be derived without guessing
+        identifiers:
+          type: object
+          properties:
+            purl:
+              type: string
+            integrity:
+              type: string
+        artifacts:
+          type: array
+          items:
+            type: object
+            properties:
+              download_url:
+                type: string
+              integrity:
+                type: string
+        dependencies:
+          type: array
+          items:
+            $ref: '#/components/schemas/Dependency'
+        advisories:
+          type: array
+          items:
+            $ref: '#/components/schemas/VersionAdvisory'
     VersionWithPackage:
       required:
         - id
         - number
         - published_at
         - licenses
+        - normalized_licenses
+        - license_expression
         - integrity
         - status
         - download_url
@@ -2113,6 +2777,7 @@ components:
         - related_tag
         - latest
         - package_url
+        - advisories
       type: object
       properties:
         id:
@@ -2122,9 +2787,25 @@ components:
         published_at:
           type: string
           nullable: true
+          description: The stored version timestamp, or created_at when the stored timestamp is missing.
+        registry_published_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: The timestamp stored by the ecosystem adapter, or null when absent. Some adapters use build or update times, so this field alone cannot verify a release date.
         licenses:
           type: string
           nullable: true
+        normalized_licenses:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: SPDX license ids normalized from licenses, null when the version has no license
+        license_expression:
+          type: string
+          nullable: true
+          description: SPDX license expression keeping AND, OR and WITH, null when it cannot be derived without guessing
         integrity:
           type: string
           nullable: true
@@ -2162,6 +2843,42 @@ components:
           type: string
         package_url:
           type: string
+        advisories:
+          type: array
+          items:
+            $ref: '#/components/schemas/VersionAdvisory'
+    VersionAdvisory:
+      required:
+        - identifiers
+        - affected
+        - fixed
+        - fixed_versions
+      type: object
+      properties:
+        uuid:
+          type: string
+          nullable: true
+        identifiers:
+          type: array
+          items:
+            type: string
+        url:
+          type: string
+          nullable: true
+        title:
+          type: string
+          nullable: true
+        severity:
+          type: string
+          nullable: true
+        affected:
+          type: boolean
+        fixed:
+          type: boolean
+        fixed_versions:
+          type: array
+          items:
+            type: string
     Dependency:
       required:
         - id

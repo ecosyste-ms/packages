@@ -1,6 +1,9 @@
 name: CI
 
-on: [push]
+on:
+  push:
+    branches: [main]
+  pull_request:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -12,10 +15,21 @@ jobs:
   verify:
     name: Build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
 
     services:
+      clickhouse:
+        image: clickhouse/clickhouse-server:26.8.64.6@sha256:f490c33d873962c6f0cd5284ae35cb4f1672d7509098d75870d79909f61a2f92
+        env:
+          CLICKHOUSE_SKIP_USER_SETUP: "1"
+        ports: ["127.0.0.1:8123:8123"]
+        options: >-
+          --health-cmd "clickhouse-client --query 'SELECT 1'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
       postgres:
         image: postgres:14@sha256:ca25035f7e6f74552655a1c5e4a9eb21f85e9d316f1f70371f790ef70095dd58
         env:
@@ -32,25 +46,61 @@ jobs:
         image: redis@sha256:43355efd22490e31ca14b9d569367d05121e2be61fd8e47937563ae2a80952ae
         ports:
         - 6379:6379
-        options: --entrypoint redis-server
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
 
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check the Maven names export in the container
+        run: |
+          touch unique-terms.txt
+          printf 'org.example|demo|1\norg.example|demo|2\n' > "$RUNNER_TEMP/terms.txt"
+          docker build -t packages-export-test .
+          docker run --rm -i --network none -e RAILS_ENV=production -e SECRET_KEY_BASE_DUMMY=1 \
+            -v "$RUNNER_TEMP/terms.txt:/usr/src/app/terms.txt:ro" packages-export-test sh -eu <<'SH'
+          test "$(id -u)" -ne 0
+          test ! -e unique-terms.txt
+          bundle exec rake packages:parse_maven_names
+          test "$(cat unique-terms.txt)" = "org.example:demo"
+          SH
       - name: Install dependent libraries
-        run: sudo apt-get install libpq-dev
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libpq-dev libarchive-tools
       - name: Set up Ruby
-        uses: ruby/setup-ruby@c4e5b1316158f92e3d49443a9d58b31d25ac0f8f
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           bundler-cache: true
 
+      - name: Install pom
+        working-directory: ${{ runner.temp }}
+        env:
+          POM_VERSION: 0.1.10
+          POM_SHA256: 93663642ecd912f241ab22e5d4d7254b0c698aa94ca9589b863c8312e421cc19
+        run: |
+          curl -fsSL --output pom.tar.gz "https://github.com/git-pkgs/pom/releases/download/v${POM_VERSION}/pom_${POM_VERSION}_linux_amd64.tar.gz"
+          echo "${POM_SHA256}  pom.tar.gz" | sha256sum --check
+          sudo tar -xz -f pom.tar.gz -C /usr/local/bin pom
+          pom -version
+
       - name: Run tests
         env:
+          CLICKHOUSE_TEST_URL: http://127.0.0.1:8123
+          CLICKHOUSE_CONTAINER: ${{ job.services.clickhouse.id }}
+          CLICKHOUSE_BIN: ${{ runner.temp }}/clickhouse
           RAILS_ENV: test
           POSTGRES_DB: packages_test
           POSTGRES_USER: packages
           POSTGRES_PASSWORD: postgres
           POSTGRES_HOST: localhost
-          POSTGRES_PORT: ${{ job.services.postgres.ports[5432] }}
-        run: bundle exec rake db:schema:load test
+          POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          cat > "$CLICKHOUSE_BIN" <<'SH'
+          #!/bin/sh
+          exec docker exec -i "$CLICKHOUSE_CONTAINER" clickhouse "$@"
+          SH
+          chmod +x "$CLICKHOUSE_BIN"
+          bundle exec rake db:schema:load test

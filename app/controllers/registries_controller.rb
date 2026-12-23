@@ -1,4 +1,7 @@
 class RegistriesController < ApplicationController
+  include KeywordReads
+  prepend_around_action :keyword_read_headers, only: %i[keywords keyword]
+
   def index
     redirect_to root_path
   end
@@ -13,7 +16,7 @@ class RegistriesController < ApplicationController
 
   def keywords
     @registry = Registry.find_by_name!(params[:id])
-    @scope = @registry.keywords || []
+    @scope = keyword_counts || @registry.keywords || []
     raise ActiveRecord::RecordNotFound if @scope.empty?
     @pagy, @keywords = pagy_array(@scope)
     @keywords ||= []
@@ -22,19 +25,21 @@ class RegistriesController < ApplicationController
   def keyword
     @registry = Registry.find_by_name!(params[:id])
     @keyword = params[:keyword]
-    scope = @registry.packages.where('keywords @> ARRAY[?]::varchar[]', @keyword)
+    scope = @registry.packages.keyword(@keyword)
+    if (page = keyword_page(scope))
+      @pagy, @packages, @related_keywords = page
+      return
+    end
+
+    @related_keywords = Rails.cache.fetch(["related_keywords", @registry.id, @keyword], expires_in: 1.day) do
+      @registry.packages.related_keywords(@keyword)
+    end
+
     if params[:sort].present? || params[:order].present?
-      sort = sanitize_sort(Package.sortable_columns)
-      if params[:order] == 'asc'
-        scope = scope.order(sort.asc.nulls_last)
-      else
-        scope = scope.order(sort.desc.nulls_last)
-      end
+      scope = scope.order(package_sort_order)
     else
       scope = scope.order('updated_at desc')
     end
-    
     @pagy, @packages = pagy_countless(scope)
-    @related_keywords = (scope.pluck(:keywords).flatten - [@keyword]).inject(Hash.new(0)) { |h, e| h[e] += 1; h }.sort_by { |_, v| -v }.first(100)
   end
 end
