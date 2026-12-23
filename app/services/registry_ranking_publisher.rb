@@ -243,8 +243,9 @@ class RegistryRankingPublisher
           WHERE CASE WHEN jsonb_typeof(stored) = 'number' AND jsonb_typeof(proposed) = 'number' THEN
             abs(stored::numeric - proposed::numeric) > least(0.05, stored::numeric * 0.001) * tolerance_factor
             OR (metric.key = 'average' AND floor(stored::numeric) <> floor(proposed::numeric))
-            OR (least(stored::numeric, proposed::numeric) < 10.05
-                AND round(stored::numeric, 1) <> round(proposed::numeric, 1))
+            -- Badge labels use Ruby Float#round(1), which scales before rounding.
+            OR (least(stored::float8, proposed::float8) < 10.05
+                AND floor(stored::float8 * 10 + 0.5) <> floor(proposed::float8 * 10 + 0.5))
           ELSE stored IS DISTINCT FROM proposed END
         ) END
       )

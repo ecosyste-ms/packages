@@ -231,6 +231,20 @@ class RegistryRankingPublisherTest < ActiveSupport::TestCase
     assert_nil @one.reload.rankings.fetch("forks_count")
   end
 
+  test "a percentile just below a decimal midpoint updates only the badge that changes in Ruby" do
+    @one.update_columns(critical: true, rankings: { "average" => 1.8499 })
+    @two.update_columns(critical: false, rankings: { "average" => 1.8501 })
+    score = 37.fdiv(2_000) * 100
+    data = rows
+    data.each { |row| row[2] = { average: score }.to_json }
+    respond_with(data)
+
+    assert_equal 1, @publisher.run[:changes]
+    assert_equal 1, @publisher.run(apply: true)[:written]
+    assert_equal 1.9, @one.reload.rankings["average"].round(1)
+    assert_equal 1.8501, @two.reload.rankings["average"]
+  end
+
   test "top one percent and visible badge changes bypass the tolerance" do
     @one.update_columns(critical: true, rankings: { "average" => 0.9999 })
     @two.update_columns(critical: false, rankings: { "average" => 10.05 })
