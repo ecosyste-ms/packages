@@ -116,6 +116,7 @@ class DebUpstreamRepositoryTest < ActiveSupport::TestCase
     assert_nil @package.upstream_repository_id
     ResolveUpstreamRepositoryWorker.new.perform(@package.id)
     assert_equal 456, @package.reload.metadata['upstream_repository_id']
+    assert_equal 456, @package.upstream_repository_id
   end
 
   test 'a packaging response for an older version leaves the newer upstream untouched' do

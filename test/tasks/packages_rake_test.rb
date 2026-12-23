@@ -13,6 +13,13 @@ class PackagesRakeTest < ActiveSupport::TestCase
     end
   end
 
+  test 'upstream ID backfill rejects non-Debian family registries' do
+    registry = Registry.create!(name: 'npmjs.org', ecosystem: 'npm', url: 'https://registry.npmjs.org')
+    ENV.stubs(:fetch).with('REGISTRY').returns(registry.name)
+    error = assert_raises(ArgumentError) { Rake::Task['packages:backfill_upstream_repository_ids'].execute }
+    assert_match(/Debian or Ubuntu/, error.message)
+  end
+
   test 'upstream ID backfill copies only valid stored IDs with a URL and skips completed rows' do
     registry = Registry.create!(name: 'debian-13', ecosystem: 'debian', url: 'https://packages.debian.org/trixie')
     metadata = { 'upstream_repository_url' => 'https://github.com/rack/rack', 'upstream_repository_id' => 471102 }

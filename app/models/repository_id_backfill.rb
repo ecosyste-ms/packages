@@ -19,7 +19,8 @@ class RepositoryIdBackfill
       batches = 0
       while state.fetch("after") < upper
         high = [state["after"] + batch_size, upper].min
-        count = link_with_retries(state["after"], high)
+        low = state["after"]
+        count = self.class.with_lock_retries("packages #{low + 1}..#{high}") { link(low, high) }
         state["after"] = high
         File.write("#{@checkpoint}.tmp", JSON.generate(state), perm: 0600)
         File.rename("#{@checkpoint}.tmp", @checkpoint)
@@ -31,17 +32,27 @@ class RepositoryIdBackfill
     end
   end
 
-  def link_with_retries(low, high)
+  def self.with_lock_retries(description)
     delays = [1, 2, 4, 8, 16]
     begin
-      link(low, high)
+      yield
     rescue ActiveRecord::LockWaitTimeout, ActiveRecord::Deadlocked => error
       delay = delays.shift
       raise unless delay
 
-      warn "#{error.class} on packages #{low + 1}..#{high}, retrying in #{delay}s"
+      warn "#{error.class} on #{description}, retrying in #{delay}s"
       sleep delay
       retry
+    end
+  end
+
+  def self.link_upstreams(batch)
+    Package.transaction do
+      Package.connection.execute("SET LOCAL lock_timeout = '1s'")
+      batch.select(:id, :metadata).order(:name).lock("FOR NO KEY UPDATE").count do |package|
+        id = package.upstream_id_from_metadata
+        id && package.update_columns(upstream_repository_id: id)
+      end
     end
   end
 

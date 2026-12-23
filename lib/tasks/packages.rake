@@ -30,11 +30,8 @@ namespace :packages do
     updated = 0
     scope = registry.packages.where(upstream_repository_id: nil).where("metadata->>'upstream_repository_id' IS NOT NULL")
     scope.in_batches(of: 500, cursor: [:registry_id, :name]) do |batch|
-      Package.transaction do
-        batch.select(:id, :metadata).order(:name).lock.each do |package|
-          id = package.upstream_id_from_metadata
-          updated += 1 if id && package.update_columns(upstream_repository_id: id)
-        end
+      updated += RepositoryIdBackfill.with_lock_retries("#{registry.name} upstream IDs") do
+        RepositoryIdBackfill.link_upstreams(batch)
       end
     end
     puts "Updated #{updated} upstream repository IDs for #{registry.name}"
