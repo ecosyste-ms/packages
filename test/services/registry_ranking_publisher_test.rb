@@ -159,19 +159,76 @@ class RegistryRankingPublisherTest < ActiveSupport::TestCase
 
   test "small changes accumulate against the last stored scores" do
     @one.update_columns(critical: true, rankings: { "average" => 0.01, "downloads" => 90 })
-    @two.update_columns(critical: false, rankings: { "average" => 90, "downloads" => 0.01 })
+    @two.update_columns(critical: false, rankings: { "average" => 90.5, "downloads" => 0.01 })
     data = rows
-    data.first[2] = { average: 0.010009, downloads: 90.049 }.to_json
-    data.last[2] = { average: 89.951, downloads: 0.009991 }.to_json
+    data.first[2] = { average: 0.010004, downloads: 90.024 }.to_json
+    data.last[2] = { average: 90.476, downloads: 0.009996 }.to_json
     respond_with(data)
     assert_equal 0, @publisher.run(apply: true)[:written]
 
-    data.first[2] = { average: 0.010011, downloads: 90.049 }.to_json
-    data.last[2] = { average: 89.949, downloads: 0.009991 }.to_json
+    data.first[2] = { average: 0.010011, downloads: 90.024 }.to_json
+    data.last[2] = { average: 90.449, downloads: 0.009996 }.to_json
     respond_with(data)
     assert_equal 2, @publisher.run(apply: true)[:written]
     assert_equal 0.010011, @one.reload.rankings["average"]
-    assert_equal 89.949, @two.reload.rankings["average"]
+    assert_equal 90.449, @two.reload.rankings["average"]
+  end
+
+  test "registry growth spreads writes across packages with equal scores" do
+    @registry.packages.insert_all!(1_000.times.map do |i|
+      { name: "equal-#{i}", ecosystem: "cargo", status: "active", critical: false,
+        rankings: { "average" => 20.5 } }
+    end)
+    snapshot = lambda do
+      @registry.packages.order(:id).pluck(:id, Arel.sql("xmin::text")).map do |id, revision|
+        [id, revision, { average: 20.485 }.to_json, 0, 0, 0]
+      end
+    end
+    respond_with(snapshot.call)
+    changes = @publisher.run[:changes]
+    assert_includes 350..600, changes
+    assert_equal changes, @publisher.run(apply: true)[:written]
+    respond_with(snapshot.call)
+    assert_equal 0, @publisher.run[:changes]
+  end
+
+  test "integer average cutoffs and metric badge changes bypass the tolerance" do
+    @one.update_columns(critical: true, rankings: { "average" => 19.999 })
+    @two.update_columns(critical: false, rankings: { "downloads" => 0.14999 })
+    data = rows
+    data.first[2] = { average: 20.0 }.to_json
+    data.last[2] = { downloads: 0.15001 }.to_json
+    respond_with(data)
+    assert_equal 2, @publisher.run(apply: true)[:written]
+    refute @registry.packages.top(20).exists?(@one.id)
+    assert_equal 0.15001, @two.reload.rankings["downloads"]
+  end
+
+  test "missing and zero scores remain distinct from tiny percentiles" do
+    @one.update_columns(critical: true, rankings: nil)
+    @two.update_columns(critical: false, rankings: { "downloads" => nil })
+    data = rows
+    data.first[2] = { downloads: nil }.to_json
+    data.last[2] = { downloads: 0 }.to_json
+    respond_with(data)
+    assert_equal 2, @publisher.run(apply: true)[:written]
+    assert_equal({ "downloads" => nil }, @one.reload.rankings)
+    assert_equal 0, @two.reload.rankings["downloads"]
+
+    data = rows
+    data.first[2] = { downloads: nil, forks_count: 0.00001 }.to_json
+    data.last[2] = { downloads: 0.00001 }.to_json
+    respond_with(data)
+    assert_equal 2, @publisher.run(apply: true)[:written]
+    assert_equal 0.00001, @one.reload.rankings["forks_count"]
+    assert_equal 0.00001, @two.reload.rankings["downloads"]
+
+    data = rows
+    data.first[2] = { downloads: nil, forks_count: nil }.to_json
+    data.last[2] = { downloads: 0.00001 }.to_json
+    respond_with(data)
+    assert_equal 1, @publisher.run(apply: true)[:written]
+    assert_nil @one.reload.rankings.fetch("forks_count")
   end
 
   test "top one percent and visible badge changes bypass the tolerance" do

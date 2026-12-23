@@ -229,7 +229,9 @@ class RegistryRankingPublisher
           FROM string_to_table($1, chr(10)) AS rows(line)
         ) parsed
       ), matched AS MATERIALIZED (
-        SELECT d.*, coalesce(p.critical, false) AS was_critical, p.rankings::jsonb AS rankings
+        SELECT d.*, coalesce(p.critical, false) AS was_critical, p.rankings::jsonb AS rankings,
+               -- Spread registry-wide drift across runs using 50% to 100% of the tolerance.
+               0.5 + (d.id % 1001) * 0.0005 AS tolerance_factor
         FROM packages p JOIN batch d
           ON p.id = d.id AND p.xmin = d.revision
         WHERE p.registry_id = #{@registry.id.to_i}
@@ -239,9 +241,8 @@ class RegistryRankingPublisher
           SELECT 1 FROM jsonb_each(scores) metric
           CROSS JOIN LATERAL (VALUES (rankings -> metric.key, metric.value)) AS score(stored, proposed)
           WHERE CASE WHEN jsonb_typeof(stored) = 'number' AND jsonb_typeof(proposed) = 'number' THEN
-            -- Registry growth shifts every percentile. Compare against the last write so drift accumulates.
-            abs(stored::numeric - proposed::numeric) > least(0.05, stored::numeric * 0.001)
-            OR (metric.key = 'average' AND (stored::numeric < 1) <> (proposed::numeric < 1))
+            abs(stored::numeric - proposed::numeric) > least(0.05, stored::numeric * 0.001) * tolerance_factor
+            OR (metric.key = 'average' AND floor(stored::numeric) <> floor(proposed::numeric))
             OR (least(stored::numeric, proposed::numeric) < 10.05
                 AND round(stored::numeric, 1) <> round(proposed::numeric, 1))
           ELSE stored IS DISTINCT FROM proposed END

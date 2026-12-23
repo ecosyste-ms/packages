@@ -112,6 +112,7 @@ class ClickhouseRegistryRankingsTest < ActiveSupport::TestCase
     assert_equal 2, @publisher.run(apply: true)[:written]
     assert @packages.first.reload.critical
     refute @packages[3].reload.critical
+    assert_equal 3.fdiv(2_710_097) * 100, @packages[3].rankings.fetch("downloads")
     assert_equal timestamp, unchanged.reload.updated_at
     assert_equal 0, @publisher.run[:changes]
   end
