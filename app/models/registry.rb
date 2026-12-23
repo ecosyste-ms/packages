@@ -287,6 +287,7 @@ class Registry < ApplicationRecord
   end
 
   def sync_packages(package_names, force: false)
+    ecosystem_instance.prepare_package_batch(package_names) if ecosystem_instance.respond_to?(:prepare_package_batch)
     package_names.each_with_index do |name, index|
       break if block_given? && !yield
       begin

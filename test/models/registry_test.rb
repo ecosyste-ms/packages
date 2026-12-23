@@ -1,13 +1,14 @@
 require "test_helper"
+require 'support/conda_index_helper'
 
 class RegistryTest < ActiveSupport::TestCase
+  include CondaIndexHelper
   test 'forced Conda sync clears a repository fabricated from multiple homepages' do
     registry = Registry.create!(name: 'conda-forge.org', url: 'https://conda-forge.org', ecosystem: 'conda', metadata: { kind: 'conda-forge', key: 'CondaForge' })
     name = 'r-rpivottable'
     source = JSON.parse(file_fixture('conda/r-rpivottable.json').read)
     package = registry.packages.create!(name: name, ecosystem: 'conda', repository_url: 'https://github.com/smartinsightsfromdata,/smartinsightsfromdata.github.io', last_synced_at: Time.current)
-    stub_request(:get, 'https://conda.ecosyste.ms/CondaForge/')
-      .to_return(status: 200, body: { name => source }.to_json)
+    stub_forge(name, source.fetch('homepage'))
     stub_request(:get, "https://api.anaconda.org/package/conda-forge/#{name}")
       .to_return(status: 200, body: { ndownloads: 100 }.to_json)
     UpdateRepoMetadataWorker.expects(:perform_async).with(package.id)
@@ -195,9 +196,9 @@ class RegistryTest < ActiveSupport::TestCase
   end
 
   test 'the hourly job refreshes outdated packages in batch registries and skips individual-sync registries' do
-    offline = Registry.create!(name: 'offline', url: 'https://example.org/offline', ecosystem: 'conda', metadata: { key: 'Offline' })
+    offline = Registry.create!(name: 'offline', url: 'https://example.org/offline', ecosystem: 'conda', metadata: { key: 'Main', kind: 'anaconda' })
     %w[first second].each { |name| offline.packages.create!(name: name, ecosystem: 'conda', last_synced_at: 2.months.ago) }
-    failed_index = stub_request(:get, 'https://conda.ecosyste.ms/Offline/').to_return(status: 503, body: '{"error":"offline"}')
+    failed_index = stub_request(:get, 'https://repo.anaconda.com/pkgs/main/channeldata.json').to_return(status: 503, body: '{"error":"offline"}')
     registry = Registry.create!(name: 'conda-forge.org', url: 'https://conda-forge.org', ecosystem: 'conda', metadata: { kind: 'conda-forge', key: 'CondaForge' })
     name = 'r-rpivottable'
     outdated_at = 2.months.ago
@@ -209,7 +210,7 @@ class RegistryTest < ActiveSupport::TestCase
     component = bower.packages.create!(name: 'jquery', ecosystem: 'bower', last_synced_at: outdated_at)
     Ecosystem::Bower.any_instance.expects(:package_metadata).never
     source = JSON.parse(file_fixture('conda/r-rpivottable.json').read)
-    stub_request(:get, 'https://conda.ecosyste.ms/CondaForge/').to_return(body: { name => source }.to_json)
+    stub_forge(name, source.fetch('homepage'))
     stub_request(:get, "https://api.anaconda.org/package/conda-forge/#{name}").to_return(body: '{}')
     Registry.any_instance.expects(:all_package_names).never
     Ecosystem::Rubygems.any_instance.expects(:package_metadata).never
