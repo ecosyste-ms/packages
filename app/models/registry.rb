@@ -258,6 +258,8 @@ class Registry < ApplicationRecord
   end
 
   def sync_all_packages_async
+    return sync_packages_spread_async(all_package_names, period: 1.minute) if ecosystem_instance.is_a?(Ecosystem::Chocolatey)
+
     sync_in_batches? ? sync_all_packages : sync_packages_async(all_package_names)
   end
 
