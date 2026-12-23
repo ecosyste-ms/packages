@@ -159,6 +159,77 @@ class DistroReleasesRakeTest < ActiveSupport::TestCase
     assert_equal previous, stale.metadata['lifecycle']
   end
 
+  test 'RPM registries use their own feeds and share only the RHEL maintenance end' do
+    load Rails.root.join('db/rpm_seeds.rb')
+    products = { 'fedora' => '45', 'centos-stream' => '10', 'almalinux' => '10', 'rocky-linux' => '10', 'rhel' => '10' }
+    products.each do |product, version|
+      rows = [version, (version.to_i - 1).to_s].map do |name|
+        { name: name, releaseDate: '2025-05-01', eolFrom: name == '9' ? '2032-05-31' : '2035-05-31', eoesFrom: '2039-05-31' }
+      end
+      stub_request(:get, DistroReleaseChecker.feed_url(product)).to_return(body: { result: { releases: rows } }.to_json)
+    end
+    assert_silent { sync_lifecycles }
+
+    { 'fedora-45' => 'fedora', 'centos-stream-10' => 'centos-stream', 'almalinux-10' => 'almalinux',
+      'rocky-10' => 'rocky-linux' }.each do |name, product|
+      lifecycle = Registry.find_by!(name: name).metadata.fetch('lifecycle')
+      assert_equal DistroReleaseChecker.feed_url(product), lifecycle['source']
+      assert_equal '2025-05-01', lifecycle['release_date']
+    end
+    { 'ubi-9' => '2032-05-31', 'epel-10' => '2035-05-31' }.each do |name, expected|
+      lifecycle = Registry.find_by!(name: name).metadata.fetch('lifecycle')
+      assert_equal DistroReleaseChecker.feed_url('rhel'), lifecycle['source']
+      assert_equal expected, lifecycle['support_end']
+      assert_nil lifecycle.fetch('release_date')
+      assert_nil lifecycle.fetch('extended_support_end')
+    end
+    assert_requested :get, DistroReleaseChecker.feed_url('rhel'), times: 1
+  end
+
+  test 'unmapped and malformed RPM metadata are reported without blocking feeds or manual advisories' do
+    unknown = registry('rpm', '1')
+    unknown.update!(metadata: { distro: 'other' })
+    registry('RPM', '2').update!(metadata: 'malformed')
+    debian = registry('debian', '13')
+    stub_feed('debian', ['13'])
+    with_registry_config do |path|
+      path.write({ unknown.name => { 'source' => 'manual', 'checked_at' => '2025-01-01T00:00:00Z' } }.to_yaml)
+      _, errors = capture_io { assert_equal 2, assert_raises(SystemExit) { sync_lifecycles }.status }
+      assert_includes errors, 'rpm/rpm-1'
+      assert_includes errors, 'rpm/RPM-2'
+    end
+    assert_equal 'read_only', unknown.reload.metadata.dig('lifecycle', 'status')
+    assert_equal '2026-01-01', debian.reload.metadata.dig('lifecycle', 'release_date')
+  end
+
+  test 'a missing RHEL release keeps the previous UBI date and flags it once' do
+    ubi = registry('rpm', '9')
+    ubi.update!(metadata: { distro: 'ubi', lifecycle: { support_end: '2032-05-31' } })
+    stub_feed('rhel', ['10'])
+    assert_output('', /No release for rpm-9/) { sync_lifecycles }
+    previous = ubi.reload.metadata.fetch('lifecycle')
+    assert_equal '2032-05-31', previous['support_end']
+    assert previous['missing_since']
+    assert_silent { sync_lifecycles }
+    assert_equal previous, ubi.reload.metadata['lifecycle']
+  end
+
+  test 'a RHEL outage preserves UBI and EPEL dates while other feeds refresh' do
+    ubi = registry('RPM', '9')
+    ubi.update!(metadata: { distro: 'ubi', lifecycle: { support_end: '2032-05-31' } })
+    epel = registry('rpm', '10')
+    epel.update!(metadata: { distro: 'epel', lifecycle: { support_end: '2035-05-31' } })
+    fedora = registry('rpm', '44')
+    fedora.update!(metadata: { distro: 'fedora' })
+    stub_request(:get, DistroReleaseChecker.feed_url('rhel')).to_return(status: 503)
+    stub_feed('fedora', ['44'])
+
+    assert_output('', /rhel/) { assert_equal 2, assert_raises(SystemExit) { sync_lifecycles }.status }
+    assert_equal '2032-05-31', ubi.reload.metadata.dig('lifecycle', 'support_end')
+    assert_equal '2035-05-31', epel.reload.metadata.dig('lifecycle', 'support_end')
+    assert_equal '2026-01-01', fedora.reload.metadata.dig('lifecycle', 'release_date')
+  end
+
   test 'sync stores standard and extended support separately without replacing other registry metadata' do
     ubuntu = registry('Ubuntu', '24.04')
     ubuntu.update!(metadata: { 'import_coverage' => { 'state' => 'complete' } })

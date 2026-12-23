@@ -1,11 +1,24 @@
 class DistroLifecycleSync
+  RPM_PRODUCTS = {
+    'fedora' => 'fedora', 'centos' => 'centos-stream', 'almalinux' => 'almalinux',
+    'rocky' => 'rocky-linux', 'ubi' => 'rhel', 'epel' => 'rhel'
+  }.freeze
+
   def call
     errors = {}
-    tracked = DistroReleaseChecker.tracked_releases.keys
-    sync_read_only_registries(errors, tracked)
+    tracked = DistroReleaseChecker.tracked_releases.keys + ['rpm']
+    groups = Registry.where('LOWER(ecosystem) IN (?)', tracked).where.not(version: nil).group_by do |registry|
+      ecosystem = registry.ecosystem.downcase
+      next ecosystem unless ecosystem == 'rpm'
+
+      RPM_PRODUCTS[registry.metadata['distro'].to_s.downcase] if registry.metadata.is_a?(Hash)
+    end
+    Array(groups.delete(nil)).each do |registry|
+      errors["rpm/#{registry.name}"] = 'Missing or unmapped RPM distribution'
+    end
+    sync_read_only_registries(errors, groups.values.flatten.map(&:id))
     checker = DistroReleaseChecker.new
-    tracked.each do |ecosystem|
-      registries = Registry.where('LOWER(ecosystem) = ?', ecosystem).where.not(version: nil)
+    groups.each do |ecosystem, registries|
       rolling, numbered = registries.partition { |registry| DistroReleaseChecker::ROLLING.include?(registry.version) }
       rolling.each { |registry| store(registry, 'config/distro_releases.yml', rolling: true) }
       next if numbered.empty?
@@ -16,7 +29,10 @@ class DistroLifecycleSync
         numbered.each do |registry|
           # FreeBSD point releases have shorter support windows than their major branch.
           name = checker.version(ecosystem, registry.version).to_s
-          store(registry, source, rolling: false, release: releases[name])
+          release = releases[name]
+          # UBI and EPEL follow RHEL maintenance, without its launch date or extended support.
+          release = release.merge('releaseDate' => nil, 'eoesFrom' => nil) if release && ecosystem == 'rhel'
+          store(registry, source, rolling: false, release: release)
         end
       end
     rescue StandardError => e
@@ -50,10 +66,10 @@ class DistroLifecycleSync
     entries.transform_keys(&:downcase)
   end
 
-  def sync_read_only_registries(errors, tracked)
+  def sync_read_only_registries(errors, managed_ids)
     entries = read_only_entries
     configured = Registry.where('LOWER(name) IN (?)', entries.keys)
-    conflict = configured.where.not(version: nil).where('LOWER(ecosystem) IN (?)', tracked).pick(:name)
+    conflict = configured.where(id: managed_ids).pick(:name)
     raise "Distribution feed already manages #{conflict}" if conflict
 
     published = Registry.where("metadata -> 'lifecycle' ->> 'status' = 'read_only'")
