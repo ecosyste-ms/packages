@@ -43,7 +43,8 @@ module Ecosystem
 
     def collection_names(collection)
       response = get_json("#{@registry_url}/api/v2/collection/#{collection}?page=1&per_page=100")
-      Array(response['hits']).filter_map { |hit| hit['app_id'] }
+      return [] unless response.is_a?(Hash) && response['hits'].is_a?(Array)
+      response['hits'].filter_map { |hit| hit['app_id'] if hit.is_a?(Hash) && hit['app_id'].is_a?(String) }
     rescue Faraday::Error, Oj::ParseError
       []
     end
@@ -51,10 +52,22 @@ module Ecosystem
     def fetch_package_metadata_uncached(name)
       app = get_json("#{@registry_url}/api/v2/appstream/#{name}")
       return nil if app.nil? || app['id'].blank?
-      app['stats'] = get_json("#{@registry_url}/api/v2/stats/#{name}") rescue {}
+      app['stats'] = fetch_stats(name)
       app
     rescue
       nil
+    end
+
+    def fetch_stats(name)
+      body = get_raw_no_exception("#{@registry_url}/api/v2/stats/#{name}")
+      stats = Oj.load(body) if body.present?
+      stats.is_a?(Hash) ? stats : {}
+    rescue Faraday::Error, Oj::ParseError
+      {}
+    end
+
+    def merge_existing_metadata(existing, metadata)
+      existing.slice('installs_last_month').merge(metadata)
     end
 
     def map_package_metadata(app)
@@ -64,7 +77,7 @@ module Ecosystem
       flathub_metadata = app['metadata'] || {}
       bundle = app['bundle'] || {}
 
-      {
+      attributes = {
         name: app['id'],
         description: app['summary'].presence || strip_html(app['description'])&.truncate(500),
         homepage: urls['homepage'],
@@ -72,8 +85,6 @@ module Ecosystem
         repository_url: repo_fallback(urls['vcs_browser'], urls['homepage']),
         keywords_array: Array(app['categories']) + Array(app['keywords']),
         namespace: app['developer_name'],
-        downloads: app.dig('stats', 'installs_total'),
-        downloads_period: 'total',
         releases: app['releases'],
         metadata: {
           display_name: app['name'],
@@ -88,6 +99,9 @@ module Ecosystem
           installs_last_month: app.dig('stats', 'installs_last_month'),
         }.compact
       }
+      total = app.dig('stats', 'installs_total')
+      attributes.merge!(downloads: total, downloads_period: 'total') unless total.nil?
+      attributes
     end
 
     def versions_metadata(pkg_metadata, existing_version_numbers = [])
@@ -105,26 +119,24 @@ module Ecosystem
       end.compact
     end
 
-    def dependencies_metadata(_name, version, mapped_package)
-      return [] unless version == mapped_package[:releases]&.first&.dig('version')
+    def after_package_synced(package)
+      version = package.latest_version
+      return unless version
 
-      runtime = mapped_package.dig(:metadata, :runtime)
-      sdk = mapped_package.dig(:metadata, :sdk)
-
-      deps = []
-      deps << runtime_dependency(runtime, 'runtime') if runtime.present?
-      deps << runtime_dependency(sdk, 'build') if sdk.present?
-      deps
+      version.with_lock do
+        sync_dependency(version, 'runtime', package.metadata['runtime'])
+        sync_dependency(version, 'build', package.metadata['sdk'])
+      end
     end
 
-    def runtime_dependency(ref, kind)
+    def sync_dependency(version, kind, ref)
+      dependencies = version.dependencies.where(kind: kind, ecosystem: 'flathub')
+      return dependencies.delete_all if ref.blank?
+
       name, _arch, branch = ref.split('/')
-      {
-        package_name: name,
-        requirements: branch.presence || '*',
-        kind: kind,
-        ecosystem: 'flathub',
-      }
+      dependency = dependencies.first_or_initialize
+      dependency.package_id = nil if dependency.package_name != name
+      dependency.update!(package_name: name, requirements: branch.presence || '*')
     end
 
     def strip_html(str)

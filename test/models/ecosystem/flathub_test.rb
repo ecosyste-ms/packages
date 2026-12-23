@@ -110,30 +110,60 @@ class FlathubTest < ActiveSupport::TestCase
     assert_equal 'https://www.gimp.org/release/3.2.4/', versions_metadata.first[:metadata][:url]
   end
 
-  test 'dependencies_metadata for latest version' do
-    stub_request(:get, "https://flathub.org/api/v2/appstream/org.gimp.GIMP")
-      .to_return({ status: 200, body: file_fixture('flathub/org.gimp.GIMP') })
-    stub_request(:get, "https://flathub.org/api/v2/stats/org.gimp.GIMP")
-      .to_return({ status: 200, body: file_fixture('flathub/stats_org.gimp.GIMP') })
-    package_metadata = @ecosystem.package_metadata('org.gimp.GIMP')
-    deps = @ecosystem.dependencies_metadata('org.gimp.GIMP', '3.2.4', package_metadata)
+  test 'registry still imports new apps when the updates response is malformed' do
+    stub_request(:get, "https://flathub.org/api/v2/collection/recently-updated?page=1&per_page=100")
+      .to_return(body: '[]')
+    stub_request(:get, "https://flathub.org/api/v2/collection/recently-added?page=1&per_page=100")
+      .to_return(body: '{"hits":[null,{"app_id":"org.gimp.GIMP"}]}')
 
-    assert_equal 2, deps.length
-    runtime = deps.find { |d| d[:kind] == 'runtime' }
-    assert_equal 'org.gnome.Platform', runtime[:package_name]
-    assert_equal '50', runtime[:requirements]
-    assert_equal 'flathub', runtime[:ecosystem]
-    sdk = deps.find { |d| d[:kind] == 'build' }
-    assert_equal 'org.gnome.Sdk', sdk[:package_name]
+    assert_equal ['org.gimp.GIMP'], @registry.recently_updated_package_names
   end
 
-  test 'dependencies_metadata for older version is empty' do
-    stub_request(:get, "https://flathub.org/api/v2/appstream/org.gimp.GIMP")
-      .to_return({ status: 200, body: file_fixture('flathub/org.gimp.GIMP') })
-    stub_request(:get, "https://flathub.org/api/v2/stats/org.gimp.GIMP")
-      .to_return({ status: 200, body: file_fixture('flathub/stats_org.gimp.GIMP') })
-    package_metadata = @ecosystem.package_metadata('org.gimp.GIMP')
-    assert_equal [], @ecosystem.dependencies_metadata('org.gimp.GIMP', '3.2.2', package_metadata)
+  def sync_gimp(app)
+    @registry.save! if @registry.new_record?
+    stub_request(:get, "https://flathub.org/api/v2/appstream/org.gimp.GIMP").to_return(body: app.to_json)
+    stub_request(:head, "https://flathub.org/api/v2/appstream/org.gimp.GIMP").to_return(status: 200)
+    Registry.find(@registry.id).sync_package('org.gimp.GIMP', force: true)
+    @registry.packages.find_by!(name: 'org.gimp.GIMP')
+  end
+
+  test 'a stats timeout preserves install counts while app metadata updates' do
+    app = JSON.parse(file_fixture('flathub/org.gimp.GIMP').read)
+    stats = "https://flathub.org/api/v2/stats/org.gimp.GIMP"
+    stub_request(:get, stats).to_return(body: file_fixture('flathub/stats_org.gimp.GIMP'))
+    sync_gimp(app)
+
+    stub_request(:get, stats).to_timeout
+    package = sync_gimp(app.merge('summary' => 'Updated description'))
+    assert_equal 'Updated description', package.description
+    assert_equal 3534790, package.downloads
+    assert_equal 'total', package.downloads_period
+    assert_equal 72565, package.metadata['installs_last_month']
+
+    stub_request(:get, stats).to_return(body: '{"installs_total":0,"installs_last_month":0}')
+    assert_equal 0, sync_gimp(app).downloads
+  end
+
+  test 'resync refreshes the runtime and SDK on the latest release without a new version' do
+    app = JSON.parse(file_fixture('flathub/org.gimp.GIMP').read)
+    stub_request(:get, "https://flathub.org/api/v2/stats/org.gimp.GIMP").to_return(status: 503)
+    package = sync_gimp(app)
+    latest = package.latest_version
+    assert_equal '3.2.4', latest.number
+    assert_empty package.versions.find_by!(number: '3.2.2').dependencies
+    assert_equal [['build', 'org.gnome.Sdk', '50'], ['runtime', 'org.gnome.Platform', '50']],
+                 latest.dependencies.order(:kind).pluck(:kind, :package_name, :requirements)
+
+    app['bundle']['runtime'] = 'org.gnome.Platform/x86_64/51'
+    app['bundle']['sdk'] = 'org.gnome.Sdk/x86_64/51'
+    app['releases'].reverse!
+    sync_gimp(app)
+    assert_equal [['build', '51', 'flathub'], ['runtime', '51', 'flathub']],
+                 latest.reload.dependencies.order(:kind).pluck(:kind, :requirements, :ecosystem)
+
+    app['bundle'].delete('sdk')
+    sync_gimp(app)
+    assert_equal ['runtime'], latest.reload.dependencies.pluck(:kind)
   end
 
   test 'has_dependent_repos' do
