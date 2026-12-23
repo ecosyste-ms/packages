@@ -1,7 +1,11 @@
 class Registry < ApplicationRecord
+  class ConcurrentPackageSync < StandardError; end
+
   validates_presence_of :name, :url, :ecosystem
 
   validates_uniqueness_of :name, :url
+
+  validate :rate_limit_must_be_positive
 
   has_many :packages
   has_many :versions
@@ -9,7 +13,83 @@ class Registry < ApplicationRecord
   has_many :registry_growth_stats
 
   scope :not_docker, -> { where.not(ecosystem: 'docker') }
-  scope :frequently_synced, -> { where.not(ecosystem: ['docker', 'cocoapods', 'bower']) }
+  scope :frequently_synced, -> { where.not(ecosystem: ['docker', 'cocoapods', 'bower', 'deno']) }
+
+  THROTTLE_CACHE_TTL = 60
+
+  # Merges seeded metadata so values computed at runtime, like funded_packages_count, survive a re-seed.
+  def self.seed(data)
+    registry = find_or_initialize_by(url: data[:url])
+    registry.with_lock do
+      registry.metadata = registry.metadata.to_h.merge(data[:metadata].to_h.stringify_keys)
+      registry.assign_attributes(data.except(:metadata))
+      registry.save
+    end
+    registry
+  end
+
+  def self.throttle_cache
+    if @throttle_cache.nil? || Process.clock_gettime(Process::CLOCK_MONOTONIC) > @throttle_cache_expires_at
+      @throttle_cache = pluck(:id, :url, :metadata).each_with_object({}) do |(id, url, meta), h|
+        limit = meta.is_a?(Hash) ? meta['rate_limit'] : nil
+        h[id] = { host: extract_host(url), rate_limit: (limit.to_f if limit) }
+      end
+      @throttle_cache_expires_at = Process.clock_gettime(Process::CLOCK_MONOTONIC) + THROTTLE_CACHE_TTL
+    end
+    @throttle_cache
+  end
+
+  def self.extract_host(url)
+    uri = Addressable::URI.heuristic_parse(url)
+    uri&.host.presence || url
+  rescue Addressable::URI::InvalidURIError
+    url
+  end
+
+  def self.reset_throttle_cache
+    @throttle_cache = nil
+  end
+
+  def self.host_for(id)
+    throttle_cache.dig(id, :host)
+  end
+
+  def self.rate_limit_for(id)
+    throttle_cache.dig(id, :rate_limit)
+  end
+
+  def self.throttle_limit_for(id)
+    rl = rate_limit_for(id)
+    return nil if rl.nil?
+    rl >= 1 ? rl.round : 1
+  end
+
+  def self.throttle_period_for(id)
+    rl = rate_limit_for(id)
+    return 1 if rl.nil? || rl >= 1
+    (1.0 / rl).ceil
+  end
+
+  def self.throttled_ids
+    throttle_cache.select { |_, v| v[:rate_limit] }.keys
+  end
+
+  def rate_limit
+    metadata && metadata['rate_limit']
+  end
+
+  def sync_budget(period)
+    rate_limit ? (rate_limit * period.to_i).floor : nil
+  end
+
+  def rate_limit=(value)
+    self.metadata = (metadata || {}).merge('rate_limit' => value).compact
+  end
+
+  def rate_limit_must_be_positive
+    return if rate_limit.nil?
+    errors.add(:rate_limit, 'must be a positive number') unless rate_limit.is_a?(Numeric) && rate_limit > 0
+  end
 
   def self.find_by_name!(name)
     name = 'cocoapods.org' if name == 'cocoapod.org'
@@ -21,19 +101,32 @@ class Registry < ApplicationRecord
   end
 
   def self.sync_all_recently_updated_packages_async
-    frequently_synced.each(&:sync_recently_updated_packages_async)
+    frequently_synced.each do |registry|
+      registry.sync_recently_updated_packages_async
+    rescue => error
+      Rails.logger.error("Recent package sync failed for #{registry.name}: #{error.class}: #{error.message}")
+    end
+  end
+
+  def self.each_sync_registry
+    frequently_synced.find_each(batch_size: 1) do |registry|
+      yield registry
+    rescue => error
+      raise unless registry.ecosystem == 'rpm'
+      Rails.logger.error("Package sync failed for #{registry.name}: #{error.class}: #{error.message}")
+    end
   end
 
   def self.sync_all_packages
-    frequently_synced.each(&:sync_all_packages)
+    each_sync_registry(&:sync_all_packages)
   end
 
   def self.sync_all_packages_async
-    frequently_synced.each(&:sync_all_packages_async)
+    each_sync_registry(&:sync_all_packages_async)
   end
 
   def self.sync_all_missing_packages_async
-    frequently_synced.each do |registry|
+    each_sync_registry do |registry|
       registry.sync_missing_packages_async
       GC.start
     end
@@ -47,8 +140,19 @@ class Registry < ApplicationRecord
     Registry.all.select(&:sync_in_batches?)
   end
 
-  def self.sync_in_batches_outdated
-    Registry.sync_in_batches.each{|r| r.packages.active.outdated.limit(1000).each(&:sync_async)};nil
+  def self.sync_in_batches_outdated(&lock_owned)
+    frequently_synced.find_each(batch_size: 1) do |registry|
+      break if lock_owned && !lock_owned.call
+      next unless registry.sync_in_batches?
+
+      # An obsolete name can stay outdated across runs when it disappears from an index.
+      names = registry.packages.active.outdated.order('RANDOM()').limit(1000).pluck(:name)
+      next if names.empty?
+      registry.ecosystem_instance.prepare_batch_sync
+      registry.sync_packages(names, &lock_owned)
+    rescue => error
+      Rails.logger.error("Outdated package sync failed for #{registry.name}: #{error.class}: #{error.message}")
+    end
   end
 
   def to_param
@@ -56,6 +160,7 @@ class Registry < ApplicationRecord
   end
 
   def to_s
+    return name if ecosystem == 'rpm'
     if version.present?
       "#{ecosystem} #{version}"
     else
@@ -68,7 +173,9 @@ class Registry < ApplicationRecord
   end
 
   def recently_updated_package_names
-    ecosystem_instance.recently_updated_package_names.first(100).to_a
+    names = ecosystem_instance.recently_updated_package_names
+    limit = ecosystem_instance.recently_updated_package_names_limit
+    (limit ? names.first(limit) : names).to_a
   end
 
   def recently_updated_package_names_excluding_recently_synced
@@ -91,19 +198,40 @@ class Registry < ApplicationRecord
     packages.pluck(:name)
   end
 
+  MISSING_PACKAGE_NAMES_LIMIT = 5_000
+
   def missing_package_names
+    coverage = ImportCoverage.for(self)
     all_names = all_package_names
     all_names = all_names.keys if all_names.is_a?(Hash)
     all_names = Array(all_names)
-    return [] if all_names.empty?
+    all_names = all_names.compact_blank.uniq if coverage
+    if all_names.empty?
+      coverage&.record('failed')
+      return []
+    end
 
     missing = []
+    scanned = 0
     all_names.each_slice(10_000) do |batch|
-      existing_in_batch = packages.where(name: batch).pluck(:name).to_set
+      scanned += batch.length
+      existing_in_batch = if coverage
+                            coverage.existing_names(batch)
+                          else
+                            packages.where(name: batch).pluck(:name).to_set
+                          end
       missing.concat(batch.reject { |name| existing_in_batch.include?(name) })
+      break if missing.length >= MISSING_PACKAGE_NAMES_LIMIT
+    end
+    coverage&.finish(all_names.length, scanned)
+    if missing.length >= MISSING_PACKAGE_NAMES_LIMIT
+      more = scanned < all_names.length ? '+' : ''
+      Rails.logger.warn("missing_package_names for #{name} (#{ecosystem}) found #{missing.length}#{more} names; capping at #{MISSING_PACKAGE_NAMES_LIMIT}")
+      missing = missing.first(MISSING_PACKAGE_NAMES_LIMIT)
     end
     missing
   rescue => e
+    coverage&.record('failed')
     Rails.logger.error("Error in missing_package_names for registry #{id} (#{ecosystem}): #{e.message}")
     []
   end
@@ -113,11 +241,20 @@ class Registry < ApplicationRecord
   end
 
   def sync_missing_packages
-    sync_packages(missing_package_names)
+    names = missing_package_names
+    sync_packages(names)
+    if names.any? && ecosystem_instance.is_a?(Ecosystem::Rpm)
+      remaining = missing_package_names & names
+      if remaining.any?
+        Rails.logger.warn("RPM sync for #{name} left #{remaining.size} unfinished (#{remaining.first(5).join(', ')})")
+      end
+      update_extra_counts
+    end
+    names
   end
 
   def sync_recently_updated_packages
-    sync_packages(recently_updated_package_names_excluding_recently_synced)
+    sync_packages(recently_updated_package_names_excluding_recently_synced, force: true)
   end
 
   def sync_all_packages_async
@@ -125,17 +262,33 @@ class Registry < ApplicationRecord
   end
 
   def sync_missing_packages_async
-    sync_in_batches? ? sync_missing_packages : sync_packages_async(missing_package_names)
+    if ecosystem_instance.sync_missing_packages_incrementally?
+      return ecosystem_instance.sync_missing_packages_async
+    end
+
+    sync_in_batches? ? sync_missing_packages : sync_packages_async(missing_package_names, period: 1.hour)
   end
 
-  def sync_recently_updated_packages_async
-    sync_in_batches? ? sync_recently_updated_packages : sync_packages_async(recently_updated_package_names_excluding_recently_synced)
+  def sync_recently_updated_packages_async(period: 15.minutes)
+    return if sync_in_batches?
+    if ecosystem_instance.sync_recent_packages_incrementally?
+      return ecosystem_instance.sync_recently_updated_packages_async(period: period)
+    end
+    names = Array(recently_updated_package_names).compact.map(&:to_s).uniq
+    budget = sync_budget(period)
+    names = names.first(budget) if budget
+    recent_syncs = packages.where(name: names).where('last_synced_at > ?', 10.minutes.ago).pluck(:name, :last_synced_at)
+    recent_syncs.each do |name, last_synced_at|
+      SyncPackageWorker.perform_at(last_synced_at + 10.minutes, id, name, true)
+    end
+    sync_packages_async(names - recent_syncs.map(&:first), period: period, force: true)
   end
 
-  def sync_packages(package_names)
+  def sync_packages(package_names, force: false)
     package_names.each_with_index do |name, index|
+      break if block_given? && !yield
       begin
-        sync_package(name)
+        sync_package(name, force: force)
 
         # Force garbage collection every 100 packages for system package managers
         # to prevent memory buildup from memoized package indexes
@@ -150,104 +303,188 @@ class Registry < ApplicationRecord
     end
   end
 
-  def sync_packages_async(package_names)
-    package_names.each_slice(1_000) do |batch|
-      SyncPackageWorker.perform_bulk(batch.map{|name| [id, name]})
+  # Queues every name, one sync budget's worth per period, instead of dropping what exceeds the budget.
+  def sync_packages_spread_async(package_names, period: 15.minutes)
+    budget = sync_budget(period)
+    return sync_packages_async(package_names, period: period) unless budget
+    package_names.each_slice(budget).with_index do |slice, index|
+      slice.each_slice(1_000) do |batch|
+        SyncPackageWorker.set(wait: index * period).perform_bulk(batch.map { |name| [id, name] })
+      end
     end
   end
 
-  def sync_package(name, force: false)
+  def sync_packages_async(package_names, period: 15.minutes, force: false)
+    budget = sync_budget(period)
+    package_names = package_names.first(budget) if budget
+    package_names.each_slice(1_000) do |batch|
+      SyncPackageWorker.perform_bulk(batch.map{|name| force ? [id, name, true] : [id, name]})
+    end
+  end
+
+  def with_package_metadata_lock(package, &block)
+    # Debian and Ubuntu workers update upstream fields in the same JSON column.
+    return yield unless package.persisted? && ecosystem_instance.is_a?(Ecosystem::Deb)
+
+    package.with_lock(&block)
+  end
+
+  def sync_package(name, force: false, version: nil, maintenance: false)
+    if maintenance
+      raise ArgumentError, 'Maintenance sync is only supported for Packagist' unless ecosystem_instance.is_a?(Ecosystem::Packagist)
+      existing_package = packages.find_by!(name: name)
+    end
+    # A trailing slash is allowed here because some ecosystems resolve it to the canonical name.
+    if new_url_unsafe_name?(name, Package::URL_UNSAFE_CHARACTERS)
+      logger.error "Failed to sync #{name.inspect}: name contains characters that are unsafe in a URL"
+      return false
+    end
     logger.info "Syncing #{name}"
-    package_metadata = ecosystem_instance.package_metadata(name)
+    package_metadata = if version
+                         ecosystem_instance.package_metadata(name, version: version)
+                       else
+                         ecosystem_instance.package_metadata(name)
+                       end
     unless package_metadata
       logger.error "Failed to sync #{name}: package_metadata returned nil or false"
-      return false
+      return ecosystem_instance.handle_missing_package(name, package_id: existing_package.id) if maintenance
+      return ecosystem_instance.handle_missing_package(name)
     end
     if package_metadata[:name].blank?
       logger.error "Failed to sync #{name}: package_metadata returned blank name"
       return false
     end
+    if new_url_unsafe_name?(package_metadata[:name])
+      logger.error "Failed to sync #{name}: package_metadata returned a name that is unsafe in a URL"
+      return false
+    end
     package_metadata[:ecosystem] = ecosystem.downcase
+    if maintenance && !package_metadata[:name].casecmp?(name)
+      raise 'Packagist maintenance sync returned a different package name'
+    end
+    package_metadata[:packagist_package_id] = existing_package.id if maintenance
 
-    # clean up incorrectly named package records
-    unless sync_in_batches?
-      if package_metadata[:name] != name
-        # example: request 'aracnid_utils' from pypi but get 'aracnid-utils' back
+    package = ecosystem_instance.with_package_sync_lock(package_metadata) do
+      if ecosystem_instance.is_a?(Ecosystem::Huggingface)
+        package = ecosystem_instance.package_for_sync(name, package_metadata)
+        unless package
+          logger.warn "Skipping ambiguous Hugging Face sync for #{name} as #{package_metadata[:name]}"
+          return false
+        end
+      elsif !sync_in_batches? && !maintenance && package_metadata[:name] != name
         packages.find_by_name(name).try(:destroy)
       end
-    end
 
-    package = packages.find_or_initialize_by(name: package_metadata[:name])
-
-    if !force && package.last_synced_at && package.last_synced_at > 1.day.ago
-      unless sync_in_batches?
-        # if recently synced, schedule for syncing 1 day later
-        delay = (package.last_synced_at + 1.day) - Time.now
-        SyncPackageWorker.perform_in(delay, id, name)
+      normalized_name = ecosystem_class.normalized_package_name(package_metadata[:name])
+      package = existing_package if maintenance
+      package = packages.find_by_normalized_name(package_metadata[:name], normalized_name: normalized_name) if normalized_name
+      if normalized_name && package.nil? && packages.where("metadata->>'normalized_name' = ?", normalized_name).exists?
+        logger.error "Failed to sync #{name}: ambiguous normalized package name"
+        return false
       end
-      return
-    end
+      package ||= packages.find_or_initialize_by(name: package_metadata[:name])
 
-    package.assign_attributes(package_metadata.except(:name, :releases, :versions, :version, :dependencies, :properties, :page, :time, :download_stats, :tags_url))
-
-    update_repo_metadata_after_save = package.changed?
-
-    package.save!
-
-    package.update_repo_metadata_async if update_repo_metadata_after_save
-
-    new_versions = []
-    existing_version_numbers = package.versions.pluck('number')
-
-    versions_metadata = ecosystem_instance.versions_metadata(package_metadata, existing_version_numbers)
-
-    versions_metadata.each do |version|
-      new_versions << version.merge(package_id: package.id, registry_id: id, created_at: Time.now, updated_at: Time.now) unless existing_version_numbers.find { |v| v == version.with_indifferent_access[:number].to_s && version.with_indifferent_access[:status].nil? }
-    end
-
-    if new_versions.any?
-      new_versions.uniq! { |v| v.with_indifferent_access[:number].to_s }
-
-      new_versions.each_slice(100) do |s|
-        Version.upsert_all(s, unique_by: [:package_id, :number])
+      restoring = package.status == 'removed' && ecosystem_instance.is_a?(Ecosystem::Deb)
+      if !force && !restoring && !package.will_save_change_to_name? && package.next_sync_at && package.next_sync_at > Time.current
+        unless sync_in_batches?
+          SyncPackageWorker.perform_at(package.next_sync_at, id, name)
+        end
+        return
       end
-      
-      all_deps = []
-      all_versions = package.versions
 
-      # Find versions without dependencies using a single efficient LEFT JOIN query
-      # This avoids both N+1 queries and large IN clauses on the dependencies table
-      version_ids_without_dependencies = package.versions
-        .left_joins(:dependencies)
-        .where(dependencies: { id: nil })
-        .pluck(:id)
-        .to_set
+      new_package = package.new_record?
+      update_repo_metadata_after_save = with_package_metadata_lock(package) do
+        previous_repository_url = package.repository_or_homepage_url if maintenance
+        existing_metadata = package.metadata if package.persisted?
+        package.assign_attributes(package_metadata.except(:name, :releases, :versions, :version, :dependencies, :properties, :page, :time, :download_stats, :tags_url, :releases_url, :packagist_malware_constraint, :packagist_package_id))
+        # merged on the package only, so package_metadata keeps the keys versions_metadata and dependencies_metadata read
+        if existing_metadata && package_metadata.key?(:metadata)
+          package.metadata = ecosystem_instance.merge_existing_metadata(existing_metadata, package.metadata)
+        end
+        if maintenance && previous_repository_url != package.repository_or_homepage_url
+          package.assign_attributes(repo_metadata: {}, repo_metadata_updated_at: nil, issue_metadata: nil)
+        end
 
-      all_versions.each do |version|
-        next unless version_ids_without_dependencies.include?(version.id)
+        changed = package.changed?
+        package.save!
+        changed
+      rescue ActiveRecord::RecordNotUnique => error
+        raise unless new_package && error.message.include?('index_packages_on_registry_id_and_name')
+        raise ConcurrentPackageSync, "#{self.name} package #{package.name} was created by another sync"
+      end
 
-        deps = begin
-                ecosystem_instance.dependencies_metadata(name, version.number, package_metadata)
-              rescue StandardError
-                []
-              end
-        next unless deps&.any?
+      ecosystem_instance.after_package_sync do
+        package.emit_new_package_event if new_package && !maintenance
+        package.update_repo_metadata_async if update_repo_metadata_after_save && !maintenance
+      end
 
-        all_deps << deps.map do |dep|
-          dep.merge(version_id: version.id)
+      new_versions = []
+      existing_version_numbers = package.versions.pluck('number')
+
+      versions_metadata = ecosystem_instance.versions_metadata(package_metadata, existing_version_numbers)
+      ecosystem_instance.update_existing_versions(package, versions_metadata)
+
+      versions_metadata.each do |version|
+        new_versions << version.merge(package_id: package.id, registry_id: id, created_at: Time.now, updated_at: Time.now) unless existing_version_numbers.find { |v| v == version.with_indifferent_access[:number].to_s && version.with_indifferent_access[:status].nil? }
+      end
+
+      if new_versions.any?
+        new_versions.uniq! { |v| v.with_indifferent_access[:number].to_s }
+
+        new_versions.each_slice(100) do |s|
+          Version.upsert_all(s, unique_by: [:package_id, :number], update_only: s.first.keys.map(&:to_s) - %w[package_id number created_at])
+        end
+
+        if !maintenance && LiveEvent.enabled?
+          new_numbers = new_versions.map { |v| v.with_indifferent_access[:number].to_s } - existing_version_numbers
+          ecosystem_instance.after_package_sync do
+            package.emit_new_version_events(package.versions.where(number: new_numbers).to_a) if new_numbers.any?
+          end
+        end
+
+        all_deps = []
+        all_versions = package.versions
+
+        # Find versions without dependencies using a single efficient LEFT JOIN query
+        # This avoids both N+1 queries and large IN clauses on the dependencies table
+        version_ids_without_dependencies = package.versions
+          .left_joins(:dependencies)
+          .where(dependencies: { id: nil })
+          .pluck(:id)
+          .to_set
+
+        all_versions.each do |version|
+          next unless version_ids_without_dependencies.include?(version.id)
+
+          deps = begin
+                  ecosystem_instance.dependencies_metadata(name, version.number, package_metadata)
+                rescue StandardError
+                  []
+                end
+          next unless deps&.any?
+
+          all_deps << deps.map do |dep|
+            dep.merge(version_id: version.id)
+          end
+        end
+
+        all_deps.flatten.each_slice(100) do |s|
+          # TODO upsert dependencies instead
+          Dependency.insert_all(s)
         end
       end
-      
-      all_deps.flatten.each_slice(100) do |s|
-        # TODO upsert dependencies instead
-        Dependency.insert_all(s) 
-      end
-    end
 
-    package.update(versions_count: package.versions.count, last_synced_at: Time.zone.now)
-    package.update_details
+      package.status = 'active' if restoring
+      package.update(versions_count: package.versions.count, last_synced_at: Time.zone.now)
+      package.update_details
+      package
+    end
+    return package if maintenance
+
+    ecosystem_instance.update_dependency_links(package)
+    ecosystem_instance.after_package_synced(package)
     package.update_dependent_repos_count_async if ecosystem_instance.has_dependent_repos?
-    if ecosystem_class.instance_methods(false).include? :maintainers_metadata
+    if maintainers_supported?
       if ecosystem_instance.sync_maintainers_inline?
         sync_maintainers(package)
       else
@@ -255,10 +492,15 @@ class Registry < ApplicationRecord
       end
     end
 
-    package.check_status unless sync_in_batches?
+    package.check_status unless sync_in_batches? || ecosystem_instance.is_a?(Ecosystem::Packagist)
 
     # package.update_integrities_async
     return package
+  end
+
+  # Existing packages keep syncing whatever their name.
+  def new_url_unsafe_name?(name, pattern = Package::URL_UNSAFE_NAME)
+    name.to_s.match?(pattern) && !packages.exists?(name: name.to_s)
   end
 
   def sync_package_async(name)
@@ -291,21 +533,60 @@ class Registry < ApplicationRecord
   end
 
   def top_percentage_for_json(package, json_field)
-    return nil if package.repo_metadata.nil? || package.repo_metadata[json_field].nil?
-    Rails.cache.fetch("top_percentage_for_json/#{id}/#{json_field}/#{package.repo_metadata[json_field]}", expires_in: 1.day) do
-      packages.active.where("(repo_metadata ->> '#{json_field}')::text::integer > ?", package.repo_metadata[json_field]).count.to_f / packages_count * 100
+    value = package.repo_metadata&.dig(json_field)
+    return if value.nil? || (json_field == 'forks_count' && value.to_s == '-1')
+
+    Rails.cache.fetch("top_percentage_for_json/#{id}/#{json_field}/#{value}", expires_in: 1.day) do
+      packages.active.where("(repo_metadata ->> '#{json_field}')::text::integer > ?", value).count.to_f / packages_count * 100
     end
+  end
+
+  RANKINGS_BATCH_SIZE = 1000
+
+  # Re-ranks every package in one pass with the same rules as Package#load_rankings.
+  # Each field counts active packages with a strictly greater value through a window
+  # function, so the cost is one sort per field rather than a count query per package.
+  # Results go into a temporary table first, so writes run in short batches instead of
+  # holding row locks for a whole registry.
+  def update_rankings(batch_size: RANKINGS_BATCH_SIZE)
+    return 0 if packages_count.zero?
+
+    table = "registry_rankings_#{id.to_i}"
+    connection = self.class.connection
+    connection.execute("DROP TABLE IF EXISTS #{table}")
+    connection.execute(rankings_snapshot_sql(table))
+    connection.execute("CREATE INDEX ON #{table} (id)")
+
+    updated = 0
+    last_id = 0
+    loop do
+      rows = connection.select_all("SELECT * FROM #{table} WHERE id > #{last_id.to_i} ORDER BY id LIMIT #{batch_size.to_i}").to_a
+      break if rows.empty?
+      last_id = rows.last['id'].to_i
+      updated += write_rankings(rows.filter_map { |row| ranking_change(row) })
+    end
+    updated
+  ensure
+    connection.execute("DROP TABLE IF EXISTS #{table}") if table && connection
+  end
+
+  def update_rankings_async
+    UpdateRegistryRankingsWorker.perform_async(id)
   end
 
   def update_extra_counts
     self.active_packages_count = packages.active.count
     self.namespaces_count = packages.where.not(namespace: nil).distinct.count(:namespace)
-    self.metadata['funded_packages_count'] = fetch_funded_packages_count
+    funded = fetch_funded_packages_count
     self.keywords_count = count_keywords
     self.versions_count = packages.sum(:versions_count)
     self.downloads = packages.where(status: 'active').or(packages.where.not(status: ['removed', 'unpublished'])).sum(:downloads)
     self.dependent_repos_count = packages.where(status: 'active').or(packages.where.not(status: ['removed', 'unpublished'])).sum(:dependent_repos_count)
-    save
+    Registry.transaction do
+      current = Registry.lock.where(id: id).pick(:metadata)
+      self.metadata = current.to_h.merge('funded_packages_count' => funded)
+      save
+    end
   end
 
   def fetch_funded_packages_count
@@ -322,16 +603,35 @@ class Registry < ApplicationRecord
   end
 
   def maintainers_supported?
-    ecosystem_class.instance_methods(false).include?(:maintainers_metadata)
+    ecosystem_class.instance_method(:maintainers_metadata).owner != Ecosystem::Base
   end
 
   def sync_maintainers(package)
     maintainers_json = ecosystem_instance.maintainers_metadata(package.name)
     maintainer_records = []
 
-    return unless maintainers_json.present?
+    return unless maintainers_json.present? || (maintainers_json == [] && ecosystem_instance.sync_empty_maintainers?)
+
+    identity_candidates = maintainers_json.flat_map do |maintainer|
+      maintainer.values_at(:uuid, :login).compact.flat_map do |identifier|
+        [identifier.to_s, identifier.to_s.downcase]
+      end
+    end.uniq
+    hidden_identifiers = maintainers.hidden
+                                    .where(uuid: identity_candidates)
+                                    .or(maintainers.hidden.where(login: identity_candidates))
+                                    .pluck(:uuid, :login)
+                                    .flatten
+                                    .compact
+                                    .map(&:downcase)
+                                    .to_set
 
     maintainers_json.each do |maintainer|
+      identifiers = maintainer.values_at(:uuid, :login).compact.flat_map do |identifier|
+        [identifier.to_s, identifier.to_s.downcase]
+      end
+      next if identifiers.any? { |identifier| hidden_identifiers.include?(identifier) }
+
       m = maintainers.find_or_create_by(uuid: maintainer[:uuid])
       m.email = maintainer[:email]
       m.login = maintainer[:login]
@@ -378,6 +678,81 @@ class Registry < ApplicationRecord
     packages.where.not(namespace: nil).group(:namespace).order('COUNT(id) desc').count.to_a.map(&:first)
   end
 
+  def self.declared_repositories(ecosystem)
+    key = Ecosystem::Base.find(ecosystem).declared_repositories_key
+    return [] unless key
+    sql = Package.sanitize_sql_array([
+      "SELECT #{Package.normalized_repository_sql} AS repo, count(DISTINCT packages.namespace) AS namespaces, array_agg(packages.id) AS package_ids " \
+      "FROM packages CROSS JOIN LATERAL json_array_elements_text(packages.metadata->:key) u " \
+      "WHERE packages.registry_id IN (:ids) AND json_typeof(packages.metadata->:key) = 'array' " \
+      "GROUP BY 1 ORDER BY 2 DESC",
+      { ids: where(ecosystem: ecosystem).pluck(:id), key: key }
+    ])
+    Package.connection.select_rows(sql).filter_map do |repo, namespaces, package_ids|
+      next if repo.blank?
+      package_ids = package_ids.is_a?(Array) ? package_ids : package_ids.to_s.delete('{}').split(',')
+      { repo: repo, namespaces: namespaces.to_i, package_ids: package_ids.map(&:to_i) }
+    end
+  end
+
+  # Dependencies of these packages' latest versions that no registry in the ecosystem has.
+  def self.unresolved_dependency_names(ecosystem, package_ids)
+    version_ids = package_ids.each_slice(1_000).flat_map { |ids| Version.where(package_id: ids, latest: true).pluck(:id) }
+    names = version_ids.each_slice(1_000).flat_map do |ids|
+      Dependency.where(version_id: ids, ecosystem: ecosystem).distinct.pluck(:package_name)
+    end.uniq
+    ecosystem_class = Ecosystem::Base.find(ecosystem)
+    names = names.select { |name| ecosystem_class.resolvable_dependency_name?(name) }
+    ids = where(ecosystem: ecosystem).pluck(:id)
+    names - names.each_slice(1_000).flat_map { |batch| Package.where(registry_id: ids, name: batch).pluck(:name) }
+  end
+
+  def self.print_declared_repositories(ecosystem, limit: 50, io: $stdout)
+    registries = where(ecosystem: ecosystem).each_with_object({}) do |registry, h|
+      registry.repository_urls.each { |url| h[Ecosystem::Base.normalize_repository_url(url)] = registry.name }
+    end
+    tracked, untracked = declared_repositories(ecosystem).partition { |row| registries.key?(row[:repo]) }
+
+    io.puts "=== tracked registries ==="
+    io.puts %w[namespaces unresolved registry repo].join("\t")
+    tracked.each do |row|
+      io.puts [row[:namespaces], unresolved_dependency_names(ecosystem, row[:package_ids]).size, registries[row[:repo]], row[:repo]].join("\t")
+    end
+
+    io.puts "=== untracked repositories ==="
+    io.puts %w[namespaces unresolved repo].join("\t")
+    untracked.first(limit).each do |row|
+      io.puts [row[:namespaces], unresolved_dependency_names(ecosystem, row[:package_ids]).size, row[:repo]].join("\t")
+    end
+  end
+
+  def declaring_package_ids
+    key = ecosystem_class.declared_repositories_key
+    return [] unless key
+    Package.where(registry_id: Registry.where(ecosystem: ecosystem).select(:id)).declaring_repository(key, repository_urls).pluck(:id)
+  end
+
+  def dependent_repo_source
+    return "rubygems.org" if ecosystem.casecmp?("rubygems") && name == "gem.coop"
+
+    name
+  end
+
+  # Other URLs that serve this registry's packages, such as Central's repo1 and repo.maven.apache.org.
+  def repository_urls
+    [url] + Array(metadata.to_h['aliases'])
+  end
+
+  def declared_dependency_names
+    self.class.unresolved_dependency_names(ecosystem, declaring_package_ids)
+  end
+
+  def sync_declared_dependency_packages
+    names = declared_dependency_names
+    sync_packages_spread_async(names) if names.any?
+    names
+  end
+
   def sync_missing_namespace_packages
     @existing_package_names = existing_package_names
     namespaces.each do |namespace|
@@ -388,15 +763,15 @@ class Registry < ApplicationRecord
         missing_names = Array(names) - @existing_package_names
         puts "Syncing #{missing_names.count} missing packages for #{namespace}"
         sync_packages_async(missing_names)
-      rescue
-        puts "Error syncing missing packages for #{namespace}"
+      rescue => e
+        puts "Error syncing missing packages for #{namespace}: #{e.class} #{e.message}"
       end
     end
   end 
 
   def keywords
     Rails.cache.fetch("registries_keywords/#{id}", expires_in: 1.week) do
-      result = Package.connection.select_rows("SELECT keywords, COUNT(keywords) AS keywords_count FROM (SELECT id, registry_id, unnest(keywords) AS keywords FROM packages WHERE registry_id = #{id} AND status IS NULL) AS foo GROUP BY keywords ORDER BY keywords_count DESC, keywords ASC LIMIT 50000;")
+      result = Package.connection.select_rows("SELECT keywords, COUNT(keywords) AS keywords_count FROM (SELECT id, registry_id, unnest(keywords) AS keywords FROM packages WHERE registry_id = #{id} AND status = 'active') AS foo GROUP BY keywords ORDER BY keywords_count DESC, keywords ASC LIMIT 50000;")
       result || []
     end
   end
@@ -439,11 +814,13 @@ class Registry < ApplicationRecord
     count
   end
 
-  def sync_one_percent_of_packages
-    packages.active.outdated.order('RANDOM()').limit(one_percent_of_packages_count).each(&:sync_async)
+  def sync_one_percent_of_packages(period: 20.minutes)
+    limit = [one_percent_of_packages_count, sync_budget(period)].compact.min
+    packages.active.outdated.order('RANDOM()').limit(limit).each(&:sync_async)
   end
 
   def self.sync_worst_one_percent
+    return if Sidekiq::Queue.new('critical').size > 10_000
     Registry.frequently_synced.sort_by(&:outdated_percentage).last.sync_one_percent_of_packages
   end
 
@@ -591,5 +968,63 @@ class Registry < ApplicationRecord
         Package.where(id: group).update_all(critical: true)
       end
     end
+  end
+
+  private
+
+  # Repo metadata counts are cast the same way as top_percentage_for_json
+  def rankings_snapshot_sql(table)
+    columns = Package::RANKED_FIELDS.map do |field|
+      next "packages.#{field}" unless Package::REPO_METADATA_RANKED_FIELDS.include?(field)
+      value = "(packages.repo_metadata ->> '#{field}')::text::integer"
+      value = "NULLIF(#{value}, -1)" if field == :forks_count
+      "#{value} AS #{field}"
+    end
+    # Active packages up to and including this value, minus the active packages tied at it.
+    # Frame exclusion (EXCLUDE GROUP) would do the same but scales quadratically.
+    counts = Package::RANKED_FIELDS.map do |field|
+      active = "count(*) FILTER (WHERE status = 'active')"
+      "#{active} OVER (ORDER BY #{field} DESC NULLS LAST RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) - " \
+        "#{active} OVER (PARTITION BY #{field}) AS #{field}_above"
+    end
+    <<~SQL
+      CREATE TEMPORARY TABLE #{table} AS
+      SELECT id, rankings::text AS rankings, #{Package::RANKED_FIELDS.join(', ')}, #{counts.join(', ')}
+      FROM (
+        SELECT packages.id, packages.status, packages.rankings, #{columns.join(', ')}
+        FROM packages
+        WHERE packages.registry_id = #{id.to_i}
+      ) ranked
+    SQL
+  end
+
+  # Keys other than the ranked fields, such as underproduction, are kept
+  def ranking_change(row)
+    values = Package::RANKED_FIELDS.index_with { |field| row[field.to_s]&.to_i }
+    rankings = Package::RANKED_FIELDS.index_with do |field|
+      values[field].nil? ? nil : row["#{field}_above"].to_i.to_f / packages_count * 100
+    end
+    existing = begin
+      JSON.parse(row['rankings'].presence || '{}')
+    rescue JSON::ParserError
+      {}
+    end
+    existing = {} unless existing.is_a?(Hash)
+    merged = existing.merge(Package.with_average_ranking(rankings, values).stringify_keys)
+    [row['id'].to_i, merged] unless merged == existing
+  end
+
+  def write_rankings(changes)
+    return 0 if changes.empty?
+
+    connection = self.class.connection
+    values = changes.map { |package_id, rankings| "(#{package_id.to_i}, #{connection.quote(rankings.to_json)})" }
+    connection.exec_update(<<~SQL)
+      UPDATE packages
+      SET rankings = changes.rankings::json, updated_at = #{connection.quote(Time.current)}
+      FROM (VALUES #{values.join(', ')}) AS changes(id, rankings)
+      WHERE packages.id = changes.id
+    SQL
+    changes.length
   end
 end

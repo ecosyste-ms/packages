@@ -3,6 +3,16 @@
 module Ecosystem
   class Docker < Base
 
+    def purl_params(package, version = nil)
+      parts = package.name.split('/')
+      {
+        type: purl_type,
+        namespace: parts[0...-1].join('/').presence,
+        name: parts.last,
+        version: version.try(:number).try(:encode, 'iso-8859-1')
+      }
+    end
+
     def registry_url(package, version = nil)
       if version && version['metadata']['images'].present?
         "https://hub.docker.com/layers/#{package.name}/#{version['number']}/images/#{version['metadata']['images'].first['digest']}"
@@ -59,7 +69,7 @@ module Ecosystem
 
     def all_package_names
       official_packages = namespace_package_names('library')
-      community_packages = get_json("https://repos.ecosyste.ms/api/v1/package_names/docker")
+      community_packages = get_json_array("https://repos.ecosyste.ms/api/v1/package_names/docker")
       (official_packages + community_packages).uniq
     rescue
       []

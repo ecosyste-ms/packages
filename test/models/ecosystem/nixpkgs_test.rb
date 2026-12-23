@@ -14,7 +14,7 @@ class NixpkgsTest < ActiveSupport::TestCase
   end
 
   def stub_packages(packages)
-    Ecosystem::Nixpkgs.class_variable_set(:@@packages_cache, { 'unstable' => packages })
+    Ecosystem::Nixpkgs.class_variable_set(:@@packages_cache, { 'unstable' => { 'packages' => packages } })
   end
 
   test 'registry_url' do
@@ -496,15 +496,43 @@ class NixpkgsTest < ActiveSupport::TestCase
     assert_equal mapped[:metadata][:upstream_purl], 'pkg:pypi/requests'
   end
 
-  test 'map_package_metadata omits upstream info for top-level packages' do
-    raw_metadata = {
+  test 'sync_package preserves declared pname and labels inferred upstream coordinates' do
+    name = 'perl534Packages.DBIxClassCursorCached'
+    stub_packages({
+      name => {
+        'pname' => 'DBIx-Class-Cursor-Cached',
+        'name' => 'DBIx-Class-Cursor-Cached-1.001004',
+        'version' => '1.001004',
+        'system' => 'x86_64-linux',
+        'outputs' => { 'out' => nil },
+        'meta' => {}
+      }
+    })
+    @registry.save!
+
+    2.times do
+      package = Registry.find(@registry.id).sync_package(name, force: true).reload
+
+      assert_equal name, package.name
+      assert_equal 'DBIx-Class-Cursor-Cached', package.metadata['pname']
+      assert_equal 'attribute_path', package.metadata['upstream_inferred_from']
+      assert_equal 'cpan', package.metadata['upstream_ecosystem']
+      assert_equal 'DBIxClassCursorCached', package.metadata['upstream_name']
+      assert_equal 'pkg:cpan/DBIxClassCursorCached', package.metadata['upstream_purl']
+    end
+  end
+
+  test 'package_metadata preserves pname without labelling top-level packages as inferred' do
+    stub_packages('ffmpeg' => {
       'pname' => 'ffmpeg',
       'version' => '7.0',
       'meta' => {}
-    }
+    })
 
-    mapped = @ecosystem.map_package_metadata(raw_metadata, 'ffmpeg')
+    mapped = @ecosystem.package_metadata('ffmpeg')
 
+    assert_equal 'ffmpeg', mapped[:metadata][:pname]
+    refute mapped[:metadata].key?(:upstream_inferred_from)
     refute mapped[:metadata].key?(:upstream_ecosystem)
     refute mapped[:metadata].key?(:upstream_name)
     refute mapped[:metadata].key?(:upstream_purl)
@@ -717,5 +745,55 @@ class NixpkgsTest < ActiveSupport::TestCase
     assert_empty tmp_files, "Temp files should be cleaned up after atomic rename"
 
     FileUtils.rm_f(cache_file)
+  end
+
+  test 'download_and_cache_packages survives concurrent calls in the same process' do
+    json_content = '{"packages":{"test":{"pname":"test","version":"1.0"}}}'
+    compressed = Brotli.deflate(json_content)
+
+    stub_request(:get, "https://channels.nixos.org/nixos-unstable/packages.json.br")
+      .to_return(status: 200, body: compressed)
+
+    cache_dir = Rails.root.join('tmp', 'cache', 'ecosystems', 'nixpkgs')
+    cache_file = cache_dir.join('packages-unstable.json')
+    FileUtils.rm_f(cache_file)
+    FileUtils.rm_f(Dir.glob(cache_dir.join('packages-unstable.json.tmp.*')))
+
+    errors = []
+    threads = 10.times.map do
+      Thread.new do
+        Ecosystem::Nixpkgs.new(@registry).download_and_cache_packages(ttl: 0.seconds)
+      rescue => e
+        errors << e
+      end
+    end
+    threads.each(&:join)
+
+    assert_empty errors, "Concurrent downloads raised: #{errors.map(&:message).uniq.join(', ')}"
+    assert File.exist?(cache_file)
+    assert_equal json_content, File.read(cache_file)
+    assert_empty Dir.glob(cache_dir.join('packages-unstable.json.tmp.*'))
+  ensure
+    FileUtils.rm_f(cache_file)
+  end
+
+  test 'download_and_cache_packages cleans up temp file when rename fails' do
+    json_content = '{"packages":{"test":{"pname":"test","version":"1.0"}}}'
+    compressed = Brotli.deflate(json_content)
+
+    stub_request(:get, "https://channels.nixos.org/nixos-unstable/packages.json.br")
+      .to_return(status: 200, body: compressed)
+
+    cache_dir = Rails.root.join('tmp', 'cache', 'ecosystems', 'nixpkgs')
+    FileUtils.rm_f(Dir.glob(cache_dir.join('packages-unstable.json.tmp.*')))
+    File.stubs(:rename).raises(Errno::ENOENT)
+
+    assert_raises(Errno::ENOENT) do
+      @ecosystem.download_and_cache_packages(ttl: 0.seconds)
+    end
+
+    assert_empty Dir.glob(cache_dir.join('packages-unstable.json.tmp.*'))
+  ensure
+    FileUtils.rm_f(Dir.glob(cache_dir.join('packages-unstable.json.tmp.*')))
   end
 end

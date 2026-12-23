@@ -1,0 +1,26 @@
+#!/usr/bin/env ruby
+require_relative "../lib/clickhouse/repository_counts"
+
+abort "usage: bin/sync-repository-counts CHECKPOINT [MAX_BATCHES]" unless ARGV.size.between?(1, 2)
+STDOUT.sync = true
+connection = Faraday.new(url: ENV.fetch("BUILDER_CLICKHOUSE_URL")) do |http|
+  http.request :authorization, :basic, ENV.fetch("BUILDER_CLICKHOUSE_USER"), ENV.fetch("BUILDER_CLICKHOUSE_PASSWORD")
+  http.headers["X-ClickHouse-Database"] = ENV.fetch("BUILDER_CLICKHOUSE_DATABASE", "dependents")
+  http.options.open_timeout = 5
+  http.options.timeout = 120
+end
+
+PG.connect(ENV.fetch("PEERDB_CATALOG_URL")) do |catalog|
+  catalog.exec("SET default_transaction_read_only = on; SET statement_timeout = '30s'")
+  counts = Clickhouse::RepositoryCounts.new(connection, catalog, ARGV.first,
+    database: ENV.fetch("BACKFILL_CLICKHOUSE_DATABASE", "peerdb"),
+    mirror: ENV.fetch("PEERDB_MIRROR", "packages_to_clickhouse"))
+  source = nil
+  counts.run(limit: ARGV[1] && Integer(ARGV[1]), delay: Float(ENV.fetch("BATCH_DELAY", "0.1"))) do
+    source = PG.connect(ENV.fetch("BACKFILL_DATABASE_URL"))
+    source.exec("SET default_transaction_read_only = on; SET statement_timeout = '30s'")
+    source
+  end
+ensure
+  source&.close
+end

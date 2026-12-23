@@ -1,9 +1,12 @@
 # frozen_string_literal: true
 
+require 'rubygems/package'
+
 module Ecosystem
   class Base
     attr_accessor :registry
     attr_accessor :registry_url
+    attr_reader :incomplete_index, :index_date
 
     def initialize(registry)
       @registry = registry
@@ -14,12 +17,49 @@ module Ecosystem
       false
     end
 
+    def sync_missing_packages_incrementally?
+      false
+    end
+
+    def sync_recent_packages_incrementally?
+      false
+    end
+
+    def recently_updated_package_names_limit
+      100
+    end
+
     def sync_maintainers_inline?
       false
     end
 
+    # For ecosystems whose maintainers_metadata returns [] only when a package has no maintainers.
+    def sync_empty_maintainers?
+      false
+    end
+
+    def sync_subpackages_async(_package)
+    end
+
     def has_dependent_repos?
       true
+    end
+
+    # Package metadata key holding the repository URLs a package declares, for ecosystems that support it.
+    def self.declared_repositories_key
+      nil
+    end
+
+    def self.resolvable_dependency_name?(_name)
+      true
+    end
+
+    def self.normalized_package_name(_name)
+      nil
+    end
+
+    def self.normalize_repository_url(url)
+      url.to_s.strip.downcase.sub(%r{\Ahttps?://}, '').sub(%r{/+\z}, '')
     end
 
     def self.list
@@ -88,21 +128,25 @@ module Ecosystem
         URI.parse(url)
       rescue URI::InvalidURIError => e
         Rails.logger.warn("Invalid URI for package #{package.id} (#{package.name}): #{url} - #{e.message}")
-        return nil
+        return false
       end
 
       connection = Faraday.new(url) do |faraday|
         faraday.use Faraday::FollowRedirects::Middleware
+        faraday.request :instrumentation
         faraday.adapter Faraday.default_adapter
         faraday.options.timeout = 10
         faraday.options.open_timeout = 5
       end
 
       response = connection.head(url)
-      "removed" if [400, 404, 410].include?(response.status)
+      return "removed" if [400, 404, 410].include?(response.status)
+      return nil if response.success?
+
+      false
     rescue => e
       Rails.logger.warn("Error checking status for package #{package.id} (#{package.name}): #{e.message}")
-      nil
+      false
     end
 
     def ecosystem_name(ecosystem)
@@ -113,14 +157,33 @@ module Ecosystem
       []
     end
 
-    def fetch_package_metadata(name)
-      return @last_fetched_metadata if @last_fetched_name == name
-      @last_fetched_name = name
-      @last_fetched_metadata = fetch_package_metadata_uncached(name)
+    def fetch_package_metadata(name, version: nil)
+      cache_key = [name, version]
+      return @last_fetched_metadata if @last_fetched_key == cache_key
+
+      metadata = if version
+                   fetch_package_metadata_for_version(name, version)
+                 else
+                   fetch_package_metadata_uncached(name)
+                 end
+      @last_fetched_key = cache_key
+      @last_fetched_metadata = metadata
     end
 
-    def package_metadata(name)
-      map_package_metadata(fetch_package_metadata(name))
+    def fetch_package_metadata_for_version(name, _version)
+      fetch_package_metadata_uncached(name)
+    end
+
+    def package_metadata(name, version: nil)
+      map_package_metadata(fetch_package_metadata(name, version: version))
+    end
+
+    def handle_missing_package(_name)
+      false
+    end
+
+    def prepare_batch_sync
+      nil
     end
 
     def map_dependencies(deps, kind, optional = false, ecosystem = self.class.name.demodulize.downcase)
@@ -188,8 +251,8 @@ module Ecosystem
 
       # Add repository_url to qualifiers if non-default registry
       # default: true means it's the default registry for that ecosystem
-      # nil or false means it's not the default and should include repository_url
-      if @registry.default != true
+      # nil or false means it's not the default; ecosystems can opt out
+      if @registry.default != true && include_repository_url_in_purl?
         params[:qualifiers] ||= {}
         params[:qualifiers]['repository_url'] = @registry_url
       end
@@ -198,6 +261,10 @@ module Ecosystem
     rescue => e
       # invalid encoding or other errors
       nil
+    end
+
+    def include_repository_url_in_purl?
+      true
     end
 
     def purl_params(package, version = nil)
@@ -213,8 +280,16 @@ module Ecosystem
       self.class.purl_type
     end
 
+    def version_scheme
+      purl_type
+    end
+
     def self.purl_type
       name.demodulize.downcase
+    end
+
+    def self.legacy_purl_types
+      []
     end
 
     def self.namespace_separator
@@ -222,15 +297,81 @@ module Ecosystem
     end
 
     def self.purl_type_to_ecosystem(purl_type)
-      list.find { |p| p.purl_type == purl_type }.try(:lowercase_name)
+      list.find { |p| p.purl_type == purl_type || p.legacy_purl_types.include?(purl_type) }.try(:lowercase_name)
     end
 
     def self.purl_type_to_namespace_separator(purl_type)
-      list.find { |p| p.purl_type == purl_type }.try(:namespace_separator)
+      list.find { |p| p.purl_type == purl_type || p.legacy_purl_types.include?(purl_type) }.try(:namespace_separator)
     end
 
     def namespace_package_names(namespace)
       []
+    end
+
+    def update_existing_versions(_package, _versions_metadata)
+      nil
+    end
+
+    def with_package_sync_lock(_package_metadata)
+      yield
+    end
+
+    def after_package_sync
+      yield
+    end
+
+    def update_dependency_links(_package)
+      nil
+    end
+
+    # Lets an ecosystem keep metadata it filled in outside the registry index when a sync replaces package metadata
+    def merge_existing_metadata(_existing, metadata)
+      metadata
+    end
+
+    def after_package_synced(_package)
+      nil
+    end
+
+    REPOS_TAGS_PER_PAGE = 1000
+
+    def sync_tag_backed_versions(package, versions_metadata, complete: nil)
+      return if versions_metadata.blank? && complete != true
+
+      remote = versions_metadata.each_with_object({}) do |version, result|
+        version = version.with_indifferent_access
+        result[version[:number].to_s.downcase] = version
+      end
+      mark_removed = complete.nil? ? versions_metadata.size < REPOS_TAGS_PER_PAGE : complete
+      now = Time.current
+
+      package.versions.select(:id, :number, :status, :published_at, :metadata).find_each do |version|
+        incoming = remote[version.number.to_s.downcase]
+        if incoming.nil?
+          next unless mark_removed
+          next if version.status == 'removed'
+          version.update_columns(status: 'removed', updated_at: now)
+          next
+        end
+
+        updates = {}
+        updates[:status] = nil if version.status == 'removed'
+
+        incoming_metadata = (incoming[:metadata] || {}).with_indifferent_access
+        existing_metadata = (version.metadata || {}).with_indifferent_access
+        if incoming_metadata[:sha].present? && incoming_metadata[:sha] != existing_metadata[:sha]
+          new_metadata = existing_metadata.merge('sha' => incoming_metadata[:sha])
+          new_metadata['download_url'] = incoming_metadata[:download_url] if incoming_metadata[:download_url].present?
+          updates[:metadata] = new_metadata
+          updates[:published_at] = incoming[:published_at] if incoming[:published_at].present?
+        end
+
+        version.update_columns(updates.merge(updated_at: now)) if updates.any?
+      end
+    end
+
+    def merge_version_metadata(_existing_metadata, new_metadata)
+      new_metadata
     end
 
     def download_and_cache(url, cache_key, ttl: 1.hour)
@@ -243,21 +384,21 @@ module Ecosystem
       end
 
       Dir.mktmpdir do |dir|
-        `wget -q -P #{dir} #{url}`
+        success = system('wget', '-q', '-P', dir, url)
         downloaded = Dir.glob("#{dir}/*").first
 
-        if downloaded.nil? || !File.exist?(downloaded)
-          Rails.logger.error "Failed to download from #{url}: wget returned no files, deleting stale cache if exists"
+        unless success && downloaded && File.exist?(downloaded)
+          Rails.logger.error "Failed to download from #{url}, deleting stale cache if present"
           File.delete(cached_file) if cached_file.exist?
           return nil
         end
 
         if downloaded.end_with?('.tar.gz')
-          `tar -xzf #{downloaded} -C #{dir}`
+          extracted_ok = system('tar', '-xzf', downloaded, '-C', dir)
           extracted = Dir.glob("#{dir}/*").reject { |f| f.end_with?('.tar.gz') }.first
 
-          if extracted.nil?
-            Rails.logger.error "Failed to extract #{downloaded}: no files found after extraction, deleting stale cache if exists"
+          unless extracted_ok && extracted
+            Rails.logger.error "Failed to extract #{downloaded}, deleting stale cache if present"
             File.delete(cached_file) if cached_file.exist?
             return nil
           end
@@ -276,8 +417,23 @@ module Ecosystem
       cached_file
     end
 
+    MAX_TARBALL_ENTRY_SIZE = 1.megabyte
+
+    # Reads one file out of a gzipped tarball held in memory, ignoring the top level directory.
+    def tarball_entry(body, filename)
+      Gem::Package::TarReader.new(Zlib::GzipReader.new(StringIO.new(body))).each do |entry|
+        next unless entry.file? && entry.full_name.split('/', 2).last == filename
+        return nil if entry.header.size > MAX_TARBALL_ENTRY_SIZE
+        return entry.read
+      end
+      nil
+    end
+
     def parse_apkindex(file, repository = nil)
-      return [] if file.nil? || !File.exist?(file)
+      unless file && File.size?(file)
+        @incomplete_index = true
+        return []
+      end
 
       packages = []
       package = repository ? {'r' => repository} : {}
@@ -295,6 +451,18 @@ module Ecosystem
       packages
     end
 
+    def feed_titles(url)
+      # Faraday returns binary bodies, which SimpleRSS fails to encode on any non-ASCII byte
+      SimpleRSS.parse(get_raw(url).to_s.dup.force_encoding(Encoding::UTF_8)).items.map(&:title)
+    rescue => e
+      Rails.logger.warn("Failed to read feed #{url}: #{e.class} #{e.message}")
+      []
+    end
+
+    def ecosystems_api_url?(url)
+      url.scheme == 'https' && url.host.to_s.downcase.end_with?('.ecosyste.ms')
+    end
+
     private
 
     def get_raw_no_exception(url, options = {})
@@ -308,14 +476,17 @@ module Ecosystem
     end
 
     def request(url, options = {})
-      options[:headers] ||= {}
-      options[:headers]["User-Agent"] = "packages.ecosyste.ms"
-      # Add API key for ecosyste.ms domains
-      if ENV['ECOSYSTEMS_API_KEY'] && url.include?('.ecosyste.ms')
-        options[:headers]["X-API-Key"] = ENV['ECOSYSTEMS_API_KEY']
-      end
+      options = options.merge(headers: (options[:headers] || {}).merge('User-Agent' => 'packages.ecosyste.ms'))
+      api_key = ENV['ECOSYSTEMS_API_KEY']
       connection = Faraday.new url.strip, options do |builder|
-        builder.use Faraday::FollowRedirects::Middleware
+        redirect_options = {}
+        if api_key && ecosystems_api_url?(builder.url_prefix)
+          builder.headers['X-API-Key'] = api_key
+          redirect_options[:callback] = lambda do |_previous, following|
+            following.request_headers.delete('X-API-Key') unless ecosystems_api_url?(following.url)
+          end
+        end
+        builder.use Faraday::FollowRedirects::Middleware, redirect_options
         builder.request :retry, { max: 2, interval: 0.05, interval_randomness: 0.5, backoff_factor: 2 }
 
         builder.request :instrumentation
@@ -342,6 +513,11 @@ module Ecosystem
     def get_json(url, options = {})
       options.deep_merge!(headers: { "Accept" => "application/json" })
       get(url, options)
+    end
+
+    def get_json_array(url, options = {})
+      json = get_json(url, options)
+      json.is_a?(Array) ? json : []
     end
   end
 end

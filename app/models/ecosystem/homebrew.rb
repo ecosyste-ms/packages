@@ -31,12 +31,23 @@ module Ecosystem
       []
     end
 
+    def recently_updated_package_names_limit
+      nil
+    end
+
     def recently_updated_package_names
-      u = "https://github.com/Homebrew/homebrew-core/commits/master.atom"
-      titles = SimpleRSS.parse(get_raw(u)).items.map(&:title)
-      titles.map { |t| t.split(/[\s,:]/)[0] }.uniq
-    rescue
-      []
+      entries = %w[new updated].flat_map do |type|
+        url = "https://formulae.brew.sh/feeds/formula-#{type}.xml"
+        feed = SimpleRSS.parse(get_raw(url).to_s.dup.force_encoding(Encoding::UTF_8))
+        feed.items.filter_map do |item|
+          name = item.link.to_s[/\Ahttps:\/\/formulae\.brew\.sh\/formula\/([\w@+.-]+)\z/, 1]
+          [name, item.pubDate.to_i] if name
+        end
+      rescue => e
+        Rails.logger.warn("Failed to read feed #{url}: #{e.class} #{e.message}")
+        []
+      end
+      entries.sort_by { |name, timestamp| [-timestamp, name] }.map(&:first).uniq
     end
 
     def fetch_package_metadata_uncached(name)
@@ -53,7 +64,7 @@ module Ecosystem
         name: package["name"],
         description: package["desc"],
         homepage: package["homepage"],
-        repository_url: repo_fallback("", package["homepage"]),
+        repository_url: repository_url(package),
         licenses: package['license'],
         version: package.dig("versions", "stable"),
         dependencies: package["dependencies"],
@@ -61,6 +72,23 @@ module Ecosystem
         downloads: package['analytics']['install']['30d'][package['name']],
         downloads_period: 'last-month'
       }
+    end
+
+    def repository_url(package)
+      urls = package["urls"] || {}
+      source_url = [urls["head"], urls["stable"]].compact.filter_map do |source|
+        url = source["url"]
+        next if url.blank?
+
+        normalized_url = url.sub(/\A(?:git|git\+https?):\/\//, "https://").sub(/\.git\z/, "")
+        parsed_url = UrlParser.try_all(normalized_url).presence
+        next parsed_url if parsed_url
+        next unless source["using"] == "git" || url.match?(/\A(?:git|git\+https?):\/\/|\.git\z/)
+
+        normalized_url
+      end.first
+
+      source_url || repo_fallback("", package["homepage"])
     end
 
     def versions_metadata(pkg_metadata, existing_version_numbers = [])

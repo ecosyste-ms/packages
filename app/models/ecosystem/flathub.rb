@@ -28,15 +28,24 @@ module Ecosystem
     end
 
     def all_package_names
-      get_json("#{@registry_url}/api/v2/appstream")
+      get_json_array("#{@registry_url}/api/v2/appstream")
     rescue
       []
     end
 
+    def recently_updated_package_names_limit
+      nil
+    end
+
     def recently_updated_package_names
-      updated = get_json("#{@registry_url}/api/v2/collection/recently-updated?page=1&per_page=100")['hits'] rescue []
-      added = get_json("#{@registry_url}/api/v2/collection/recently-added?page=1&per_page=100")['hits'] rescue []
-      (updated + added).map { |h| h['app_id'] }.compact.uniq
+      collection_names('recently-updated') | collection_names('recently-added')
+    end
+
+    def collection_names(collection)
+      response = get_json("#{@registry_url}/api/v2/collection/#{collection}?page=1&per_page=100")
+      Array(response['hits']).filter_map { |hit| hit['app_id'] }
+    rescue Faraday::Error, Oj::ParseError
+      []
     end
 
     def fetch_package_metadata_uncached(name)

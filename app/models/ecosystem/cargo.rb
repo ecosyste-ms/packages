@@ -2,6 +2,8 @@
 
 module Ecosystem
   class Cargo < Base
+    class VersionsUnavailable < RuntimeError; end
+
     def registry_url(package, version = nil)
       "#{@registry_url}/crates/#{package.name}/#{version}"
     end
@@ -59,15 +61,31 @@ module Ecosystem
     end
 
     def fetch_package_metadata_uncached(name)
-      get("#{@registry_url}/api/v1/crates/#{name}")
+      get("#{@registry_url}/api/v1/crates/#{name}?include=keywords,categories")
     rescue URI::InvalidURIError => e
       Rails.logger.warn "Invalid package name for Cargo: #{name.inspect} - #{e.message}"
       nil
     end
 
+    def fetch_versions(name)
+      versions = []
+      query = "?per_page=100&sort=date"
+      loop do
+        sleep 1
+        json = get("#{@registry_url}/api/v1/crates/#{name}/versions#{query}")
+        raise VersionsUnavailable, "#{name}#{query}" unless json.is_a?(Hash) && json["versions"].is_a?(Array)
+        versions += json["versions"]
+        query = json.dig("meta", "next_page")
+        break if query.blank?
+      end
+      versions
+    end
+
     def map_package_metadata(package)
-      return false unless package.present? && package["versions"].present?
-      latest_version = package["versions"].to_a.first
+      return false unless package.is_a?(Hash) && package["crate"].present?
+      versions = fetch_versions(package["crate"]["id"])
+      return false if versions.blank?
+      latest_version = versions.first
       {
         name: package["crate"]["id"],
         homepage: package["crate"]["homepage"],
@@ -75,7 +93,7 @@ module Ecosystem
         keywords_array: Array.wrap(package["crate"]["keywords"]),
         licenses: latest_version["license"],
         repository_url: repo_fallback(package["crate"]["repository"], package["crate"]["homepage"]),
-        versions: package["versions"],
+        versions: versions,
         downloads: package["crate"]["downloads"],
         downloads_period: 'total',
         metadata: {
@@ -90,6 +108,7 @@ module Ecosystem
           number: version["num"],
           published_at: version["created_at"],
           status: (version['yanked'] ? 'yanked' : nil),
+          integrity: version["checksum"].present? ? "sha256-" + version["checksum"] : nil,
           metadata: {
             uuid: version["id"],
             downloads: version["downloads"],

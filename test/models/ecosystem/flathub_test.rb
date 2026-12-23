@@ -54,6 +54,18 @@ class FlathubTest < ActiveSupport::TestCase
     assert_equal 'dev.nicx.mimick', names.first
   end
 
+  test 'registry includes new apps after a full page of updates' do
+    updates = 100.times.map { |i| { app_id: "org.example.App#{i}" } }
+    stub_request(:get, "https://flathub.org/api/v2/collection/recently-updated?page=1&per_page=100")
+      .to_return(body: { hits: updates }.to_json)
+    stub_request(:get, "https://flathub.org/api/v2/collection/recently-added?page=1&per_page=100")
+      .to_return(body: { hits: [updates.first, { app_id: 'org.gimp.GIMP' }] }.to_json)
+
+    names = @registry.recently_updated_package_names
+    assert_equal 101, names.size
+    assert_includes names, 'org.gimp.GIMP'
+  end
+
   test 'package_metadata' do
     stub_request(:get, "https://flathub.org/api/v2/appstream/org.gimp.GIMP")
       .to_return({ status: 200, body: file_fixture('flathub/org.gimp.GIMP') })

@@ -1,0 +1,12 @@
+bower.io:
+  replacement: npm
+  source: https://bower.io/docs/creating-packages/
+  checked_at: '2026-12-22T20:51:53Z'
+cocoapods.org:
+  replacement: Swift Package Manager
+  source: https://blog.cocoapods.org/Future-of-Xcodeproj/
+  checked_at: '2026-12-22T20:51:53Z'
+deno.land:
+  replacement: JSR
+  source: https://deno.land/x
+  checked_at: '2026-12-22T20:51:53Z'

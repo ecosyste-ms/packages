@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_02_11_180158) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_22_152500) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "pg_stat_statements"
@@ -129,24 +129,30 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_11_180158) do
     t.datetime "updated_at", null: false
     t.integer "versions_count", default: 0, null: false
     t.datetime "versions_updated_at"
+    t.string "latest_published_release_number"
+    t.bigint "repository_id"
     t.index "(((rankings ->> 'average'::text))::double precision)", name: "index_packages_on_rankings_average"
     t.index "(((repo_metadata ->> 'stargazers_count'::text))::integer) DESC NULLS LAST", name: "index_packages_on_stargazers_desc", where: "(length((repo_metadata)::text) > 2)"
+    t.index "lower((metadata ->> 'upstream_repository_url'::text))", name: "index_packages_on_lower_upstream_repository_url", where: "((metadata ->> 'upstream_repository_url'::text) IS NOT NULL)"
     t.index "lower((repository_url)::text)", name: "index_packages_on_lower_repository_url"
+    t.index "regexp_split_to_array((metadata ->> 'binary'::text), '\\s*,\\s*'::text)", name: "index_packages_on_binary_names", where: "((metadata ->> 'binary'::text) IS NOT NULL)", using: :gin
+    t.index "registry_id, (((repo_metadata ->> 'forks_count'::text))::integer) DESC NULLS LAST", name: "index_packages_on_registry_forks_desc"
     t.index "registry_id, (((repo_metadata ->> 'forks_count'::text))::integer)", name: "index_packages_on_forks_count"
+    t.index "registry_id, (((repo_metadata ->> 'stargazers_count'::text))::integer) DESC NULLS LAST", name: "index_packages_on_registry_stargazers_desc"
     t.index "registry_id, (((repo_metadata ->> 'stargazers_count'::text))::integer)", name: "index_packages_on_stargazers_count"
     t.index "registry_id, ((metadata ->> 'normalized_name'::text))", name: "index_packages_on_registry_id_and_normalized_name", where: "((metadata ->> 'normalized_name'::text) IS NOT NULL)"
+    t.index "registry_id, lower((name)::text) text_pattern_ops", name: "index_packages_on_registry_id_and_lower_name"
     t.index ["critical"], name: "index_packages_on_critical", where: "(critical = true)"
-    t.index ["first_release_published_at"], name: "index_packages_on_first_release_published_at"
     t.index ["keywords"], name: "index_packages_on_keywords", using: :gin
     t.index ["latest_release_published_at"], name: "index_packages_on_latest_release_published_at"
-    t.index ["registry_id", "dependent_packages_count"], name: "index_packages_on_registry_id_and_dependent_packages_count"
-    t.index ["registry_id", "dependent_repos_count"], name: "index_packages_on_registry_id_and_dependent_repos_count"
+    t.index ["registry_id", "dependent_packages_count"], name: "index_packages_on_registry_dependent_packages_desc", order: { dependent_packages_count: "DESC NULLS LAST" }
+    t.index ["registry_id", "dependent_repos_count"], name: "index_packages_on_registry_dependent_repos_desc", order: { dependent_repos_count: "DESC NULLS LAST" }
     t.index ["registry_id", "docker_downloads_count"], name: "index_packages_on_registry_id_and_docker_downloads_count"
-    t.index ["registry_id", "downloads"], name: "index_packages_on_registry_id_and_downloads"
+    t.index ["registry_id", "downloads"], name: "index_packages_on_registry_downloads_desc", order: { downloads: "DESC NULLS LAST" }
     t.index ["registry_id", "name"], name: "index_packages_on_registry_id_and_name", unique: true
     t.index ["registry_id", "namespace"], name: "index_packages_on_registry_id_and_namespace"
     t.index ["registry_id", "updated_at"], name: "index_packages_on_registry_id_and_updated_at"
-    t.index ["repository_url"], name: "index_packages_on_repository_url"
+    t.index ["repository_id", "registry_id"], name: "index_packages_on_repository_id_and_registry_id", where: "(repository_id IS NOT NULL)"
     t.index ["status", "last_synced_at"], name: "index_packages_on_status_and_last_synced_at"
   end
 
@@ -206,6 +212,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_11_180158) do
     t.index ["registry_id"], name: "index_registry_growth_stats_on_registry_id"
   end
 
+  create_table "registry_ranking_leases", primary_key: "registry_id", id: :bigint, default: nil, force: :cascade do |t|
+    t.uuid "token", null: false
+    t.timestamptz "expires_at", null: false
+  end
+
+  create_table "repositories", id: :bigint, default: nil, force: :cascade do |t|
+    t.json "metadata", default: {}, null: false
+    t.datetime "tags_synced_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.datetime "metadata_synced_at"
+  end
+
   create_table "sources", force: :cascade do |t|
     t.integer "advisories_count", default: 0
     t.datetime "created_at", null: false
@@ -214,6 +233,22 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_11_180158) do
     t.string "name"
     t.datetime "updated_at", null: false
     t.string "url"
+  end
+
+  create_table "tags", primary_key: ["repository_id", "position"], force: :cascade do |t|
+    t.bigint "repository_id", null: false
+    t.integer "position", null: false
+    t.json "metadata", null: false
+    t.virtual "version_number", type: :string, as: "\nCASE\n    WHEN (json_typeof((metadata -> 'name'::text)) = 'string'::text) THEN regexp_replace((metadata ->> 'name'::text), '^v'::text, ''::text)\n    ELSE NULL::text\nEND", stored: true
+    t.index ["repository_id", "version_number", "position"], name: "index_tags_on_repository_id_and_version_number_and_position", where: "(octet_length((version_number)::text) <= 2048)"
+  end
+
+  create_table "top_dependent_packages", force: :cascade do |t|
+    t.integer "dependent_ids", default: [], null: false, array: true
+    t.integer "package_id", null: false
+    t.string "sort", null: false
+    t.datetime "updated_at", null: false
+    t.index ["package_id", "sort"], name: "index_top_dependent_packages_on_package_id_and_sort", unique: true
   end
 
   create_table "versions", force: :cascade do |t|
@@ -228,6 +263,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_11_180158) do
     t.integer "registry_id"
     t.string "status"
     t.datetime "updated_at", null: false
+    t.index ["id"], name: "index_versions_on_id_where_latest_covering", where: "(latest = true)", include: ["package_id"]
+    t.index ["integrity"], name: "index_versions_on_integrity", where: "(integrity IS NOT NULL)"
     t.index ["package_id", "number"], name: "index_versions_on_package_id_and_number", unique: true
     t.index ["published_at"], name: "index_versions_on_published_at"
     t.index ["registry_id", "created_at"], name: "index_versions_on_registry_id_and_created_at"
@@ -236,4 +273,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_02_11_180158) do
 
   add_foreign_key "advisories", "sources"
   add_foreign_key "registry_growth_stats", "registries"
+  add_foreign_key "registry_ranking_leases", "registries", on_delete: :cascade
+  add_foreign_key "tags", "repositories", on_delete: :cascade
 end

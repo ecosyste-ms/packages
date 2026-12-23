@@ -14,9 +14,13 @@ module Ecosystem
       false
     end
 
+    def version_scheme
+      'apk'
+    end
+
     def purl_params(package, version = nil)
       {
-        type: 'apk',
+        type: version_scheme,
         namespace: 'adelie',
         name: package.name.encode('iso-8859-1'),
         version: version.try(:number).try(:encode,'iso-8859-1'),
@@ -29,6 +33,7 @@ module Ecosystem
     end
 
     def download_url(package, version)
+      return nil unless version.present?
       "https://distfiles.adelielinux.org/adelie/current/#{package.metadata['repository']}/#{package.metadata['architecture']}/#{package.name}-#{version.number}.apk"
     end
 
@@ -46,6 +51,7 @@ module Ecosystem
       cached_file = download_and_cache(url, cache_key)
       parse_apkindex(cached_file, repository)
     rescue
+      @incomplete_index = true
       []
     end
  
@@ -135,7 +141,8 @@ module Ecosystem
       email = d[1].gsub('>','').strip
       [{
         uuid: email,
-        name: name
+        name: name,
+        email: email
       }]
     end
 

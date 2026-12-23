@@ -1,17 +1,19 @@
 class KeywordsController < ApplicationController
+  include KeywordReads
+  prepend_around_action :keyword_read_headers
+
   def index
-    @pagy, @keywords = pagy_array(Package.keywords)
+    @pagy, @keywords = pagy_array(keyword_counts || Package.keywords)
   end
 
   def show
     @keyword = params[:id]
 
-    scope = Package.active.includes(:registry).where('keywords @> ARRAY[?]::varchar[]', @keyword)
+    @related_keywords = read_keywords(active: true, source: "mixed", &:related) || Rails.cache.fetch(["related_keywords", "html", @keyword], expires_in: 1.day) do
+      Package.active.related_keywords(@keyword)
+    end
 
-    @related_keywords = (scope.pluck(:keywords).flatten - [@keyword]).inject(Hash.new(0)) { |h, e| h[e] += 1; h }.sort_by { |_, v| -v }.first(100)
-
-    scope = scope.order(Arel.sql("(rankings->>'average')::text::float").asc)
-    
+    scope = Package.active.keyword(@keyword).includes(:registry).order(Arel.sql("(rankings->>'average')::text::float").asc)
     @pagy, @packages = pagy_countless(scope)
   end
 end

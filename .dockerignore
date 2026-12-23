@@ -16,4 +16,5 @@ coverage/
 .LSOverride
 
 data/
+unique-terms.txt
 .ruby-lsp

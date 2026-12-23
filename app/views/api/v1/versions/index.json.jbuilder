@@ -1,7 +1,7 @@
+base = api_v1_registry_package_url(@registry, @package)
+tags = @package.tags_by_version if @versions.size > 1
+
 json.array! @versions do |version|
-  json.extract! version, :id, :number, :published_at, :licenses, :integrity, :status, :download_url, :registry_url, :documentation_url, :install_command, :metadata, :created_at, :updated_at, :purl, :related_tag, :latest
-  json.version_url api_v1_registry_package_version_url(@registry, @package, version)
-  # json.dependencies version.dependencies do |dependency|
-  #   json.extract! dependency, :ecosystem, :package_name, :requirements, :kind, :optional
-  # end
+  version_list_entry(json, version, base, tags)
+  json.advisories version.version_scoped_advisories
 end

@@ -19,6 +19,7 @@ module Ecosystem
       url = check_status_url(package)
       connection = Faraday.new do |faraday|
         faraday.use Faraday::FollowRedirects::Middleware
+        faraday.request :instrumentation
         faraday.adapter Faraday.default_adapter
       end
 
@@ -70,7 +71,7 @@ module Ecosystem
 
     def recently_updated_package_names
       u = "https://github.com/JuliaRegistries/General/commits/master/Registry.toml.atom"
-      titles = SimpleRSS.parse(get_raw(u)).items.map(&:title)
+      titles = feed_titles(u)
       titles.map { |t| t.split(" ")[2] }.uniq
     rescue
       []

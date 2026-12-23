@@ -6,18 +6,13 @@ class Api::V1::CriticalController < Api::V1::ApplicationController
     scope = scope.where(registry_id: @registry.id) if params[:registry]
 
     if params[:sort].present? || params[:order].present?
-      sort = sanitize_sort(Package.sortable_columns, default: 'downloads')
-      if params[:order] == 'asc'
-        scope = scope.order(sort.asc.nulls_last)
-      else
-        scope = scope.order(sort.desc.nulls_last)
-      end
+      scope = scope.order(package_sort_order(default: 'downloads'))
     else
       scope = scope.order('downloads DESC nulls last')
     end
 
     @pagy, @packages = pagy_countless(scope)
-    fresh_when @packages, public: true
+    stale_package_response?(@packages)
   end
 
   def sole_maintainers
@@ -27,18 +22,13 @@ class Api::V1::CriticalController < Api::V1::ApplicationController
     scope = scope.where(registry_id: @registry.id) if params[:registry]
 
     if params[:sort].present? || params[:order].present?
-      sort = sanitize_sort(Package.sortable_columns, default: 'downloads')
-      if params[:order] == 'asc'
-        scope = scope.order(sort.asc.nulls_last)
-      else
-        scope = scope.order(sort.desc.nulls_last)
-      end
+      scope = scope.order(package_sort_order(default: 'downloads'))
     else
       scope = scope.order_by_maintainer_count_asc.order('downloads DESC nulls last')
     end
 
     @pagy, @packages = pagy_countless(scope)
-    fresh_when @packages, public: true
+    stale_package_response?(@packages)
   end
 
   def maintainers
@@ -89,6 +79,6 @@ class Api::V1::CriticalController < Api::V1::ApplicationController
       @maintainers.reverse! if params[:order] == 'asc'
     end
 
-    fresh_when maintainers_list, public: true
+    stale_package_response?(packages_hash.values, records: maintainers_list)
   end
 end

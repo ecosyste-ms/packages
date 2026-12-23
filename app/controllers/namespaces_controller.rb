@@ -1,7 +1,9 @@
 class NamespacesController < ApplicationController
+  include NamespaceReads
+
   def index
     @registry = Registry.find_by_name!(params[:registry_id])
-    @pagy, @namespaces = pagy_array(@registry.packages.where.not(namespace: nil).group(:namespace).order('COUNT(id) desc').count.to_a)
+    @pagy, @namespaces = namespace_page
   end
 
   def show
@@ -11,12 +13,7 @@ class NamespacesController < ApplicationController
     scope = @registry.packages.namespace(@namespace)
 
     if params[:sort].present? || params[:order].present?
-      sort = sanitize_sort(Package.sortable_columns)
-      if params[:order] == 'asc'
-        scope = scope.order(sort.asc.nulls_last)
-      else
-        scope = scope.order(sort.desc.nulls_last)
-      end
+      scope = scope.order(package_sort_order)
     else
       scope = scope.order('updated_at desc')
     end

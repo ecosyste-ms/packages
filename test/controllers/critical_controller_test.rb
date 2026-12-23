@@ -34,6 +34,17 @@ class CriticalControllerTest < ActionDispatch::IntegrationTest
     )
   end
 
+  test "scatter reads repository metrics and package columns on Postgres" do
+    @critical_package.update!(repo_metadata: {"stargazers_count" => 18, "forks_count" => 0},
+                              docker_downloads_count: 300, docker_dependents_count: 4)
+    {"dependent_repos_count" => 10, "dependent_packages_count" => 5, "stargazers_count" => 18,
+     "forks_count" => 0, "docker_downloads_count" => 300, "docker_dependents_count" => 4}.each do |field, value|
+      get critical_registry_scatter_path, params: {clickhouse: false, comparison_field: field, registry: @registry.name}
+      assert_response :success
+      assert_equal [[1000, value]], assigns(:points), field
+    end
+  end
+
   test 'should get sole maintainers index' do
     get critical_sole_maintainers_path
     assert_response :success

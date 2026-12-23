@@ -18,6 +18,13 @@ class CocoapodsTest < ActiveSupport::TestCase
     assert_equal registry_url, 'https://cocoapods.org/pods/Foo'
   end
 
+  test 'normalized_package_name resolves subspecs to the root pod and keeps root names nil' do
+    assert_equal 'KSCrash', Ecosystem::Cocoapods.normalized_package_name('KSCrash/Reporting/Filters')
+    assert_equal 'kscrash', Ecosystem::Cocoapods.normalized_package_name('kscrash/Reporting')
+    assert_nil Ecosystem::Cocoapods.normalized_package_name('KSCrash')
+    assert_nil Ecosystem::Cocoapods.normalized_package_name('UIView+BooleanAnimations')
+  end
+
   test 'download_url' do
     download_url = @ecosystem.download_url(@package, @version)
     assert_equal download_url, "https://codeload.github.com/deepesh259nitk/mixedFramework/tar.gz/1.0.7"
@@ -90,6 +97,17 @@ class CocoapodsTest < ActiveSupport::TestCase
     assert_equal package_metadata[:licenses], "MIT"
     assert_equal package_metadata[:repository_url], "https://github.com/deepesh259nitk/mixedFramework"
     assert_nil package_metadata[:keywords_array]
+  end
+
+  test 'repository_url falls back to homepage when source.git is missing' do
+    pkg = {
+      "name" => "Foo",
+      "homepage" => "https://github.com/foo/bar",
+      "source" => { "http" => "https://example.com/foo.zip" },
+    }
+    mapped = @ecosystem.map_package_metadata(pkg)
+
+    assert_equal "https://github.com/foo/bar", mapped[:repository_url]
   end
 
   test 'package_metadata returns false for deprecated pod with no name' do
