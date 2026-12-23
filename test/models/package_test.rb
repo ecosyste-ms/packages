@@ -14,6 +14,14 @@ class PackageTest < ActiveSupport::TestCase
     should validate_uniqueness_of(:name).scoped_to(:registry_id)
   end
 
+  test 'npm metadata cannot populate the upstream repository column' do
+    registry = Registry.create!(name: 'npmjs.org', ecosystem: 'npm', url: 'https://registry.npmjs.org')
+    package = registry.packages.create!(name: 'chalk', ecosystem: 'npm', metadata: {
+      'upstream_repository_url' => 'https://github.com/chalk/chalk', 'upstream_repository_id' => 123
+    })
+    assert_nil package.reload.clickhouse_upstream_repository_id
+  end
+
   test 'rejects names with path traversal segments' do
     registry = Registry.create(name: 'proxy.golang.org', url: 'https://proxy.golang.org', ecosystem: 'go')
     ['./../../../', '..', '../foo', 'foo/..', 'foo/../bar', './', 'foo/./bar'].each do |name|

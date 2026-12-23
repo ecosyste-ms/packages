@@ -346,7 +346,7 @@ module Ecosystem
         metadata = upstream_metadata(package, url, source)
         metadata.delete('upstream_repository_id') if metadata['upstream_repository_url'] != package.metadata.to_h['upstream_repository_url']
         metadata['upstream_repository_checked'] = version
-        package.update_columns(metadata: metadata, updated_at: Time.current)
+        package.update_upstream_metadata(metadata)
       end
       resolve_upstream_repository_async(package)
     end

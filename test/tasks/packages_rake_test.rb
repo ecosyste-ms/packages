@@ -13,6 +13,35 @@ class PackagesRakeTest < ActiveSupport::TestCase
     end
   end
 
+  test 'upstream ID backfill rejects non-Debian family registries' do
+    registry = Registry.create!(name: 'npmjs.org', ecosystem: 'npm', url: 'https://registry.npmjs.org')
+    ENV.stubs(:fetch).with('REGISTRY').returns(registry.name)
+    error = assert_raises(ArgumentError) { Rake::Task['packages:backfill_upstream_repository_ids'].execute }
+    assert_match(/Debian or Ubuntu/, error.message)
+  end
+
+  test 'upstream ID backfill copies only valid stored IDs with a URL and skips completed rows' do
+    registry = Registry.create!(name: 'debian-13', ecosystem: 'debian', url: 'https://packages.debian.org/trixie')
+    metadata = { 'upstream_repository_url' => 'https://github.com/rack/rack', 'upstream_repository_id' => 471102 }
+    packages = %w[rack missing invalid completed].index_with do |name|
+      registry.packages.create!(name: name, ecosystem: 'debian', repo_metadata: { id: 54336445 })
+    end
+    packages['rack'].update_columns(metadata: metadata)
+    packages['missing'].update_columns(metadata: metadata.except('upstream_repository_url'))
+    packages['invalid'].update_columns(metadata: metadata.merge('upstream_repository_id' => 'bad'))
+    packages['completed'].update_columns(metadata: metadata, clickhouse_upstream_repository_id: 42)
+    ENV.stubs(:fetch).with('REGISTRY').returns('Debian-13')
+    task = Rake::Task['packages:backfill_upstream_repository_ids']
+    assert_output(/Updated 1 /) { task.execute }
+    assert_output(/Updated 0 /) { task.execute }
+    assert_equal 471102, packages['rack'].reload.clickhouse_upstream_repository_id
+    assert_equal 54336445, packages['rack'].repository_id
+    assert_equal metadata, packages['rack'].metadata
+    assert_nil packages['missing'].reload.clickhouse_upstream_repository_id
+    assert_nil packages['invalid'].reload.clickhouse_upstream_repository_id
+    assert_equal 42, packages['completed'].reload.clickhouse_upstream_repository_id
+  end
+
   test 'recheck selects only previously checked missing upstreams after the cursor' do
     registry = Registry.create!(name: 'ubuntu-24.04', ecosystem: 'ubuntu', url: 'https://launchpad.net/ubuntu/noble')
     checked = { 'upstream_repository_checked' => '1.0-1' }
