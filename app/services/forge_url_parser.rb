@@ -47,6 +47,10 @@ class ForgeUrlParser < UrlParser
     nil
   end
 
+  def gitlab?
+    host_config&.gitlab || false
+  end
+
   private
 
   def full_domain

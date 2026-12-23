@@ -112,6 +112,21 @@ class SwiftpmSyncTest < ActiveSupport::TestCase
     end
   end
 
+  test 'sync reads dependencies from a configured GitLab host through the GitLab API' do
+    original = ENV['GITLAB_HOSTS']
+    ENV['GITLAB_HOSTS'] = 'https://gitlab.example.org'
+    @name = 'gitlab.example.org/example/group/Library'
+    url = 'https://gitlab.example.org/api/v4/projects/example%2Fgroup%2FLibrary/repository/files/Package.resolved/raw?ref=1.0.0'
+    stub_request(:get, url).to_return(status: 200, body: file_fixture('swiftpm/Package.resolved'))
+
+    package = sync(tags: tags('1.0.0'))
+
+    assert_equal 2, package.versions.first.dependencies.count
+    assert_requested(:get, url)
+  ensure
+    ENV['GITLAB_HOSTS'] = original
+  end
+
   test 'sync does not read dependencies from unsupported hosts' do
     @name = 'git.example.org/example/Library'
     package = sync(tags: tags('1.0.0'))
