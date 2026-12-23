@@ -15,7 +15,21 @@ Rails.application.routes.draw do
 
   namespace :api, :defaults => {:format => :json} do
     namespace :v1 do
+      get "search", to: "search#index"
       resources :dependencies, only: [:index]
+
+      resources :versions, only: [] do
+        collection do
+          get :lookup
+        end
+      end
+
+      resources :purls, only: [] do
+        collection do
+          get :lookup
+          post :bulk_lookup
+        end
+      end
 
       resources :keywords, only: [:index, :show], constraints: { id: /.*/ }, defaults: { format: :json }
 
@@ -48,6 +62,8 @@ Rails.application.routes.draw do
             get :packages
           end
         end
+
+        get "package_tags/:package_id", to: "tags#index", as: :package_tags, constraints: { package_id: /.*/ }
 
         resources :packages, constraints: { id: /.*/ }, only: [:index, :show] do
           resources :versions, only: [:index, :show], constraints: { id: /.*/ } do
@@ -116,6 +132,7 @@ Rails.application.routes.draw do
     end
   end
 
+  get 'search', to: 'search#index'
   get 'packages/lookup', to: 'packages#lookup'
 
   resources :keywords, only: [:index, :show], constraints: { id: /.*/ }, defaults: { format: :html }

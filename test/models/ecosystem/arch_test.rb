@@ -65,20 +65,81 @@ class ArchTest < ActiveSupport::TestCase
     assert_equal %w[jq iptables zlib], names
   end
 
-  test 'all_package_names aur from gzipped list' do
-    body = Zlib.gzip(file_fixture('arch/aur_packages').read)
-    stub_request(:get, "https://aur.archlinux.org/packages.gz")
-      .to_return({ status: 200, body: body, headers: { 'Content-Type' => 'application/gzip' } })
-    names = @aur.all_package_names
-    assert_equal %w[yay yay-bin paru visual-studio-code-bin], names
+  test 'AUR batch sync imports the archive without per-package requests' do
+    @aur_registry.save!
+    row = JSON.parse(file_fixture('arch/aur_yay.json').read).fetch('results').first
+    archive = Zlib.gzip("[\n#{row.to_json},\n#{row.merge('Name' => 'yay-bin').to_json}\n]\n")
+    stub_request(:get, "https://aur.archlinux.org/packages-meta-ext-v1.json.gz").to_return(body: archive)
+    @aur_registry.sync_all_packages_async
+
+    assert_equal %w[yay yay-bin], @aur_registry.packages.order(:name).pluck(:name)
+    package = @aur_registry.packages.find_by!(name: 'yay')
+    assert_equal ['jguer'], package.maintainers.pluck(:login)
+    version = package.latest_version
+    assert_equal '>6.1', version.dependencies.find_by!(package_name: 'pacman').requirements
+    assert_equal version, PurlVersionLookup.new(version.purl).call.version
   end
 
-  test 'all_package_names aur handles plain text body' do
-    stub_request(:get, "https://aur.archlinux.org/packages.gz")
-      .to_return({ status: 200, body: file_fixture('arch/aur_packages') })
-    names = @aur.all_package_names
-    assert_equal 4, names.length
-    refute names.any? { |n| n.start_with?('#') }
+  test 'official sync persists epochs and keeps them in dependency requirements' do
+    @official_registry.save!
+    body = JSON.parse(file_fixture('arch/official_iptables.json').read)
+    body['results'].first['optdepends'] = ['tool>=2:1.0-1: extra features']
+    stub_request(:get, "https://archlinux.org/packages/search/json/?name=iptables").to_return(body: body.to_json)
+    @official_registry.sync_package('iptables')
+    version = @official_registry.packages.find_by!(name: 'iptables').latest_version
+    assert_equal '1:1.8.13-1', version.number
+    assert_equal '>=2:1.0-1', version.dependencies.find_by!(package_name: 'tool').requirements
+    assert_equal version, PurlVersionLookup.new(version.purl).call.version
+  end
+
+  test 'official batch sync prefers the stable repository without fetching each package again' do
+    @official_registry.save!
+    page = JSON.parse(file_fixture('arch/official_jq.json').read)
+    page['results'].unshift(page['results'].first.merge('repo' => 'kde-unstable'))
+    stub_request(:get, 'https://archlinux.org/packages/search/json/?page=1').to_return(body: page.to_json)
+    @official_registry.sync_all_packages_async
+    assert_equal 'extra', @official_registry.packages.find_by!(name: 'jq').namespace
+  end
+
+  test 'an orphaned AUR package loses its maintainer on resync' do
+    @aur_registry.save!
+    row = JSON.parse(file_fixture('arch/aur_yay.json').read).fetch('results').first
+    stub_request(:get, 'https://aur.archlinux.org/packages-meta-ext-v1.json.gz').to_return(body: "[\n#{row.to_json}\n]")
+    @aur_registry.sync_all_packages_async
+    package = @aur_registry.packages.find_by!(name: 'yay')
+    assert_equal ['jguer'], package.maintainers.pluck(:login)
+
+    stub_request(:get, 'https://aur.archlinux.org/rpc/v5/info?arg[]=yay')
+      .to_return(body: { type: 'multiinfo', results: [row.merge('Maintainer' => nil)] }.to_json)
+    SyncArchPackagesWorker.new.perform(@aur_registry.id, ['yay'])
+    assert_empty package.reload.maintainers
+  end
+
+  test 'an unavailable registry does not mark a package removed' do
+    stub_request(:get, "https://archlinux.org/packages/search/json/?name=jq").to_return(status: 503)
+    assert_equal false, @official.check_status(@official_package)
+  end
+
+  test 'AUR sync distinguishes an RPC failure from a removed and republished package' do
+    @aur_registry.save!
+    info = file_fixture('arch/aur_yay.json').read
+    stub_request(:get, 'https://aur.archlinux.org/rpc/v5/info?arg[]=yay')
+      .to_return({ body: info }, { status: 503 }, { body: '{"type":"multiinfo","results":[]}' }, { body: info })
+    worker = SyncArchPackagesWorker.new
+    worker.perform(@aur_registry.id, ['yay'])
+    package = @aur_registry.packages.find_by!(name: 'yay')
+    version = package.latest_version
+    assert_raises(Faraday::Error) { worker.perform(@aur_registry.id, ['yay']) }
+    assert_equal 'active', package.reload[:status]
+    assert_equal ['jguer'], package.maintainers.pluck(:login)
+
+    worker.perform(@aur_registry.id, ['yay'])
+    assert_equal 'removed', package.reload.status
+    assert_equal 'removed', version.reload.status
+
+    worker.perform(@aur_registry.id, ['yay'])
+    assert_equal 'active', package.reload[:status]
+    assert_nil version.reload.status
   end
 
   test 'recently_updated_package_names official' do
@@ -93,6 +154,23 @@ class ArchTest < ActiveSupport::TestCase
     stub_request(:get, "https://aur.archlinux.org/rss/")
       .to_return({ status: 200, body: file_fixture('arch/aur_rss.xml') })
     assert_equal %w[arch-update brave-nightly-bin], @aur.recently_updated_package_names
+  end
+
+  test 'AUR incremental sync fetches both feeds in one RPC request' do
+    @aur_registry.save!
+    { '/rss/modified' => 'yay', '/rss/' => 'yay-bin' }.each do |path, name|
+      stub_request(:get, "https://aur.archlinux.org#{path}")
+        .to_return(body: "<rss><channel><item><title>#{name}</title></item></channel></rss>")
+    end
+    row = JSON.parse(file_fixture('arch/aur_yay.json').read).fetch('results').first
+    info = stub_request(:get, "https://aur.archlinux.org/rpc/v5/info?arg[]=yay&arg[]=yay-bin")
+      .to_return(body: { type: 'multiinfo', results: [row, row.merge('Name' => 'yay-bin')] }.to_json)
+
+    @aur_registry.sync_recently_updated_packages_async
+    SyncArchPackagesWorker.drain
+
+    assert_requested info, times: 1
+    assert_equal %w[yay yay-bin], @aur_registry.packages.order(:name).pluck(:name)
   end
 
   test 'package_metadata official' do
@@ -114,7 +192,7 @@ class ArchTest < ActiveSupport::TestCase
     stub_request(:get, "https://archlinux.org/packages/search/json/?name=iptables")
       .to_return({ status: 200, body: file_fixture('arch/official_iptables.json') })
     pkg = @official.package_metadata('iptables')
-    assert_equal '1:1.8.13-1', pkg[:version_data][:number]
+    assert_equal '1:1.8.13-1', pkg[:version][:number]
   end
 
   test 'package_metadata aur' do

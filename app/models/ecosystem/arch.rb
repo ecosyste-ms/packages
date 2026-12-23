@@ -18,8 +18,38 @@ module Ecosystem
       'alpm'
     end
 
-    def self.purl_namespace_in_name?
-      false
+    def sync_in_batches?
+      true
+    end
+
+    def prepare_batch_sync
+      aur? ? aur_index : official_index
+    end
+
+    def sync_empty_maintainers?
+      true
+    end
+
+    def recently_updated_package_names_limit
+      nil
+    end
+
+    def sync_recent_packages_incrementally?
+      true
+    end
+
+    def sync_recently_updated_packages_async(period: 15.minutes)
+      names = @registry.recently_updated_package_names_excluding_recently_synced
+      names.each_slice(aur? ? 50 : 1) do |batch|
+        SyncArchPackagesWorker.perform_async(@registry.id, batch)
+      end
+    end
+
+    def sync_recent_packages(names)
+      @recent = aur_info(names).index_by { |pkg| pkg.fetch('Name') } if aur?
+      @registry.sync_packages(names, force: true)
+    ensure
+      @recent = nil
     end
 
     def aur?
@@ -31,7 +61,7 @@ module Ecosystem
       qualifiers['arch'] = package.metadata['arch'] if package.metadata&.dig('arch').present?
       qualifiers['upstream'] = package.metadata['pkgbase'] if package.metadata&.dig('pkgbase').present?
       {
-        type: 'alpm',
+        type: purl_type,
         namespace: 'arch',
         name: package.name.encode('iso-8859-1'),
         version: version.try(:number).try(:encode, 'iso-8859-1'),
@@ -76,12 +106,19 @@ module Ecosystem
 
     def check_status(package)
       data = fetch_package_metadata(package.name)
-      "removed" if data.blank?
+      return false if data == false
+      'removed' if data.nil?
+    end
+
+    def handle_missing_package(name)
+      @registry.packages.find_by(name: name)&.check_status if fetch_package_metadata(name).nil?
+      false
     end
 
     def all_package_names
-      aur? ? aur_all_package_names : official_all_package_names
-    rescue
+      prepare_batch_sync.keys
+    rescue => error
+      Rails.logger.error("Failed to load #{@registry.name} index: #{error.message}")
       []
     end
 
@@ -92,34 +129,56 @@ module Ecosystem
     end
 
     def fetch_package_metadata_uncached(name)
-      results = if aur?
-        get_json("#{@registry_url}/rpc/v5/info?arg[]=#{CGI.escape(name)}")['results']
+      if aur?
+        return @recent[name] if @recent
+        return @aur_index[name] && Oj.load(@aur_index[name]) if @aur_index
+        aur_info([name]).find { |pkg| pkg['Name'] == name }
       else
-        get_json("#{@registry_url}/packages/search/json/?name=#{CGI.escape(name)}")['results']
+        return @official_index[name] if @official_index
+        results = search_results("name=#{CGI.escape(name)}").fetch('results')
+        pick_result(results.select { |pkg| pkg['pkgname'] == name })
       end
-      return nil if results.blank?
-      pick_result(results)
-    rescue
-      nil
+    rescue Faraday::Error, Oj::ParseError, KeyError
+      false
+    end
+
+    def aur_info(names)
+      query = names.map { |name| "arg[]=#{CGI.escape(name)}" }.join('&')
+      response = request("#{@registry_url}/rpc/v5/info?#{query}")
+      data = Oj.load(response.body) if response.success?
+      raise Faraday::Error, 'Invalid AUR response' unless data.is_a?(Hash) && data['type'] == 'multiinfo' && data['results'].is_a?(Array)
+      data['results']
+    end
+
+    def search_results(query)
+      response = request("#{@registry_url}/packages/search/json/?#{query}")
+      data = Oj.load(response.body) if response.success?
+      raise Faraday::Error, 'Invalid Arch response' unless data.is_a?(Hash) && data['valid'] != false && data['results'].is_a?(Array)
+      data
     end
 
     def map_package_metadata(pkg)
       return false if pkg.blank?
-      aur? ? map_aur(pkg) : map_official(pkg)
+      attributes = aur? ? map_aur(pkg) : map_official(pkg)
+      attributes.merge(status: 'active')
     end
 
     def versions_metadata(pkg_metadata, existing_version_numbers = [])
-      [pkg_metadata[:version_data]].compact
+      [pkg_metadata[:version]].compact
+    end
+
+    def update_existing_versions(package, versions)
+      package.versions.where(number: versions.pluck(:number), status: 'removed').update_all(status: nil, updated_at: Time.current)
     end
 
     def dependencies_metadata(_name, version, pkg_metadata)
-      return [] unless version == pkg_metadata.dig(:version_data, :number)
+      return [] unless version == pkg_metadata.dig(:version, :number)
       pkg_metadata[:dependencies] || []
     end
 
     def maintainers_metadata(name)
       pkg = fetch_package_metadata(name)
-      return [] if pkg.blank?
+      return if pkg.blank? || !pkg.key?(aur? ? 'Maintainer' : 'maintainers')
       logins = aur? ? [pkg['Maintainer'], *Array(pkg['CoMaintainers'])].compact : Array(pkg['maintainers'])
       logins.uniq.map do |login|
         {
@@ -142,16 +201,18 @@ module Ecosystem
       end
     end
 
-    def official_all_package_names
-      page = 1
-      names = []
-      loop do
-        data = get_json("#{@registry_url}/packages/search/json/?page=#{page}")
-        names.concat(data['results'].map { |r| r['pkgname'] })
-        break if page >= data['num_pages'].to_i
-        page += 1
+    def official_index
+      @official_index ||= begin
+        page = 1
+        packages = []
+        loop do
+          data = search_results("page=#{page}")
+          packages.concat(data.fetch('results'))
+          break if page >= data.fetch('num_pages')
+          page += 1
+        end
+        packages.group_by { |pkg| pkg.fetch('pkgname') }.transform_values { |results| pick_result(results) }
       end
-      names.uniq
     end
 
     def official_recently_updated_package_names
@@ -159,22 +220,41 @@ module Ecosystem
       rss.items.map { |i| i.link.chomp('/').split('/').last }.compact.uniq
     end
 
-    def aur_all_package_names
-      body = get_raw("#{@registry_url}/packages.gz")
-      body = Zlib::GzipReader.new(StringIO.new(body)).read if body.bytes.first(2) == [0x1f, 0x8b]
-      body.lines.map(&:strip).reject { |l| l.blank? || l.start_with?('#') }
+    def aur_index
+      @aur_index ||= begin
+        response = request("#{@registry_url}/packages-meta-ext-v1.json.gz")
+        raise "AUR archive returned HTTP #{response.status}" unless response.success?
+
+        # Keep each record encoded until its turn in the batch.
+        index = {}
+        io = StringIO.new(response.body)
+        io = Zlib::GzipReader.new(io) if response.body.b.start_with?("\x1f\x8b".b)
+        begin
+          io.each_line do |line|
+            line.strip!
+            next if line == '[' || line == ']'
+            line.delete_suffix!(',')
+            index[Oj.load(line).fetch('Name')] = line
+          end
+        ensure
+          io.close
+        end
+        raise 'Empty AUR archive' if index.empty?
+        index
+      end
     end
 
     def aur_recently_updated_package_names
       %w[/rss/modified /rss/].flat_map do |path|
-        doc = Nokogiri::XML(get_raw("#{@registry_url}#{path}"))
-        doc.css('item > title').map(&:text).map(&:strip)
-      end.compact.uniq
+        doc = Nokogiri::XML(get_raw_no_exception("#{@registry_url}#{path}").to_s)
+        doc.css('item > title').map { |title| title.text.strip }.compact_blank
+      rescue Faraday::Error
+        []
+      end.uniq
     end
 
     def pick_result(results)
-      return results.first if results.length == 1
-      results.find { |r| !r['repo'].to_s.include?('testing') } || results.first
+      results.find { |pkg| %w[core extra multilib].include?(pkg['repo']) } || results.first
     end
 
     def map_official(pkg)
@@ -188,7 +268,7 @@ module Ecosystem
         keywords_array: Array(pkg['groups']),
         namespace: pkg['repo'],
         dependencies: map_arch_dependencies(pkg, %w[depends makedepends checkdepends optdepends]),
-        version_data: {
+        version: {
           number: version,
           published_at: pkg['build_date'],
           metadata: {
@@ -222,7 +302,7 @@ module Ecosystem
         keywords_array: Array(pkg['Keywords']),
         namespace: pkg['Maintainer'],
         dependencies: map_arch_dependencies(pkg, %w[Depends MakeDepends CheckDepends OptDepends]),
-        version_data: {
+        version: {
           number: pkg['Version'],
           published_at: pkg['LastModified'].present? ? Time.at(pkg['LastModified'].to_i) : nil,
           metadata: {
@@ -260,7 +340,7 @@ module Ecosystem
     end
 
     def parse_dependency(str, kind)
-      name_part = str.split(':', 2).first.strip
+      name_part = str.split(/:\s+/, 2).first.strip
       m = name_part.match(/\A([^<>=]+)(.*)\z/)
       return nil unless m && m[1].present?
       {

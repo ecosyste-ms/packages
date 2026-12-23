@@ -14,22 +14,28 @@ module Ecosystem
       false
     end
 
-    def self.purl_type
+    def version_scheme
       'apk'
     end
 
-    def self.purl_namespace_in_name?
-      false
-    end
-
     def purl_params(package, version = nil)
+      qualifiers = { 'arch' => package.metadata['architecture'] }
+      qualifiers['distro'] = distro_qualifier if @registry.version.present?
       {
-        type: 'apk',
+        type: version_scheme,
         namespace: 'alpine',
         name: package.name.encode('iso-8859-1'),
         version: version.try(:number).try(:encode,'iso-8859-1'),
-        qualifiers: { 'arch' => package.metadata['architecture'] }
+        qualifiers: qualifiers
       }
+    end
+
+    def distro_qualifier
+      "alpine-#{@registry.version.delete_prefix('v')}"
+    end
+
+    def include_repository_url_in_purl?
+      false
     end
 
     def registry_url(package, version = nil)
@@ -174,6 +180,7 @@ module Ecosystem
       [{
         uuid: email,
         name: name,
+        email: email,
         url: "https://pkgs.alpinelinux.org/packages?maintainer=#{name}",
       }]
     end

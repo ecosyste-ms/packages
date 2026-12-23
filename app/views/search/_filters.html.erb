@@ -1,0 +1,28 @@
+<h2 class="h4 mx-3">Sort by</h2>
+<div class="list-group list-group-flush mb-4">
+  <% SearchHelper::SEARCH_SORTS.each do |label, sort| %>
+    <% target = sort == "relevance" ? filters.except(:sort) : filters.merge(sort: sort) %>
+    <%= link_to label, search_path(target), class: class_names("list-group-item list-group-item-action", active: @sort == sort), aria: { current: @sort == sort } %>
+  <% end %>
+</div>
+<% unless filters[:critical] %>
+  <%= link_to search_path(filters.merge(critical: true)), class: "d-flex justify-content-between align-items-center mx-3 mb-4" do %>
+    Critical packages only
+    <span class="badge bg-primary rounded-pill"><%= number_with_delimiter @facets[:critical] %></span>
+  <% end %>
+<% end %>
+<%= render "facet", title: "Ecosystem", counts: @facets[:ecosystems], filters: filters, key: :ecosystem unless @ecosystem %>
+<%= render "facet", title: "Registry", counts: @facets[:registries], filters: filters, key: :registry unless @registry %>
+<% unless filters[:released_within] %>
+  <h2 class="h4 mx-3">Last release</h2>
+  <div class="list-group list-group-flush mb-5">
+    <% SearchHelper::RELEASE_LABELS.each do |window, label| %>
+      <%= link_to search_path(filters.merge(released_within: window)), class: "list-group-item list-group-item-action d-flex justify-content-between align-items-center" do %>
+        <%= label %>
+        <span class="badge bg-primary rounded-pill"><%= number_with_delimiter @facets[:released_within][window] %></span>
+      <% end %>
+    <% end %>
+  </div>
+<% end %>
+<%= render "facet", title: "License", counts: @facets[:licenses], filters: filters, key: :license unless filters[:license] %>
+<%= render "facet", title: "Keyword", counts: @suggestions, filters: filters, key: :keywords if @suggestions.any? %>

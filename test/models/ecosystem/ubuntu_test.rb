@@ -63,16 +63,26 @@ class UbuntuTest < ActiveSupport::TestCase
     assert_equal '>= 1.14.9', deps[1][:requirements]
     assert_equal 'libgpm-dev', deps[2][:package_name]
     assert_equal '*', deps[2][:requirements]
+    assert deps[2][:optional]
+    assert_not deps[3][:optional]
   end
 
-  test 'parse_dependencies strips build profile restrictions' do
+  test 'parse_dependencies drops multiarch qualifiers from names' do
+    deps = @ecosystem.parse_dependencies('perl:native, python3:any (>= 3.11)', 'build')
+
+    assert_equal %w[perl python3], deps.map { |dep| dep[:package_name] }
+    assert_equal ['*', '>= 3.11'], deps.map { |dep| dep[:requirements] }
+    assert_equal [false, false], deps.map { |dep| dep[:optional] }
+  end
+
+  test 'build profiles make a dependency conditional' do
     deps_string = "cmake (>= 3.5), googletest (>= 1.12) [!mipsel !ppc64] <!nocheck>"
     deps = @ecosystem.parse_dependencies(deps_string, 'build')
 
     assert_equal 2, deps.length
-    # The <!nocheck> gets parsed as part of the dep but angle brackets are stripped
     assert_equal 'googletest', deps[1][:package_name]
     assert_equal '>= 1.12', deps[1][:requirements]
+    assert deps[1][:optional]
   end
 
   test 'parse_source_entry' do
@@ -96,6 +106,29 @@ class UbuntuTest < ActiveSupport::TestCase
     assert_equal 'main', result[:metadata][:component]
   end
 
+  test 'parse_source_entry joins a Binary field that wraps onto continuation lines' do
+    entry = <<~ENTRY
+      Package: gcc-12
+      Binary: gcc-12-base, libgcc-s1,
+       libstdc++6, gcc-12
+      Version: 12.2.0-13
+    ENTRY
+
+    result = @ecosystem.parse_source_entry(entry, 'main')
+
+    assert_equal 'gcc-12-base, libgcc-s1, libstdc++6, gcc-12', result[:metadata][:binary]
+  end
+
+  test 'parse_source_entry joins tab indented continuation lines' do
+    entry = "Package: tool-src\nBinary: tool,\n\ttool-extra\nBuild-Depends: debhelper-compat (= 13),\n\tpkg-config\nVersion: 1.0-1\n"
+
+    result = @ecosystem.parse_source_entry(entry, 'main')
+
+    assert_equal 'tool, tool-extra', result[:metadata][:binary]
+    assert_equal 'debhelper-compat (= 13), pkg-config', result[:metadata][:build_depends]
+    assert_equal '1.0-1', result[:version]
+  end
+
   test 'maintainers_metadata parses maintainer string' do
     @ecosystem.instance_variable_set(:@packages_by_name, {
       'aalib' => {
@@ -108,6 +141,7 @@ class UbuntuTest < ActiveSupport::TestCase
     assert_equal 1, maintainers.length
     assert_equal 'Jonathan Carter', maintainers[0][:name]
     assert_equal 'jcc@debian.org', maintainers[0][:uuid]
+    assert_equal 'jcc@debian.org', maintainers[0][:email]
   end
 
   test 'map_package_metadata returns expected format' do

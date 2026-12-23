@@ -1,21 +1,28 @@
 class UnseenController < ApplicationController
+  include ClickhouseReads
+  prepend_around_action :unseen_headers, only: :index
+
+  def unseen_headers(&block)
+    with_clickhouse_headers(clickhouse_enabled?("CLICKHOUSE_UNSEEN_REGISTRIES", params[:registry] || "global"), &block)
+  end
+
   def index
-    @scope = Package.includes(:registry).with_repo_metadata.where('packages.downloads > ?', 100_000).where("(repo_metadata ->> 'stargazers_count')::text::integer >= 1 AND (repo_metadata ->> 'stargazers_count')::text::integer < 100")
-
-    @all_registries = Registry.all
-    @registry_ids = Rails.cache.fetch("unseen_registry_counts", expires_in: 1.hour) do
-      @scope.pluck(:registry_id).tally
-    end
-    @registries = @registry_ids.map{|id, count| [@all_registries.find{|r| r.id == id}, count]}.compact.reject{|r, count| r.nil?}.sort_by{|r, count| -count}
-
-    if params[:registry]
-      @registry = Registry.find_by_name!(params[:registry])
-      @scope = @scope.where(registry_id: @registry.id)
+    @registry = Registry.find_by_name!(params[:registry]) if params[:registry]
+    scope = Package.includes(:registry).with_repo_metadata.where('packages.downloads > ?', 100_000)
+                   .where("(repo_metadata ->> 'stargazers_count')::text::integer BETWEEN 1 AND 99")
+    filtered = @registry ? scope.where(registry_id: @registry.id) : scope
+    page = clickhouse_result do
+      pagy = Pagy::Countless.new(page: pagy_get_page({}), limit: pagy_get_limit({}))
+      ClickhouseDiscovery.unseen(@registry, filtered, pagy)
     end
 
-    @scope = @scope.order(Arel.sql("(repo_metadata ->> 'stargazers_count')::text::integer ASC"))
-
-    @pagy, @packages = pagy_countless(@scope)
+    if page
+      @pagy, @packages, counts = page
+    else
+      counts = Rails.cache.fetch("unseen_registry_counts", expires_in: 1.hour) { scope.pluck(:registry_id).tally }
+      @pagy, @packages = pagy_countless(filtered.order(Arel.sql("(repo_metadata ->> 'stargazers_count')::text::integer ASC"), :id))
+    end
+    @registries = Registry.where(id: counts.keys).map { |r| [r, counts.fetch(r.id)] }.sort_by { |_, count| -count }
   end
 
   def ecosystem

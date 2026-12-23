@@ -1,6 +1,8 @@
 class UrlParser
+  SUBDOMAINS = "(?:www|ssh|raw|git|wiki)".freeze
+
   def self.parse(url)
-    new(url).parse
+    url_candidates(url).lazy.map { |candidate| new(candidate).parse }.find(&:present?)
   end
 
   def initialize(url)
@@ -19,13 +21,32 @@ class UrlParser
   end
 
   def self.parse_to_full_url(url)
-    new(url).parse_to_full_url
+    url_candidates(url).lazy.map { |candidate| new(candidate).parse_to_full_url }.find(&:present?)
   end
 
-  def self.try_all(url)
-    GithubUrlParser.parse_to_full_url(url) ||
-    GitlabUrlParser.parse_to_full_url(url) ||
-    BitbucketUrlParser.parse_to_full_url(url)
+  def self.try_all(url, forge_parser: ForgeUrlParser)
+    url_candidates(url).lazy.map do |candidate|
+      GithubUrlParser.parse_to_full_url(candidate) ||
+      GitlabUrlParser.parse_to_full_url(candidate) ||
+      BitbucketUrlParser.parse_to_full_url(candidate) ||
+      forge_parser.parse_to_full_url(candidate)
+    end.find(&:present?)
+  end
+
+  def self.url_candidates(url)
+    source = url.to_s
+    return [] if source.empty?
+
+    candidates = []
+    start = 0
+    source.scan(/[,;\s]+/) do
+      separator = Regexp.last_match
+      next unless source.match?(%r{\G(?:[a-z][a-z0-9+.-]*://|git@)}i, separator.end(0))
+
+      candidates << source[start...separator.begin(0)]
+      start = separator.end(0)
+    end
+    candidates << source[start..]
   end
 
   def parse_to_full_url
@@ -80,11 +101,11 @@ class UrlParser
   end
 
   def domain_regex
-    "#{domain}\.(#{tlds.join('|')})"
+    "#{domain}[.](#{tlds.join('|')})"
   end
 
   def website_url?
-    url.match(/www\.#{domain_regex}/i)
+    url.match(/(?:\A|[\/@])#{SUBDOMAINS}\.#{domain_regex}/i)
   end
 
   def includes_domain?
@@ -103,7 +124,7 @@ class UrlParser
   end
 
   def remove_anchors
-    self.url = url.dup.gsub(/(#\S*)$/i, '')
+    self.url = url.dup.sub(/#.*\z/m, '')
   end
 
   def remove_auth_user
@@ -135,15 +156,17 @@ class UrlParser
   end
 
   def remove_querystring
-    self.url = url.dup.gsub(/(\?\S*)$/i, '')
+    self.url = url.dup.sub(/\?.*\z/m, '')
   end
 
   def remove_scheme
-    self.url = url.dup.gsub(/(((git\+https|git|ssh|hg|svn|scm|http|https)+?:)+?)/i, '')
+    self.url = url.sub(%r{\A(https?://[^/]+/)(?:\1)+}i, '\1')
+    self.url = url.dup.gsub(/(?:git\+https|git|ssh|hg|svn|scm|http|https):/i, '')
+    self.url = url.sub(%r{\A(/*)([^/]+)/{2,}\2/}i, '\1\2/')
   end
 
   def remove_subdomain
-    self.url = url.dup.gsub(/(www|ssh|raw|git|wiki)+?\./i, '')
+    self.url = url.dup.sub(%r{\A/*#{SUBDOMAINS}\.(?=#{domain_regex})}i, '')
   end
 
   def remove_whitespace

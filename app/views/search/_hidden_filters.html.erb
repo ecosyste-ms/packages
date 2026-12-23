@@ -1,0 +1,6 @@
+<% filters.except(:keywords).each do |field, value| %>
+  <%= hidden_field_tag field, value, id: nil %>
+<% end %>
+<% filters.fetch(:keywords, []).each do |word| %>
+  <%= hidden_field_tag "keywords[]", word, id: nil %>
+<% end %>
