@@ -177,10 +177,40 @@ class NugetTest < ActiveSupport::TestCase
     assert_empty package.maintainers.reload
   end
 
-  def stub_nuget_search_import(name, results)
+  test 'sync takes repository metadata from the last listed release and keeps unlisted versions' do
+    registry = Registry.create!(name: 'NuGet.org', url: 'https://www.nuget.org', ecosystem: 'nuget')
+    entries = [
+      { id: 'ApacheThrift', version: '0.25.0', listed: true, published: '2026-09-30T23:21:22.987Z' },
+      { id: 'ApacheThrift', version: '1.0.0-dev', listed: false, published: '1900-01-01T00:00:00Z', deprecation: { reasons: ['Other'] } }
+    ]
+    registration = { items: [{ items: entries.map { |entry| { catalogEntry: entry } } }] }
+    stub_request(:get, 'https://api.nuget.org/v3/registration5-gz-semver2/apachethrift/index.json')
+      .to_return(body: registration.to_json)
+    stub_request(:get, 'https://azuresearch-usnc.nuget.org/query?q=packageid:apachethrift')
+      .to_return(body: { data: [] }.to_json)
+    base = 'https://api.nuget.org/v3-flatcontainer/apachethrift'
+    stub_request(:get, "#{base}/index.json").to_return(body: { versions: entries.pluck(:version) }.to_json)
+    stub_request(:get, "#{base}/0.25.0/apachethrift.nuspec")
+      .to_return(body: '<package><metadata><repository type="git" url="https://github.com/apache/thrift"/></metadata></package>')
+    stub_request(:get, "#{base}/1.0.0-dev/apachethrift.nuspec").to_return(body: '<package><metadata/></package>')
+    stub_request(:get, 'https://www.nuget.org/packages/apachethrift/').to_return(status: 200)
+
+    package = registry.sync_package('apachethrift').reload
+
+    assert_equal 'https://github.com/apache/thrift', package.repository_url
+    assert_equal false, package.versions.find_by!(number: '1.0.0-dev').metadata['listed']
+  end
+
+  test 'package metadata falls back to the last release when all versions are unlisted' do
+    stub_nuget_search_import('example', [], listed: false)
+
+    assert_equal 'example package', @ecosystem.package_metadata('example')[:description]
+  end
+
+  def stub_nuget_search_import(name, results, listed: true)
     registration = { items: [{ items: [{ catalogEntry: {
       id: name, version: '1.0.0', description: "#{name} package",
-      published: '2018-12-17T13:00:31Z', listed: true, dependencyGroups: []
+      published: '2018-12-17T13:00:31Z', listed: listed, dependencyGroups: []
     } }] }] }
     stub_request(:get, "https://api.nuget.org/v3/registration5-gz-semver2/#{name}/index.json")
       .to_return(status: 200, body: registration.to_json)
