@@ -53,6 +53,52 @@ class DistroReleasesRakeTest < ActiveSupport::TestCase
     end
   end
 
+  def with_registry_config
+    Dir.mktmpdir do |dir|
+      config = Pathname.new(dir).join('config')
+      config.mkpath
+      FileUtils.cp(Rails.root.join('config/distro_releases.yml'), config)
+      Rails.stubs(:root).returns(Pathname.new(dir))
+      yield config.join('read_only_registries.yml')
+    end
+  end
+
+  test 'removing a read-only entry withdraws only that advisory' do
+    bower = Registry.create!(name: 'Bower.io', ecosystem: 'bower', url: 'https://bower.io',
+                             metadata: { 'funded_packages_count' => 7 })
+    deno = Registry.create!(name: 'deno.land', ecosystem: 'deno', url: 'https://deno.land')
+    sync_lifecycles
+    assert_equal 'read_only', bower.reload.metadata.dig('lifecycle', 'status')
+    entries = YAML.safe_load_file(Rails.root.join('config/read_only_registries.yml'))
+    with_registry_config do |path|
+      path.write(entries.except('bower.io').to_yaml)
+      sync_lifecycles
+      assert_equal({ 'funded_packages_count' => 7 }, bower.reload.metadata)
+      assert_equal 'read_only', deno.reload.metadata.dig('lifecycle', 'status')
+
+      path.write('{}')
+      sync_lifecycles
+      refute deno.reload.metadata.key?('lifecycle')
+    end
+  end
+
+  test 'invalid read-only configuration preserves advisories while distribution feeds still refresh' do
+    bower = Registry.create!(name: 'bower.io', ecosystem: 'bower', url: 'https://bower.io')
+    sync_lifecycles
+    previous = bower.reload.metadata.fetch('lifecycle')
+    debian = registry('debian', '13')
+    with_registry_config do |path|
+      [nil, '', '[', '[]', 'deno.land: {}', 'deno.land: {source: example, checked_at: invalid}'].each do |content|
+        path.write(content) unless content.nil?
+        debian.update!(metadata: {})
+        _, error = capture_io { assert_raises(SystemExit) { sync_lifecycles } }
+        assert_includes error, 'read_only_registries'
+        assert_equal previous, bower.reload.metadata['lifecycle']
+        assert_equal '2026-01-01', debian.reload.metadata.dig('lifecycle', 'release_date')
+      end
+    end
+  end
+
   test 'an overlapping lifecycle task skips the feed and leaves the lock with the first run' do
     debian = registry('debian', '13')
     with_rake_lock('distro:sync_lifecycles') do |owned|
