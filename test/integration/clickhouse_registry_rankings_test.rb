@@ -98,6 +98,25 @@ class ClickhouseRegistryRankingsTest < ActiveSupport::TestCase
     assert_equal [0, 0], report.values_at(:changes, :conflicts)
   end
 
+  test "registry growth skips tiny percentile shifts but still corrects critical flags" do
+    @registry.update_column(:packages_count, 2_709_813)
+    @publisher.run(apply: true)
+    unchanged = @packages.last.reload
+    timestamp = unchanged.updated_at
+    @registry.update_column(:packages_count, 2_710_097)
+    assert_equal 0, @publisher.run[:changes]
+
+    @packages.first.update_column(:critical, false)
+    @packages[3].update_column(:critical, true)
+    assert_equal [2, 1, 1], @publisher.run.values_at(:changes, :promotions, :demotions)
+    assert_equal 2, @publisher.run(apply: true)[:written]
+    assert @packages.first.reload.critical
+    refute @packages[3].reload.critical
+    assert_equal 3.fdiv(2_710_097) * 100, @packages[3].rankings.fetch("downloads")
+    assert_equal timestamp, unchanged.reload.updated_at
+    assert_equal 0, @publisher.run[:changes]
+  end
+
   test "an unreachable threshold preserves every flag while updating rankings" do
     @packages.last.update!(status: "deprecated")
     before = @packages.map(&:critical)

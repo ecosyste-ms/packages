@@ -228,20 +228,26 @@ class RegistryRankingPublisher
           SELECT string_to_array(line, chr(9), '\\N') AS fields
           FROM string_to_table($1, chr(10)) AS rows(line)
         ) parsed
-      ), matched AS (
-        SELECT d.*, coalesce(p.critical, false) AS was_critical,
-               CASE WHEN p.rankings::jsonb @> d.scores THEN true ELSE NOT EXISTS (
-                 -- Different decimal spellings can round to the same Ruby Float.
-                 SELECT 1 FROM jsonb_each(d.scores) metric
-                 WHERE CASE WHEN json_typeof(p.rankings -> metric.key) = 'number' AND jsonb_typeof(metric.value) = 'number'
-                   THEN (p.rankings ->> metric.key)::float8 <> metric.value::float8
-                   ELSE (p.rankings -> metric.key)::jsonb IS DISTINCT FROM metric.value END
-               ) END AS current_rankings
+      ), matched AS MATERIALIZED (
+        SELECT d.*, coalesce(p.critical, false) AS was_critical, p.rankings::jsonb AS rankings,
+               -- Spread registry-wide drift across runs using 50% to 100% of the tolerance.
+               0.5 + (d.id % 1001) * 0.0005 AS tolerance_factor
         FROM packages p JOIN batch d
           ON p.id = d.id AND p.xmin = d.revision
         WHERE p.registry_id = #{@registry.id.to_i}
       ), changes AS (
-        SELECT * FROM matched WHERE NOT current_rankings OR flag <> was_critical
+        SELECT * FROM matched
+        WHERE flag <> was_critical OR CASE WHEN rankings @> scores THEN false ELSE EXISTS (
+          SELECT 1 FROM jsonb_each(scores) metric
+          CROSS JOIN LATERAL (VALUES (rankings -> metric.key, metric.value)) AS score(stored, proposed)
+          WHERE CASE WHEN jsonb_typeof(stored) = 'number' AND jsonb_typeof(proposed) = 'number' THEN
+            abs(stored::numeric - proposed::numeric) > least(0.05, stored::numeric * 0.001) * tolerance_factor
+            OR (metric.key = 'average' AND floor(stored::numeric) <> floor(proposed::numeric))
+            -- Badge labels use Ruby Float#round(1), which scales before rounding.
+            OR (least(stored::float8, proposed::float8) < 10.05
+                AND floor(stored::float8 * 10 + 0.5) <> floor(proposed::float8 * 10 + 0.5))
+          ELSE stored IS DISTINCT FROM proposed END
+        ) END
       )
       #{update}
       SELECT (SELECT count(*) FROM matched) AS matched, count(*) AS changed,
