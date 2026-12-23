@@ -7,14 +7,18 @@ class DistroLifecycleSync
   def call
     errors = {}
     tracked = DistroReleaseChecker.tracked_releases.keys + ['rpm']
-    sync_read_only_registries(errors, tracked)
-    checker = DistroReleaseChecker.new
     groups = Registry.where('LOWER(ecosystem) IN (?)', tracked).where.not(version: nil).group_by do |registry|
       ecosystem = registry.ecosystem.downcase
-      ecosystem == 'rpm' ? RPM_PRODUCTS[registry.metadata.to_h['distro'].to_s.downcase] : ecosystem
+      next ecosystem unless ecosystem == 'rpm'
+
+      RPM_PRODUCTS[registry.metadata['distro'].to_s.downcase] if registry.metadata.is_a?(Hash)
     end
+    Array(groups.delete(nil)).each do |registry|
+      errors["rpm/#{registry.name}"] = 'Missing or unmapped RPM distribution'
+    end
+    sync_read_only_registries(errors, groups.values.flatten.map(&:id))
+    checker = DistroReleaseChecker.new
     groups.each do |ecosystem, registries|
-      next unless ecosystem
       rolling, numbered = registries.partition { |registry| DistroReleaseChecker::ROLLING.include?(registry.version) }
       rolling.each { |registry| store(registry, 'config/distro_releases.yml', rolling: true) }
       next if numbered.empty?
@@ -62,10 +66,10 @@ class DistroLifecycleSync
     entries.transform_keys(&:downcase)
   end
 
-  def sync_read_only_registries(errors, tracked)
+  def sync_read_only_registries(errors, managed_ids)
     entries = read_only_entries
     configured = Registry.where('LOWER(name) IN (?)', entries.keys)
-    conflict = configured.where.not(version: nil).where('LOWER(ecosystem) IN (?)', tracked).pick(:name)
+    conflict = configured.where(id: managed_ids).pick(:name)
     raise "Distribution feed already manages #{conflict}" if conflict
 
     published = Registry.where("metadata -> 'lifecycle' ->> 'status' = 'read_only'")

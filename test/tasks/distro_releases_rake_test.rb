@@ -178,6 +178,7 @@ class DistroReleasesRakeTest < ActiveSupport::TestCase
     end
     { 'ubi-9' => '2032-05-31', 'epel-10' => '2035-05-31' }.each do |name, expected|
       lifecycle = Registry.find_by!(name: name).metadata.fetch('lifecycle')
+      assert_equal DistroReleaseChecker.feed_url('rhel'), lifecycle['source']
       assert_equal expected, lifecycle['support_end']
       assert_nil lifecycle.fetch('release_date')
       assert_nil lifecycle.fetch('extended_support_end')
@@ -185,16 +186,47 @@ class DistroReleasesRakeTest < ActiveSupport::TestCase
     assert_requested :get, DistroReleaseChecker.feed_url('rhel'), times: 1
   end
 
-  test 'an RPM feed outage preserves its previous dates while other feeds refresh' do
-    rocky = registry('RPM', '9')
-    rocky.update!(metadata: { distro: 'rocky', lifecycle: { support_end: '2032-05-31' } })
+  test 'unmapped and malformed RPM metadata are reported without blocking feeds or manual advisories' do
+    unknown = registry('rpm', '1')
+    unknown.update!(metadata: { distro: 'other' })
+    registry('RPM', '2').update!(metadata: 'malformed')
+    debian = registry('debian', '13')
+    stub_feed('debian', ['13'])
+    with_registry_config do |path|
+      path.write({ unknown.name => { 'source' => 'manual', 'checked_at' => '2025-01-01T00:00:00Z' } }.to_yaml)
+      _, errors = capture_io { assert_equal 2, assert_raises(SystemExit) { sync_lifecycles }.status }
+      assert_includes errors, 'rpm/rpm-1'
+      assert_includes errors, 'rpm/RPM-2'
+    end
+    assert_equal 'read_only', unknown.reload.metadata.dig('lifecycle', 'status')
+    assert_equal '2026-01-01', debian.reload.metadata.dig('lifecycle', 'release_date')
+  end
+
+  test 'a missing RHEL release keeps the previous UBI date and flags it once' do
+    ubi = registry('rpm', '9')
+    ubi.update!(metadata: { distro: 'ubi', lifecycle: { support_end: '2032-05-31' } })
+    stub_feed('rhel', ['10'])
+    assert_output('', /No release for rpm-9/) { sync_lifecycles }
+    previous = ubi.reload.metadata.fetch('lifecycle')
+    assert_equal '2032-05-31', previous['support_end']
+    assert previous['missing_since']
+    assert_silent { sync_lifecycles }
+    assert_equal previous, ubi.reload.metadata['lifecycle']
+  end
+
+  test 'a RHEL outage preserves UBI and EPEL dates while other feeds refresh' do
+    ubi = registry('RPM', '9')
+    ubi.update!(metadata: { distro: 'ubi', lifecycle: { support_end: '2032-05-31' } })
+    epel = registry('rpm', '10')
+    epel.update!(metadata: { distro: 'epel', lifecycle: { support_end: '2035-05-31' } })
     fedora = registry('rpm', '44')
     fedora.update!(metadata: { distro: 'fedora' })
-    stub_request(:get, DistroReleaseChecker.feed_url('rocky-linux')).to_return(status: 503)
+    stub_request(:get, DistroReleaseChecker.feed_url('rhel')).to_return(status: 503)
     stub_feed('fedora', ['44'])
 
-    assert_output('', /rocky-linux/) { assert_equal 2, assert_raises(SystemExit) { sync_lifecycles }.status }
-    assert_equal '2032-05-31', rocky.reload.metadata.dig('lifecycle', 'support_end')
+    assert_output('', /rhel/) { assert_equal 2, assert_raises(SystemExit) { sync_lifecycles }.status }
+    assert_equal '2032-05-31', ubi.reload.metadata.dig('lifecycle', 'support_end')
+    assert_equal '2035-05-31', epel.reload.metadata.dig('lifecycle', 'support_end')
     assert_equal '2026-01-01', fedora.reload.metadata.dig('lifecycle', 'release_date')
   end
 
