@@ -1,6 +1,7 @@
 require "test_helper"
 
 class DebUpstreamRepositoryTest < ActiveSupport::TestCase
+  LOOKUP = 'https://repos.ecosyste.ms/api/v1/repositories/lookup'
   UPSTREAM_METADATA = <<~YAML
     Bug-Database: https://github.com/rack/rack/issues
     Repository: https://github.com/rack/rack.git
@@ -216,7 +217,7 @@ class DebUpstreamRepositoryTest < ActiveSupport::TestCase
   end
 
   test 'a sync keeps the upstream repository found in the packaging files' do
-    @package.update!(metadata: { 'component' => 'main', 'upstream_repository_url' => 'https://github.com/rack/rack',
+    @package.update!(metadata: { 'component' => 'main', 'upstream_repository_url' => 'https://github.com/rack/rack', 'upstream_repository_id' => 456,
                                  'upstream_repository_source' => 'debian/upstream/metadata', 'upstream_repository_checked' => '3.1.20-0+deb13u2' })
     @ecosystem.stubs(:fetch_package_metadata).returns({ name: 'ruby-rack', version: '3.1.20-0+deb13u2', homepage: 'https://rack.github.io/',
                                                          repository_url: 'https://salsa.debian.org/ruby-team/ruby-rack', metadata: { component: 'main', priority: 'optional' } })
@@ -231,6 +232,7 @@ class DebUpstreamRepositoryTest < ActiveSupport::TestCase
     assert_equal 'https://github.com/rack/rack', metadata['upstream_repository_url']
     assert_equal 'debian/upstream/metadata', metadata['upstream_repository_source']
     assert_equal 'optional', metadata['priority']
+    assert_equal 456, metadata['upstream_repository_id']
   end
 
   test 'syncing a new version of an existing package keeps its build dependencies' do
@@ -305,6 +307,72 @@ class DebUpstreamRepositoryTest < ActiveSupport::TestCase
     UpdateUpstreamRepositoryWorker.new.perform(package.id)
 
     assert_equal 'https://gitlab.freedesktop.org/geoclue/geoclue', package.reload.metadata['upstream_repository_url']
+  end
+
+  test 'packaging files resolve a separate upstream ID without replacing Salsa' do
+    @package.update!(repo_metadata: { 'id' => 123 }, metadata: { 'component' => 'main',
+      'upstream_repository_url' => 'https://github.com/old/rack', 'upstream_repository_id' => 456 })
+    stub_request(:get, "#{@sources}/debian/upstream/metadata").to_return(body: UPSTREAM_METADATA)
+    stub_request(:get, LOOKUP).with(query: { url: 'https://github.com/rack/rack' }).to_return(body: '{"id":789}')
+
+    assert_difference -> { ResolveUpstreamRepositoryWorker.jobs.size }, 1 do
+      UpdateUpstreamRepositoryWorker.new.perform(@package.id)
+    end
+    assert_nil @package.reload.metadata['upstream_repository_id']
+    ResolveUpstreamRepositoryWorker.new.perform(@package.id)
+    assert_equal 789, @package.reload.metadata['upstream_repository_id']
+    assert_equal 123, @package.repository_id
+    assert_equal 'main', @package.metadata['component']
+
+    stub_request(:get, /sources\.debian\.org|salsa\.debian\.org/).to_return(status: 404)
+    UpdateUpstreamRepositoryWorker.new.perform(@package.id)
+    assert_nil @package.reload.metadata['upstream_repository_url']
+    assert_nil @package.metadata['upstream_repository_id']
+  end
+
+  test 'a checked Ubuntu release resolves a changed homepage and keeps its ID across syncs' do
+    registry = Registry.create!(name: 'ubuntu-24.04', version: '24.04', url: 'https://launchpad.net/ubuntu/noble', ecosystem: 'ubuntu')
+    package = registry.packages.create!(name: 'ruby-rack', ecosystem: 'ubuntu', latest_release_number: '1.0-1',
+      metadata: { upstream_repository_checked: '1.0-1', upstream_repository_source: 'homepage',
+                  upstream_repository_url: 'https://github.com/old/rack', upstream_repository_id: 123 })
+    data = { name: package.name, version: '1.0-1', homepage: 'https://github.com/rack/rack', metadata: { component: 'main' } }
+    registry.ecosystem_instance.stubs(:fetch_package_metadata).returns(data)
+    stub_request(:get, LOOKUP).with(query: { url: data[:homepage] }).to_return(body: '{"id":456}')
+
+    assert_difference -> { ResolveUpstreamRepositoryWorker.jobs.size }, 1 do
+      registry.sync_package(package.name, force: true)
+    end
+    assert_nil package.reload.metadata['upstream_repository_id']
+    ResolveUpstreamRepositoryWorker.new.perform(package.id)
+    assert_no_difference -> { ResolveUpstreamRepositoryWorker.jobs.size } do
+      registry.sync_package(package.name, force: true)
+    end
+    assert_equal 456, package.reload.metadata['upstream_repository_id']
+    data[:homepage] = nil
+    registry.sync_package(package.name, force: true)
+    assert_nil package.reload.metadata['upstream_repository_id']
+  end
+
+  test 'a late lookup cannot attach the previous ID to a new upstream' do
+    url = 'https://github.com/old/rack'
+    @package.update!(metadata: { upstream_repository_url: url })
+    stub_request(:get, LOOKUP).with(query: { url: url }).to_return do
+      @package.update!(metadata: { upstream_repository_url: 'https://github.com/rack/rack' })
+      { body: '{"id":456}' }
+    end
+    ResolveUpstreamRepositoryWorker.new.perform(@package.id)
+    assert_nil @package.reload.metadata['upstream_repository_id']
+    assert_equal 'https://github.com/rack/rack', @package.metadata['upstream_repository_url']
+  end
+
+  test 'a missing upstream stays unresolved and temporary Repos errors reach Sidekiq' do
+    url = 'https://github.com/rack/rack'
+    @package.update!(metadata: { upstream_repository_url: url })
+    stub_request(:get, LOOKUP).with(query: { url: url }).to_return({ status: 404 }, { status: 503 })
+    worker = ResolveUpstreamRepositoryWorker.new
+    worker.perform(@package.id)
+    assert_nil @package.reload.metadata['upstream_repository_id']
+    assert_raises(EcosystemsApiClient::ServerError) { worker.perform(@package.id) }
   end
 
   test 'the worker updates the package' do

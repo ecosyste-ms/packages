@@ -314,14 +314,25 @@ module Ecosystem
       if PACKAGING_UPSTREAM_SOURCES.include?(existing['upstream_repository_source'])
         metadata.merge!(existing.slice('upstream_repository_url', 'upstream_repository_source'))
       end
+      if metadata['upstream_repository_url'].present? && metadata['upstream_repository_url'] == existing['upstream_repository_url']
+        metadata.merge!(existing.slice('upstream_repository_id'))
+      end
       metadata
     end
 
     def after_package_synced(package)
+      resolve_upstream_repository_async(package)
       return if package.latest_release_number.blank?
       return if package.metadata.to_h['upstream_repository_checked'] == package.latest_release_number
 
       UpdateUpstreamRepositoryWorker.perform_async(package.id)
+    end
+
+    def resolve_upstream_repository_async(package)
+      metadata = package.metadata.to_h
+      return if metadata['upstream_repository_url'].blank? || Repository.valid_id?(metadata['upstream_repository_id'])
+
+      ResolveUpstreamRepositoryWorker.perform_async(package.id)
     end
 
     def update_upstream_repository(package)
@@ -329,6 +340,18 @@ module Ecosystem
       return if version.blank?
 
       url, source = packaging_upstream_repository(package, version)
+      package.with_lock do
+        return if package.latest_release_number != version
+
+        metadata = upstream_metadata(package, url, source)
+        metadata.delete('upstream_repository_id') if metadata['upstream_repository_url'] != package.metadata.to_h['upstream_repository_url']
+        metadata['upstream_repository_checked'] = version
+        package.update_columns(metadata: metadata, updated_at: Time.current)
+      end
+      resolve_upstream_repository_async(package)
+    end
+
+    def upstream_metadata(package, url, source)
       metadata = package.metadata.to_h.stringify_keys
       if url
         metadata.merge!('upstream_repository_url' => url, 'upstream_repository_source' => source)
@@ -337,8 +360,7 @@ module Ecosystem
       elsif metadata['upstream_repository_url'].blank?
         metadata.merge!(homepage_upstream_repository(package.homepage).stringify_keys)
       end
-      metadata['upstream_repository_checked'] = version
-      package.update_columns(metadata: metadata, updated_at: Time.current)
+      metadata
     end
 
     def packaging_upstream_repository(package, version)
