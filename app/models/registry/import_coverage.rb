@@ -12,11 +12,15 @@ class Registry::ImportCoverage
   end
 
   def existing_names(batch)
-    rows = @registry.packages.where(name: batch).pluck(:name, :status)
+    rpm = @registry.ecosystem_instance.is_a?(Ecosystem::Rpm)
+    columns = rpm ? [:name, :status, :last_synced_at] : [:name, :status]
+    rows = @registry.packages.where(name: batch).pluck(*columns)
     @matched += rows.length
     @inactive += rows.count { |_, status| status != 'active' }
     # Relisted Debian and Ubuntu packages count as present but still need a sync.
     rows.reject! { |_, status| status == 'removed' } if @registry.ecosystem_instance.is_a?(Ecosystem::Deb)
+    # An RPM import can save the package before it writes any versions.
+    rows.reject! { |_, status, synced_at| status == 'active' && synced_at.nil? } if rpm
     rows.map(&:first).to_set
   end
 

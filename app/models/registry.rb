@@ -241,7 +241,14 @@ class Registry < ApplicationRecord
   end
 
   def sync_missing_packages
-    sync_packages(missing_package_names)
+    names = missing_package_names
+    sync_packages(names)
+    if names.any? && ecosystem_instance.is_a?(Ecosystem::Rpm)
+      # Recount against the same in-memory index, including any failed imports.
+      missing_package_names
+      update_extra_counts
+    end
+    names
   end
 
   def sync_recently_updated_packages
