@@ -607,6 +607,40 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_equal actual_response.first['name'], @package.name
   end
 
+  test 'lookup by alpm purl drops distro namespace and searches all arch registries' do
+    official = Registry.create!(name: 'archlinux.org', url: 'https://archlinux.org', ecosystem: 'arch', default: true, metadata: { 'kind' => 'official' })
+    aur = Registry.create!(name: 'aur.archlinux.org', url: 'https://aur.archlinux.org', ecosystem: 'arch', default: false, metadata: { 'kind' => 'aur' })
+    package = aur.packages.create!(ecosystem: 'arch', name: 'yay')
+
+    get lookup_api_v1_packages_path(purl: 'pkg:alpm/arch/yay@12.5.7-1?arch=x86_64')
+    assert_response :success
+    actual_response = Oj.load(@response.body)
+    assert_equal 1, actual_response.length
+    assert_equal 'yay', actual_response.first['name']
+
+    official_package = official.packages.create!(ecosystem: 'arch', name: 'yay')
+    get lookup_api_v1_packages_path(purl: 'pkg:alpm/arch/yay?distro=arch-rolling')
+    assert_response :success
+    assert_equal [package.id, official_package.id].sort, Oj.load(@response.body).pluck('id').sort
+
+    post bulk_lookup_api_v1_packages_path, params: { purls: ["#{package.purl}&distro=arch-rolling", 'pkg:alpm/arch/yay?distro=alpine-3.19'] }
+    assert_response :success
+    assert_equal [package.id], Oj.load(@response.body).pluck('id')
+  end
+
+  test 'bulk lookup scopes Debian and Alpine packages to the requested distribution and release' do
+    alpine = create_alpine_packages
+    debian = Registry.create!(name: 'debian', url: 'https://packages.debian.org', ecosystem: 'debian', version: '12')
+    ubuntu = Registry.create!(name: 'ubuntu', url: 'https://packages.ubuntu.com', ecosystem: 'ubuntu')
+    package = debian.packages.create!(ecosystem: 'debian', name: 'curl')
+    ubuntu.packages.create!(ecosystem: 'ubuntu', name: 'curl')
+
+    post bulk_lookup_api_v1_packages_path, params: { purls: ['pkg:deb/debian/curl@8.5.0-2?distro=debian-12', 'pkg:apk/alpine/curl?distro=alpine-3.19'] }
+    assert_response :success
+    actual_response = Oj.load(@response.body)
+    assert_equal [package.id, alpine.first.id].sort, actual_response.pluck('id').sort
+  end
+
   test 'lookup by purl with repository_url qualifier returns only packages from specified registry' do
     # Create two Maven registries
     @maven_central = Registry.create(name: 'repo1.maven.org', url: 'https://repo1.maven.org/maven2', ecosystem: 'maven', default: true)

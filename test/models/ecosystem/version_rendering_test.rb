@@ -6,6 +6,7 @@ class EcosystemVersionRenderingTest < ActiveSupport::TestCase
     'adelie' => { name: 'curl', install: 'apk add curl', documentation: nil },
     'alire' => { name: 'ada_caser', install: ['alr with ada_caser', 'alr with ada_caser=1.2.3'], documentation: nil },
     'alpine' => { name: 'curl', install: 'apk add curl', documentation: nil },
+    'arch' => { name: 'jq', install: 'pacman -S jq', documentation: nil },
     'bazel' => {
       name: 'abseil-cpp',
       install: ['bazel_dep(name = "abseil-cpp")', 'bazel_dep(name = "abseil-cpp", version = "1.2.3")'],

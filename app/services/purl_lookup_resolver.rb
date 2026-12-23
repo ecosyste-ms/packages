@@ -7,6 +7,8 @@ class PurlLookupResolver
 
   def ecosystem
     case @purl.type
+    when "alpm"
+      "arch" if @purl.namespace == "arch"
     when "apk"
       @purl.namespace if %w[alpine postmarketos adelie].include?(@purl.namespace)
     when "deb"
@@ -17,7 +19,7 @@ class PurlLookupResolver
   end
 
   def package_name(namespace: @purl.namespace)
-    return @purl.name if %w[apk deb rpm].include?(@purl.type)
+    return @purl.name if %w[alpm apk deb rpm].include?(@purl.type)
 
     separator = Ecosystem::Base.purl_type_to_namespace_separator(@purl.type)
     return if separator.nil?
@@ -59,6 +61,7 @@ class PurlLookupResolver
   end
 
   def matches_distro?(registry, distro)
+    return %w[arch archlinux].include?(distro.partition('-').first) if @purl.type == "alpm"
     return false if registry.version.blank?
 
     ecosystem = registry.ecosystem_instance

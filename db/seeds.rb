@@ -54,6 +54,8 @@ default_registries = [
   {name: 'huggingface.co', url: 'https://huggingface.co', ecosystem: 'huggingface', github: 'huggingface', default: true, rate_limit: 3},
   {name: 'ollama.com', url: 'https://ollama.com', ecosystem: 'ollama', github: 'ollama', default: true, rate_limit: 3},
   {name: 'pkg.adelielinux.org', url: "https://pkg.adelielinux.org/current", ecosystem: "adelie", github: "AdelieLinux", default: true, metadata: {repos: ['system', 'user']}},
+  {name: 'archlinux.org', url: 'https://archlinux.org', ecosystem: 'arch', github: 'archlinux', default: true, metadata: {'kind' => 'official'}, rate_limit: 2},
+  {name: 'aur.archlinux.org', url: 'https://aur.archlinux.org', ecosystem: 'arch', github: 'archlinux', default: false, metadata: {'kind' => 'aur'}, rate_limit: 0.04},
   {name: 'bioconductor.org', url: 'https://bioconductor.org', ecosystem: 'bioconductor', github: 'Bioconductor', default: true},
   {name: 'open-vsx.org', url: 'https://open-vsx.org', ecosystem: 'openvsx', default: true, github: 'open-vsx'},
   {name: 'build.shibboleth.net', url: 'https://build.shibboleth.net/nexus/content/repositories/releases', ecosystem: 'maven', github: 'shibboleth', default: false},

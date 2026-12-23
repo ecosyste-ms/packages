@@ -1347,7 +1347,7 @@ class Package < ApplicationRecord
 
     by_ecosystem = Hash.new { |h, k| h[k] = [] }
     repo_urls = []
-    rpm_groups = {}
+    distro_groups = {}
 
     purl_strings.each do |purl_string|
       purl = Purl.parse(purl_string.gsub('npm/@', 'npm/%40'))
@@ -1355,9 +1355,9 @@ class Package < ApplicationRecord
         repo_urls << "https://github.com/#{purl.namespace}/#{purl.name}".downcase
         next
       end
-      if purl.type == 'rpm'
-        key = [purl.namespace, purl.qualifiers.to_h.slice('distro', 'repository_url')]
-        group = rpm_groups[key] ||= { registry_ids: PurlLookupResolver.new(purl).registry_ids, names: [] }
+      if %w[alpm apk deb rpm].include?(purl.type)
+        key = [purl.type, purl.namespace, purl.qualifiers.to_h.slice('distro', 'repository_url')]
+        group = distro_groups[key] ||= { registry_ids: PurlLookupResolver.new(purl).registry_ids, names: [] }
         group[:names] << purl.name
         next
       end
@@ -1372,7 +1372,7 @@ class Package < ApplicationRecord
       Rails.logger.warn("Invalid PURL in bulk lookup: #{purl_string} - #{e.message}")
     end
 
-    ids = rpm_groups.values.flat_map do |group|
+    ids = distro_groups.values.flat_map do |group|
       where(registry_id: group[:registry_ids], name: group[:names].uniq).pluck(:id)
     end
     by_ecosystem.each do |ecosystem, names|
