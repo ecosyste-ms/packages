@@ -28,6 +28,116 @@ class DistroReleasesRakeTest < ActiveSupport::TestCase
     Registry.create!(name: name, ecosystem: ecosystem, version: version, url: "https://example.org/#{name}")
   end
 
+  test 'sync reports publishing restrictions only for the named registries' do
+    deno = Registry.create!(name: 'Deno.land', ecosystem: 'deno', url: 'https://deno.land',
+                            metadata: { 'funded_packages_count' => 7 })
+    mirror = Registry.create!(name: 'mirror.example.org', ecosystem: 'deno', url: 'https://mirror.example.org')
+    bower = Registry.create!(name: 'bower.io', ecosystem: 'bower', url: 'https://bower.io')
+    pods = Registry.create!(name: 'cocoapods.org', ecosystem: 'cocoapods', url: 'https://cocoapods.org')
+    assert_silent { sync_lifecycles }
+
+    assert_equal 7, deno.reload.metadata['funded_packages_count']
+    snapshot = deno.metadata.fetch('lifecycle')
+    assert_equal 'read_only', snapshot['status']
+    assert_equal 'JSR', snapshot['replacement']
+    assert_nil snapshot.fetch('support_end')
+    refute mirror.reload.metadata.key?('lifecycle')
+    assert_equal 'read_only', bower.reload.metadata.dig('lifecycle', 'status')
+    assert_equal 'npm', bower.metadata.dig('lifecycle', 'replacement')
+    assert_equal 'read_only', pods.reload.metadata.dig('lifecycle', 'status')
+    assert_equal 'Swift Package Manager', pods.metadata.dig('lifecycle', 'replacement')
+
+    travel 1.week do
+      assert_silent { sync_lifecycles }
+      assert_equal snapshot, deno.reload.metadata['lifecycle']
+    end
+  end
+
+  def with_registry_config
+    Dir.mktmpdir do |dir|
+      config = Pathname.new(dir).join('config')
+      config.mkpath
+      FileUtils.cp(Rails.root.join('config/distro_releases.yml'), config)
+      Rails.stubs(:root).returns(Pathname.new(dir))
+      yield config.join('read_only_registries.yml')
+    end
+  end
+
+  test 'removing a read-only entry withdraws only that advisory' do
+    bower = Registry.create!(name: 'Bower.io', ecosystem: 'bower', url: 'https://bower.io',
+                             metadata: { 'funded_packages_count' => 7 })
+    deno = Registry.create!(name: 'deno.land', ecosystem: 'deno', url: 'https://deno.land')
+    sync_lifecycles
+    assert_equal 'read_only', bower.reload.metadata.dig('lifecycle', 'status')
+    entries = YAML.safe_load_file(Rails.root.join('config/read_only_registries.yml'))
+    with_registry_config do |path|
+      path.write(entries.except('bower.io').to_yaml)
+      sync_lifecycles
+      assert_equal({ 'funded_packages_count' => 7 }, bower.reload.metadata)
+      assert_equal 'read_only', deno.reload.metadata.dig('lifecycle', 'status')
+
+      path.write('{}')
+      sync_lifecycles
+      refute deno.reload.metadata.key?('lifecycle')
+    end
+  end
+
+  test 'invalid read-only configuration preserves advisories while distribution feeds still refresh' do
+    bower = Registry.create!(name: 'bower.io', ecosystem: 'bower', url: 'https://bower.io')
+    sync_lifecycles
+    previous = bower.reload.metadata.fetch('lifecycle')
+    debian = registry('debian', '13')
+    entry = { 'source' => 'https://deno.land/x', 'checked_at' => '2025-01-01T00:00:00Z' }
+    invalid = [nil, '', '[', '[]', 'deno.land: {}',
+               { 'deno.land' => entry.merge('replacment' => 'JSR') }.to_yaml,
+               { 'deno.land' => entry.merge('replacement' => ' ') }.to_yaml,
+               { 'deno.land' => entry, 'Deno.land' => entry }.to_yaml,
+               "deno.land: {}\ndeno.land: {source: example, checked_at: '2025-01-01T00:00:00Z'}"]
+    %w[invalid 2025-02-30T00:00:00Z 2025-01-01T00:00:00 2099-01-01T00:00:00Z].each do |timestamp|
+      invalid << { 'deno.land' => entry.merge('checked_at' => timestamp) }.to_yaml
+    end
+    with_registry_config do |path|
+      invalid.each do |content|
+        path.write(content) unless content.nil?
+        debian.update!(metadata: {})
+        _, error = capture_io { assert_raises(SystemExit) { sync_lifecycles } }
+        assert_includes error, 'read_only_registries'
+        assert_equal previous, bower.reload.metadata['lifecycle']
+        assert_equal '2026-01-01', debian.reload.metadata.dig('lifecycle', 'release_date')
+      end
+    end
+  end
+
+  test 'manual advisories cannot replace distribution dates when the feed is unavailable' do
+    debian = registry('Debian', '13')
+    sync_lifecycles
+    previous = debian.reload.metadata.fetch('lifecycle')
+    stub_feed('debian', [])
+    with_registry_config do |path|
+      path.write({ debian.name => { 'source' => 'example', 'checked_at' => '2025-01-01T00:00:00Z' } }.to_yaml)
+      _, error = capture_io { assert_raises(SystemExit) { sync_lifecycles } }
+      assert_includes error, 'read_only_registries'
+      assert_includes error, debian.name
+      assert_equal previous, debian.reload.metadata['lifecycle']
+    end
+  end
+
+  test 'a failed registry update and a feed with the same name report separate errors' do
+    invalid = Registry.create!(name: 'debian', ecosystem: 'bower', url: 'https://example.org/debian')
+    invalid.update_column(:metadata, { 'rate_limit' => -1 })
+    deno = Registry.create!(name: 'deno.land', ecosystem: 'deno', url: 'https://deno.land')
+    registry('debian', '13')
+    stub_feed('debian', [])
+    entry = { 'source' => 'example', 'checked_at' => '2025-01-01T00:00:00Z' }
+    with_registry_config do |path|
+      path.write({ invalid.name => entry, deno.name => entry.dup }.to_yaml)
+      _, error = capture_io { assert_raises(SystemExit) { sync_lifecycles } }
+      assert_includes error, 'read_only_registries/debian'
+      assert_includes error, 'no published releases'
+      assert_equal 'read_only', deno.reload.metadata.dig('lifecycle', 'status')
+    end
+  end
+
   test 'an overlapping lifecycle task skips the feed and leaves the lock with the first run' do
     debian = registry('debian', '13')
     with_rake_lock('distro:sync_lifecycles') do |owned|

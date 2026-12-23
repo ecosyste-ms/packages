@@ -2069,6 +2069,36 @@ components:
         metadata:
           type: object
           nullable: true
+          description: Registry metadata can include publishing restrictions, distribution release dates and import counts.
+          additionalProperties: true
+          properties:
+            lifecycle:
+              $ref: '#/components/schemas/RegistryLifecycle'
+            import_coverage:
+              description: Counts distinct package names before the daily sync imports or restores packages. A complete scan can still have missing packages.
+              example:
+                state: partial
+                checked_at: '2026-12-22T19:24:03Z'
+                index_date: null
+                published: 144060
+                scanned: 120000
+                matched: 109998
+                inactive: 0
+                missing: 10002
+              allOf:
+                - $ref: '#/components/schemas/RegistryImportScan'
+                - type: object
+                  properties:
+                    last_complete:
+                      description: The most recent complete comparison, if one exists and the latest scan was partial or failed.
+                      allOf:
+                        - $ref: '#/components/schemas/RegistryImportScan'
+                        - type: object
+                          required: [index_date, published, scanned, matched, inactive, missing, unlisted]
+                          properties:
+                            state:
+                              type: string
+                              enum: [complete]
         created_at:
           type: string
           format: date-time
@@ -2083,6 +2113,91 @@ components:
           type: string
         purl_type:
           type: string
+    RegistryLifecycle:
+      type: object
+      description: Publishing restrictions apply to the registry. Support dates apply to distribution releases. FreeBSD and pkgsrc use the corresponding FreeBSD and NetBSD major branch dates.
+      required: [rolling, source, checked_at, release_date, support_end, extended_support_end]
+      properties:
+        status:
+          type: string
+          enum: [read_only]
+          description: A read-only registry no longer accepts new package registrations. Existing Bower packages can still receive versions through Git tags. An absent status gives no information about write access.
+          example: read_only
+        replacement:
+          type: string
+          description: Suggested alternative for publishing or managing packages, such as npm for Bower.
+          example: npm
+        rolling:
+          type: boolean
+          description: True for rolling channels such as Alpine edge. A numbered release with unknown dates has a value of false.
+        source:
+          type: string
+          description: Registry announcement or release feed URL, or a configuration path for a rolling channel.
+        checked_at:
+          type: string
+          format: date-time
+          description: Last successful lifecycle check. For read-only registries this is the date and time of manual verification.
+        release_date:
+          type: string
+          format: date
+          nullable: true
+          description: Distribution release date, or null when unknown or inapplicable.
+        support_end:
+          type: string
+          format: date
+          nullable: true
+          description: End of ordinary support, including Debian LTS. Null if unknown or inapplicable.
+        extended_support_end:
+          type: string
+          format: date
+          nullable: true
+          description: End of extended support, or null when the source provides no date.
+        missing_since:
+          type: string
+          format: date-time
+          description: When a successful feed check first found the release missing. Packages retains previous dates and checked_at until the release reappears.
+      example:
+        rolling: false
+        source: https://endoflife.date/api/v1/products/ubuntu/
+        checked_at: '2026-12-22T20:16:05Z'
+        release_date: '2024-04-25'
+        support_end: '2029-05-31'
+        extended_support_end: '2034-04-25'
+    RegistryImportScan:
+      type: object
+      required: [state, checked_at]
+      properties:
+        state:
+          type: string
+          enum: [complete, partial, failed]
+          description: A complete scan compared the whole index. A partial scan stopped early or used an incomplete index. Failed scans omit counts.
+        checked_at:
+          type: string
+          format: date-time
+          description: When the scan ran.
+        index_date:
+          type: string
+          format: date
+          nullable: true
+          description: Date of the source index, or null when unavailable.
+        published:
+          type: integer
+          description: Distinct names in the available index, which may be incomplete.
+        scanned:
+          type: integer
+          description: Names compared with Packages before the scan stopped.
+        matched:
+          type: integer
+          description: Scanned names already in Packages, including inactive packages.
+        inactive:
+          type: integer
+          description: Matched names whose package status differs from active.
+        missing:
+          type: integer
+          description: Scanned names absent from Packages. This is a lower bound for a partial scan.
+        unlisted:
+          type: integer
+          description: Names in Packages absent from the index. Only complete scans include this count, which can change during concurrent imports.
     CompactPackage:
       type: object
       additionalProperties: false

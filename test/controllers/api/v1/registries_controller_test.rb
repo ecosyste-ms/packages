@@ -27,6 +27,21 @@ class ApiV1RegistriesControllerTest < ActionDispatch::IntegrationTest
     assert_equal actual_response.length, 2
   end
 
+  test 'registry list and detail expose the same publishing restriction after a lifecycle sync' do
+    bower = Registry.create!(name: 'bower.io', url: 'https://bower.io', ecosystem: 'bower')
+    assert_empty DistroLifecycleSync.new.call
+
+    get api_v1_registry_path(bower)
+    assert_response :success
+    lifecycle = response.parsed_body.fetch('metadata').fetch('lifecycle')
+    assert_equal 'read_only', lifecycle['status']
+    assert_equal 'npm', lifecycle['replacement']
+
+    get api_v1_registries_path(ecosystem: 'bower')
+    assert_response :success
+    assert_equal lifecycle, response.parsed_body.sole.dig('metadata', 'lifecycle')
+  end
+
   test 'get a registry' do
     get api_v1_registry_path(id: @registry.name)
     assert_response :success
