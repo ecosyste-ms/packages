@@ -28,7 +28,7 @@ namespace :packages do
     raise ArgumentError, 'Expected a Debian or Ubuntu registry' unless registry.ecosystem_instance.is_a?(Ecosystem::Deb)
 
     updated = 0
-    scope = registry.packages.where(upstream_repository_id: nil).where("metadata->>'upstream_repository_id' IS NOT NULL")
+    scope = registry.packages.where(clickhouse_upstream_repository_id: nil).where("metadata->>'upstream_repository_id' IS NOT NULL")
     scope.in_batches(of: 500, cursor: [:registry_id, :name]) do |batch|
       updated += RepositoryIdBackfill.with_lock_retries("#{registry.name} upstream IDs") do
         RepositoryIdBackfill.link_upstreams(batch)

@@ -131,7 +131,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_141000) do
     t.datetime "versions_updated_at"
     t.string "latest_published_release_number"
     t.bigint "repository_id"
-    t.bigint "upstream_repository_id"
+    t.bigint "clickhouse_upstream_repository_id"
     t.index "(((rankings ->> 'average'::text))::double precision)", name: "index_packages_on_rankings_average"
     t.index "(((repo_metadata ->> 'stargazers_count'::text))::integer) DESC NULLS LAST", name: "index_packages_on_stargazers_desc", where: "(length((repo_metadata)::text) > 2)"
     t.index "lower((metadata ->> 'upstream_repository_url'::text))", name: "index_packages_on_lower_upstream_repository_url", where: "((metadata ->> 'upstream_repository_url'::text) IS NOT NULL)"

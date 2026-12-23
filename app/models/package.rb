@@ -38,7 +38,7 @@ class Package < ApplicationRecord
   belongs_to :registry
   belongs_to :repository, optional: true
   before_save :assign_repository_id, if: :will_save_change_to_repo_metadata?
-  before_save :assign_upstream_repository_id, if: :will_save_change_to_metadata?
+  before_save :assign_clickhouse_upstream_repository_id, if: :will_save_change_to_metadata?
   counter_culture :registry
   has_many :versions
   has_many :dependencies # dependents 
@@ -784,12 +784,12 @@ class Package < ApplicationRecord
     id if Repository.valid_id?(id)
   end
 
-  def assign_upstream_repository_id
-    self.upstream_repository_id = upstream_id_from_metadata if %w[debian ubuntu].include?(ecosystem.to_s.downcase)
+  def assign_clickhouse_upstream_repository_id
+    self.clickhouse_upstream_repository_id = upstream_id_from_metadata if %w[debian ubuntu].include?(ecosystem.to_s.downcase)
   end
 
   def update_upstream_metadata(data)
-    update_columns(metadata: data, upstream_repository_id: upstream_id_from_metadata(data), updated_at: Time.current)
+    update_columns(metadata: data, clickhouse_upstream_repository_id: upstream_id_from_metadata(data), updated_at: Time.current)
   end
 
   def resolve_upstream_repository_id

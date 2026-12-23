@@ -19,7 +19,7 @@ class PackageTest < ActiveSupport::TestCase
     package = registry.packages.create!(name: 'chalk', ecosystem: 'npm', metadata: {
       'upstream_repository_url' => 'https://github.com/chalk/chalk', 'upstream_repository_id' => 123
     })
-    assert_nil package.reload.upstream_repository_id
+    assert_nil package.reload.clickhouse_upstream_repository_id
   end
 
   test 'rejects names with path traversal segments' do

@@ -51,7 +51,7 @@ class RepositoryIdBackfill
       Package.connection.execute("SET LOCAL lock_timeout = '1s'")
       batch.select(:id, :metadata).order(:name).lock("FOR NO KEY UPDATE").count do |package|
         id = package.upstream_id_from_metadata
-        id && package.update_columns(upstream_repository_id: id)
+        id && package.update_columns(clickhouse_upstream_repository_id: id)
       end
     end
   end

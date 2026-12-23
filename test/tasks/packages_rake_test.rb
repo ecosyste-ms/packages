@@ -29,17 +29,17 @@ class PackagesRakeTest < ActiveSupport::TestCase
     packages['rack'].update_columns(metadata: metadata)
     packages['missing'].update_columns(metadata: metadata.except('upstream_repository_url'))
     packages['invalid'].update_columns(metadata: metadata.merge('upstream_repository_id' => 'bad'))
-    packages['completed'].update_columns(metadata: metadata, upstream_repository_id: 42)
+    packages['completed'].update_columns(metadata: metadata, clickhouse_upstream_repository_id: 42)
     ENV.stubs(:fetch).with('REGISTRY').returns('Debian-13')
     task = Rake::Task['packages:backfill_upstream_repository_ids']
     assert_output(/Updated 1 /) { task.execute }
     assert_output(/Updated 0 /) { task.execute }
-    assert_equal 471102, packages['rack'].reload.upstream_repository_id
+    assert_equal 471102, packages['rack'].reload.clickhouse_upstream_repository_id
     assert_equal 54336445, packages['rack'].repository_id
     assert_equal metadata, packages['rack'].metadata
-    assert_nil packages['missing'].reload.upstream_repository_id
-    assert_nil packages['invalid'].reload.upstream_repository_id
-    assert_equal 42, packages['completed'].reload.upstream_repository_id
+    assert_nil packages['missing'].reload.clickhouse_upstream_repository_id
+    assert_nil packages['invalid'].reload.clickhouse_upstream_repository_id
+    assert_equal 42, packages['completed'].reload.clickhouse_upstream_repository_id
   end
 
   test 'recheck selects only previously checked missing upstreams after the cursor' do
