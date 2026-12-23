@@ -72,12 +72,71 @@ class CondaTest < ActiveSupport::TestCase
     assert_equal ['aiofiles'], all_package_names
   end
 
+  test 'status checks only read the channel and fall back to the package page on outage' do
+    registry = Registry.create!(@registry.attributes.slice('name', 'url', 'ecosystem', 'metadata'))
+    key = "#{registry.ecosystem_instance.index.snapshot_key}:channel"
+    package = registry.packages.create!(name: 'aiofiles', ecosystem: 'conda', status: 'removed')
+    url = 'https://repo.anaconda.com/pkgs/main/channeldata.json'
+    stub_request(:get, url).to_return(body: '{"packages":{"aiofiles":{}}}')
+    CheckPackageStatusWorker.new.perform(registry.id, package.id)
+    assert_equal 'active', package.reload[:status]
+    REDIS.del(key)
+    stub_request(:get, url).to_return(status: 503)
+    stub_request(:get, 'https://anaconda.org/anaconda/aiofiles').to_return(status: 404)
+    CheckPackageStatusWorker.new.perform(registry.id, package.id)
+    assert_equal 'removed', package.reload.status
+    assert_not_requested :get, %r{/repodata\.json\.zst}
+  ensure
+    REDIS.del(key) if key
+  end
+
+  test 'version refresh preserves the release date and known checksum when repodata omits it' do
+    registry = Registry.create!(@registry.attributes.slice('name', 'url', 'ecosystem', 'metadata'))
+    stub_main
+    stub_request(:get, 'https://api.anaconda.org/package/anaconda/aiofiles').to_return(body: '{}')
+    package = registry.sync_package('aiofiles')
+    version = package.versions.find_by!(number: '0.3.2')
+    record = { name: 'aiofiles', version: '0.3.2', timestamp: 1742216960, depends: ['python >=3.9'] }
+    body = { packages: { 'aiofiles-0.3.2-py35_0.tar.bz2' => record } }
+    stub_request(:get, 'https://repo.anaconda.com/pkgs/main/linux-32/repodata.json.zst')
+      .to_return(body: compressed(body.to_json))
+    UpdateVersionsWorker.new.perform(package.id)
+    assert_equal Time.at(1522782297), version.reload.registry_published_at
+    assert_equal "sha256-#{'a' * 64}", version.integrity
+    assert_equal '>=3.9', version.dependencies.sole.requirements
+    rebuilt = { 'packages.conda' => { 'aiofiles-0.3.2-py35_1.conda' => record.merge(build_number: 1) } }
+    stub_request(:get, 'https://repo.anaconda.com/pkgs/main/linux-32/repodata.json.zst')
+      .to_return(body: compressed(rebuilt.to_json))
+    UpdateVersionsWorker.new.perform(package.id)
+    assert_nil version.reload.integrity
+    assert_equal Time.at(1522782297), version.registry_published_at
+    assert_not_requested :get, 'https://repo.anaconda.com/pkgs/main/linux-64/repodata.json.zst'
+  ensure
+    REDIS.del("#{registry.ecosystem_instance.index.snapshot_key}:channel") if registry
+  end
+
+  test 'failure preparing the Main batch does not block the next registry' do
+    main = Registry.create!(@registry.attributes.slice('name', 'url', 'ecosystem', 'metadata'))
+    forge = Registry.create!(@registry2.attributes.slice('name', 'url', 'ecosystem', 'metadata'))
+    stub_main
+    stub_request(:get, 'https://repo.anaconda.com/pkgs/main/linux-64/repodata.json.zst').to_return(status: 503)
+    stub_forge('example', nil)
+    stub_request(:get, 'https://api.anaconda.org/package/conda-forge/example').to_return(body: '{}')
+    Registry.sync_all_missing_packages_async
+    assert_empty main.packages
+    assert_equal ['example'], forge.packages.pluck(:name)
+  ensure
+    [main, forge].compact.each { |reg| REDIS.del("#{reg.ecosystem_instance.index.snapshot_key}:channel") }
+  end
+
   test 'the scheduled sync compares shards, retries failed queues and imports new versions' do
     registry = Registry.create!(name: 'conda-forge.org', ecosystem: 'conda', url: 'https://conda-forge.org',
                                 metadata: { key: 'CondaForge', kind: 'conda-forge' })
     key = registry.ecosystem_instance.index.snapshot_key
     stub_forge('example', 'https://github.com/example/example')
+    Rails.logger.expects(:warn).with(regexp_matches(/Missing Conda checkpoint for conda-forge/))
     registry.sync_recently_updated_packages_async
+    Rails.logger.unstub(:warn)
     assert_empty SyncCondaPackagesWorker.jobs
     previous = REDIS.get(key)
     assert_predicate previous, :present?
@@ -183,9 +242,11 @@ class CondaTest < ActiveSupport::TestCase
     stub_request(:get, "#{root}/#{bad.unpack1('H*')}.msgpack.zst").to_return(body: 'corrupt')
     registry.sync_recently_updated_packages_async
     digest = Digest::SHA256.hexdigest(REDIS.get(key))
+    Rails.logger.expects(:warn).with(regexp_matches(%r{conda-forge\.org/broken.*Bad Conda shard})).twice
     SyncCondaPackagesWorker.new.perform(registry.id, %w[broken example], digest)
     assert_equal ['example'], registry.packages.pluck(:name)
     assert_equal [registry.id, ['broken'], digest], SyncCondaPackagesWorker.jobs.sole['args']
+    assert_in_delta 1.minute.from_now.to_f, SyncCondaPackagesWorker.jobs.sole['at'], 2
     assert_raises(RuntimeError) { SyncCondaPackagesWorker.drain }
   ensure
     REDIS.del(key, "#{key}:channel") if key
@@ -195,19 +256,23 @@ class CondaTest < ActiveSupport::TestCase
   test 'bulk conda-forge sync reads full indexes and preserves the build dependency constraints' do
     root = 'https://conda.anaconda.org/conda-forge'
     stub_request(:get, "#{root}/channeldata.json").to_return(body: '{"packages":{"other":{}}}')
-    stub_request(:get, %r{https://conda.anaconda.org/conda-forge/[^/]+/repodata.json.zst})
+    stub_request(:get, %r{\A#{Regexp.escape(root)}/[^/]+/repodata\.json\.zst\z})
       .to_return(body: compressed('{"packages":{}}'))
     record = { name: 'example', version: '2.0', build_number: 2, timestamp: 1742216960, depends: ['python >=3.12 *_cpython'] }
-    builds = { 'example-2.0-2.conda' => record, 'example-2.0-1.conda' => record.merge(build_number: 1, depends: []) }
+    builds = { 'example-2.0-2.conda' => record, 'example-2.0-1.conda' => record.merge(build_number: 1, timestamp: 1700000000000) }
     stub_request(:get, "#{root}/linux-64/repodata.json.zst")
       .to_return(body: compressed({ 'packages.conda' => builds,
-                                   'packages' => { 'example-2.0-0.tar.bz2' => record.merge(build_number: 0) } }.to_json))
+                                   'packages' => { 'example-2.0-2.tar.bz2' => record },
+                                   'signatures' => { 'example-2.0-2.conda' => { key: {} } } }.to_json))
+    windows = record.merge(timestamp: 1750000000, depends: [])
+    stub_request(:get, "#{root}/win-64/repodata.json.zst")
+      .to_return(body: compressed({ 'packages.conda' => { 'example-2.0-win_2.conda' => windows } }.to_json))
     stub_request(:get, 'https://api.anaconda.org/package/conda-forge/example').to_return(body: '{}')
     registry = Registry.create!(@registry2.attributes.slice('name', 'url', 'ecosystem', 'metadata'))
     registry.sync_packages(['example'] + Array.new(499) { |i| "absent-#{i}" })
     version = registry.packages.find_by!(name: 'example').versions.sole
     assert_equal "#{root}/linux-64/example-2.0-2.conda", version.metadata['download_url']
-    assert_equal Time.at(1742216960), version.published_at
+    assert_equal Time.at(1700000000), version.published_at
     assert_equal '>=3.12 *_cpython', version.dependencies.sole.requirements
   end
 

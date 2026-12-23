@@ -112,7 +112,7 @@ class Registry < ApplicationRecord
     frequently_synced.find_each(batch_size: 1) do |registry|
       yield registry
     rescue => error
-      raise unless registry.ecosystem == 'rpm'
+      raise unless %w[rpm conda].include?(registry.ecosystem)
       Rails.logger.error("Package sync failed for #{registry.name}: #{error.class}: #{error.message}")
     end
   end

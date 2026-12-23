@@ -18,6 +18,7 @@ module Ecosystem
         @forge = { 'Main' => false, 'CondaForge' => true }.fetch(registry.metadata.fetch('key'))
         @root = @forge ? 'https://conda.anaconda.org/conda-forge' : 'https://repo.anaconda.com/pkgs/main'
         @platforms = @forge ? FORGE : MAIN
+        @platform_order = @platforms.each_with_index.to_h
       end
 
       def fetch(path, etag = nil)
@@ -51,7 +52,7 @@ module Ecosystem
         data = Oj.load(fetch('channeldata.json').body, mode: :strict).fetch('packages')
         raise 'Invalid Conda channel' unless data.is_a?(Hash) && data.any?
 
-        data.transform_values! { |fields| fields.slice('description', 'home', 'license', 'dev_url') }
+        data.transform_values! { |fields| fields.slice('description', 'home', 'license', 'dev_url', 'subdirs') }
         REDIS.set(key, Zlib.deflate(data.to_msgpack, Zlib::BEST_SPEED), ex: 10.minutes.to_i) if @registry.persisted?
         data
       end
@@ -109,7 +110,10 @@ module Ecosystem
 
       def changes
         current = snapshot
-        return [] if previous.empty?
+        if previous.empty?
+          Rails.logger.warn("Missing Conda checkpoint for #{@registry.name}, recording a baseline")
+          return []
+        end
 
         current.flat_map do |arch, (_, records)|
           old = previous.dig(arch, 1) || {}
@@ -167,7 +171,9 @@ module Ecosystem
                  elsif @forge
                    shard_builds(name)
                  else
-                   bulk_builds([name], @platforms)[name]
+                   subdirs = channel.dig(name, 'subdirs')
+                   platforms = subdirs.present? ? @platforms & subdirs : @platforms
+                   bulk_builds([name], platforms)[name]
                  end
         return if builds.blank?
 
@@ -175,7 +181,9 @@ module Ecosystem
         {
           'name' => name, 'description' => data['description'], 'homepage' => data['home'],
           'licenses' => data['license'], 'repository_url' => data['dev_url'],
-          'versions' => builds.values.map(&:last)
+          'versions' => builds.values.map do |_, published, build|
+            build.merge('published_at' => published && Time.at(published / 1000).utc.strftime('%F %T %z'))
+          end
         }
       end
 
@@ -203,16 +211,19 @@ module Ecosystem
         number = record.fetch('version')
         timestamp = record['timestamp']
         timestamp *= 1000 if timestamp && timestamp < 10_000_000_000
-        rank = [record['build_number'].to_i, timestamp.to_i, file.end_with?('.tar.bz2') ? 1 : 0, arch, file]
-        return if builds[number] && (rank <=> builds[number].first) <= 0
+        rank = [record['build_number'].to_i, -@platform_order.fetch(arch), timestamp.to_i, file.end_with?('.conda') ? 1 : 0, file]
+        if (current = builds[number])
+          timestamp = [current[1], timestamp].compact.min
+          current[1] = timestamp
+          return if (rank <=> current.first) <= 0
+        end
 
         checksum = record['sha256']
         checksum = checksum.unpack1('H*') if checksum&.bytesize == 32
-        builds[number] = [rank, {
+        builds[number] = [rank, timestamp, {
           'number' => number, 'arch' => arch, 'original_license' => record['license'],
           'sha256' => checksum,
           'download_url' => "#{@root}/#{arch}/#{file}",
-          'published_at' => timestamp && Time.at(timestamp / 1000).utc.strftime('%F %T %z'),
           'dependencies' => record.fetch('depends', [])
         }]
       end

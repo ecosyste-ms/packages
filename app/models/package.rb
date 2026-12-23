@@ -569,7 +569,7 @@ class Package < ApplicationRecord
       if ecosystem.is_a?(Ecosystem::Packagist)
         update!(status: package_metadata.fetch(:status), metadata: metadata.to_h.except('packagist_removed_at').merge(package_metadata.fetch(:metadata).slice('malware', 'packagist_snapshot', 'abandoned')))
       end
-      if ecosystem.is_a?(Ecosystem::Packagist) || ecosystem.is_a?(Ecosystem::Deb)
+      if ecosystem.is_a?(Ecosystem::Packagist) || ecosystem.is_a?(Ecosystem::Deb) || ecosystem.is_a?(Ecosystem::Conda)
         existing_numbers = versions.pluck(:number).to_set
       end
       versions_metadata = ecosystem.versions_metadata(package_metadata, existing_numbers || [])

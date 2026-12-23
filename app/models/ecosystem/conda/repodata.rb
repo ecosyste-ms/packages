@@ -14,10 +14,15 @@ module Ecosystem
         {} if @depth == 3
       end
 
+      def hash_key(key)
+        @packages = %w[packages packages.conda].include?(key) if @depth == 1
+        key
+      end
+
       def hash_set(hash, key, value)
         if @depth == 3
           hash[key] = value
-        elsif @depth == 2 && key.end_with?('.conda', '.tar.bz2') && value.is_a?(Hash)
+        elsif @depth == 2 && @packages && key.end_with?('.conda', '.tar.bz2') && value.is_a?(Hash)
           @emit.call(key, value)
         elsif @depth == 1 && %w[packages packages.conda].include?(key)
           @found = true

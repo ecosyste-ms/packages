@@ -11,7 +11,7 @@ module CondaIndexHelper
   def stub_main
     root = 'https://repo.anaconda.com/pkgs/main'
     stub_request(:get, "#{root}/channeldata.json").to_return(body: {
-      packages: { aiofiles: { home: 'https://github.com/Tinche/aiofiles', license: 'Apache 2.0' } }
+      packages: { aiofiles: { home: 'https://github.com/Tinche/aiofiles', license: 'Apache 2.0', subdirs: ['linux-32'] } }
     }.to_json)
     record = { name: 'aiofiles', license: 'Apache 2.0', depends: ['python >=3.5,<3.6.0a0'], subdir: 'linux-32',
                sha256: 'a' * 64 }
@@ -19,7 +19,7 @@ module CondaIndexHelper
       'aiofiles-0.3.2-py35_0.tar.bz2' => record.merge(version: '0.3.2', timestamp: 1522782297000),
       'aiofiles-0.4.0-py35_0.tar.bz2' => record.merge(version: '0.4.0', timestamp: 1535422431000)
     } }
-    stub_request(:get, %r{https://repo.anaconda.com/pkgs/main/[^/]+/repodata.json.zst}).to_return(body: compressed('{"packages":{}}'))
+    stub_request(:get, %r{\A#{Regexp.escape(root)}/[^/]+/repodata\.json\.zst\z}).to_return(body: compressed('{"packages":{}}'))
     stub_request(:get, "#{root}/linux-32/repodata.json.zst").to_return(body: compressed(index.to_json))
   end
 

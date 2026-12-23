@@ -21,10 +21,12 @@ module Ecosystem
     end
 
     def check_status(package)
-      json = fetch_package_metadata(package.name)
-      return nil if json.present? && json.is_a?(Hash) && json["name"].present?
+      begin
+        return if index.channel.key?(package.name)
+      rescue StandardError => error
+        Rails.logger.warn("Conda channel unavailable for #{@registry.name}: #{error.message}")
+      end
 
-      # Fall back to a direct request if not cached
       url = registry_url(package)
       response = Faraday.get(url)
       return "removed" if [302, 404].include?(response.status)
@@ -115,15 +117,27 @@ module Ecosystem
     def update_existing_versions(package, versions)
       return if package.previously_new_record?
 
-      attrs = versions.index_by { |v| v.fetch(:number) }
+      versions.sort_by { |v| v.fetch(:number) }.each_slice(200) do |batch|
+        refresh_versions(package, batch.index_by { |v| v.fetch(:number) })
+      end
+    end
+
+    def refresh_versions(package, attrs)
       missing = []
       obsolete = []
       Version.transaction do
         package.versions.where(number: attrs.keys).order(:id).lock.preload(:dependencies).each do |version|
           build = attrs.fetch(version.number)
-          version.assign_attributes(build.slice(:published_at, :licenses).compact)
-          version.integrity = build[:integrity]
-          version.metadata = (version.metadata || {}).merge(build.fetch(:metadata).stringify_keys)
+          version.licenses = build[:licenses] if build[:licenses].present?
+          archive = build.fetch(:metadata).stringify_keys
+          metadata = version.metadata || {}
+          if build[:integrity] || metadata['download_url'] != archive['download_url']
+            version.integrity = build[:integrity]
+          end
+          published = build[:published_at] && Time.parse(build[:published_at])
+          stored = version.registry_published_at
+          version.published_at = published if published && (!stored || stored.year == 1970 || published < stored)
+          version.metadata = metadata.merge(archive)
           version.save! if version.changed?
           additions, removals = dependency_changes(version, @builds.fetch(version.number))
           missing.concat(additions)
