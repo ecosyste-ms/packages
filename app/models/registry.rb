@@ -244,8 +244,10 @@ class Registry < ApplicationRecord
     names = missing_package_names
     sync_packages(names)
     if names.any? && ecosystem_instance.is_a?(Ecosystem::Rpm)
-      # Recount against the same in-memory index, including any failed imports.
-      missing_package_names
+      remaining = missing_package_names & names
+      if remaining.any?
+        Rails.logger.warn("RPM sync for #{name} left #{remaining.size} unfinished (#{remaining.first(5).join(', ')})")
+      end
       update_extra_counts
     end
     names

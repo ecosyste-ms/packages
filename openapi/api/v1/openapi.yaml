@@ -2192,6 +2192,9 @@ components:
         inactive:
           type: integer
           description: Matched names whose package status differs from active.
+        interrupted:
+          type: integer
+          description: Active RPM packages among the matched names with no completed sync. These packages count as matched and remain eligible for retry.
         missing:
           type: integer
           description: Scanned names absent from Packages. This is a lower bound for a partial scan.

@@ -151,6 +151,7 @@ class RpmTest < ActiveSupport::TestCase
     end
     snapshot = @registry.reload.metadata.fetch('import_coverage')
     assert_equal 2, snapshot['matched']
+    assert_equal 0, snapshot['interrupted']
     assert_equal 0, snapshot['missing']
     assert_equal 2, @registry.versions_count
     assert_equal 2, @registry.active_packages_count
@@ -165,6 +166,26 @@ class RpmTest < ActiveSupport::TestCase
     end
     snapshot = @registry.reload.metadata.fetch('import_coverage')
     assert_equal 1, snapshot['missing']
+    assert_equal 0, snapshot['interrupted']
+    assert_equal 0, @registry.versions_count
+  end
+
+  test 'daily sync reports an interrupted import and warns when the retry fails' do
+    @rpm.stubs(:versions_metadata).raises('interrupted')
+    indexes([rpm('broken')]) do
+      capture_io { @registry.sync_missing_packages_async }
+      package = @registry.packages.find_by!(name: 'broken')
+      assert_nil package.last_synced_at
+      assert_empty package.versions
+      assert_equal ['broken'], @registry.missing_package_names
+      Rails.logger.expects(:warn).with { |message| message.include?('fedora-44') && message.include?('broken') }
+      capture_io { @registry.sync_missing_packages_async }
+    end
+    snapshot = @registry.reload.metadata.fetch('import_coverage')
+    assert_equal 1, snapshot['interrupted']
+    assert_equal 1, snapshot['matched']
+    assert_equal 0, snapshot['missing']
+    assert_equal 0, snapshot['unlisted']
     assert_equal 0, @registry.versions_count
   end
 
