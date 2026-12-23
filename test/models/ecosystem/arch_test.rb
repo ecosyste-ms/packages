@@ -143,9 +143,20 @@ class ArchTest < ActiveSupport::TestCase
   end
 
   test 'recently_updated_package_names official' do
+    feed = file_fixture('arch/official_feed.xml').read.sub('Recently updated packages', 'Résumé packages')
     stub_request(:get, "https://archlinux.org/feeds/packages/")
-      .to_return({ status: 200, body: file_fixture('arch/official_feed.xml') })
+      .to_return(body: feed.b)
     assert_equal %w[river-classic jq], @official.recently_updated_package_names
+  end
+
+  test 'recent updates defer packages still cooling down and queue the rest immediately' do
+    @official_registry.save!
+    package = @official_registry.packages.create!(name: 'jq', ecosystem: 'arch', last_synced_at: 2.minutes.ago)
+    stub_request(:get, "https://archlinux.org/feeds/packages/").to_return(body: file_fixture('arch/official_feed.xml'))
+    SyncArchPackagesWorker.expects(:perform_at).with(package.last_synced_at + 10.minutes, @official_registry.id, ['jq'])
+    SyncArchPackagesWorker.expects(:perform_async).with(@official_registry.id, ['river-classic'])
+
+    @official_registry.sync_recently_updated_packages_async
   end
 
   test 'recently_updated_package_names aur' do

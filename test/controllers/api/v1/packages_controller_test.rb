@@ -618,8 +618,12 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_equal 1, actual_response.length
     assert_equal 'yay', actual_response.first['name']
 
-    official.packages.create!(ecosystem: 'arch', name: 'yay')
-    post bulk_lookup_api_v1_packages_path, params: { purls: [package.purl] }
+    official_package = official.packages.create!(ecosystem: 'arch', name: 'yay')
+    get lookup_api_v1_packages_path(purl: 'pkg:alpm/arch/yay?distro=arch-rolling')
+    assert_response :success
+    assert_equal [package.id, official_package.id].sort, Oj.load(@response.body).pluck('id').sort
+
+    post bulk_lookup_api_v1_packages_path, params: { purls: ["#{package.purl}&distro=arch-rolling", 'pkg:alpm/arch/yay?distro=alpine-3.19'] }
     assert_response :success
     assert_equal [package.id], Oj.load(@response.body).pluck('id')
   end

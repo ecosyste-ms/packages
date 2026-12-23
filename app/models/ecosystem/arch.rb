@@ -39,8 +39,15 @@ module Ecosystem
     end
 
     def sync_recently_updated_packages_async(period: 15.minutes)
-      names = @registry.recently_updated_package_names_excluding_recently_synced
-      names.each_slice(aur? ? 50 : 1) do |batch|
+      names = @registry.recently_updated_package_names
+      recent = @registry.packages.where(name: names).where('last_synced_at > ?', 10.minutes.ago)
+                        .order(:last_synced_at).pluck(:name, :last_synced_at)
+      batch_size = aur? ? 50 : 1
+      recent.each_slice(batch_size) do |batch|
+        batch_names, sync_times = batch.transpose
+        SyncArchPackagesWorker.perform_at(sync_times.last + 10.minutes, @registry.id, batch_names)
+      end
+      (names - recent.map(&:first)).each_slice(batch_size) do |batch|
         SyncArchPackagesWorker.perform_async(@registry.id, batch)
       end
     end
@@ -216,7 +223,7 @@ module Ecosystem
     end
 
     def official_recently_updated_package_names
-      rss = SimpleRSS.parse(get_raw("#{@registry_url}/feeds/packages/"))
+      rss = SimpleRSS.parse(get_raw("#{@registry_url}/feeds/packages/").dup.force_encoding(Encoding::UTF_8))
       rss.items.map { |i| i.link.chomp('/').split('/').last }.compact.uniq
     end
 

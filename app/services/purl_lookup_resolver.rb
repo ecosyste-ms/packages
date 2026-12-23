@@ -61,6 +61,7 @@ class PurlLookupResolver
   end
 
   def matches_distro?(registry, distro)
+    return %w[arch archlinux].include?(distro.partition('-').first) if @purl.type == "alpm"
     return false if registry.version.blank?
 
     ecosystem = registry.ecosystem_instance
