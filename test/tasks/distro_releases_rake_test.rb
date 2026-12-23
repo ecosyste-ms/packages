@@ -87,8 +87,17 @@ class DistroReleasesRakeTest < ActiveSupport::TestCase
     sync_lifecycles
     previous = bower.reload.metadata.fetch('lifecycle')
     debian = registry('debian', '13')
+    entry = { 'source' => 'https://deno.land/x', 'checked_at' => '2025-01-01T00:00:00Z' }
+    invalid = [nil, '', '[', '[]', 'deno.land: {}',
+               { 'deno.land' => entry.merge('replacment' => 'JSR') }.to_yaml,
+               { 'deno.land' => entry.merge('replacement' => ' ') }.to_yaml,
+               { 'deno.land' => entry, 'Deno.land' => entry }.to_yaml,
+               "deno.land: {}\ndeno.land: {source: example, checked_at: '2025-01-01T00:00:00Z'}"]
+    %w[invalid 2025-02-30T00:00:00Z 2025-01-01T00:00:00 2099-01-01T00:00:00Z].each do |timestamp|
+      invalid << { 'deno.land' => entry.merge('checked_at' => timestamp) }.to_yaml
+    end
     with_registry_config do |path|
-      [nil, '', '[', '[]', 'deno.land: {}', 'deno.land: {source: example, checked_at: invalid}'].each do |content|
+      invalid.each do |content|
         path.write(content) unless content.nil?
         debian.update!(metadata: {})
         _, error = capture_io { assert_raises(SystemExit) { sync_lifecycles } }
@@ -96,6 +105,36 @@ class DistroReleasesRakeTest < ActiveSupport::TestCase
         assert_equal previous, bower.reload.metadata['lifecycle']
         assert_equal '2026-01-01', debian.reload.metadata.dig('lifecycle', 'release_date')
       end
+    end
+  end
+
+  test 'manual advisories cannot replace distribution dates when the feed is unavailable' do
+    debian = registry('Debian', '13')
+    sync_lifecycles
+    previous = debian.reload.metadata.fetch('lifecycle')
+    stub_feed('debian', [])
+    with_registry_config do |path|
+      path.write({ debian.name => { 'source' => 'example', 'checked_at' => '2025-01-01T00:00:00Z' } }.to_yaml)
+      _, error = capture_io { assert_raises(SystemExit) { sync_lifecycles } }
+      assert_includes error, 'read_only_registries'
+      assert_includes error, debian.name
+      assert_equal previous, debian.reload.metadata['lifecycle']
+    end
+  end
+
+  test 'a failed registry update and a feed with the same name report separate errors' do
+    invalid = Registry.create!(name: 'debian', ecosystem: 'bower', url: 'https://example.org/debian')
+    invalid.update_column(:metadata, { 'rate_limit' => -1 })
+    deno = Registry.create!(name: 'deno.land', ecosystem: 'deno', url: 'https://deno.land')
+    registry('debian', '13')
+    stub_feed('debian', [])
+    entry = { 'source' => 'example', 'checked_at' => '2025-01-01T00:00:00Z' }
+    with_registry_config do |path|
+      path.write({ invalid.name => entry, deno.name => entry.dup }.to_yaml)
+      _, error = capture_io { assert_raises(SystemExit) { sync_lifecycles } }
+      assert_includes error, 'read_only_registries/debian'
+      assert_includes error, 'no published releases'
+      assert_equal 'read_only', deno.reload.metadata.dig('lifecycle', 'status')
     end
   end
 
