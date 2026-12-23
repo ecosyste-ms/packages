@@ -66,13 +66,13 @@ GEM
       uri (>= 0.13.1)
     addressable (2.10.0)
       public_suffix (>= 2.0.2, < 8.0)
-    appsignal (5.0.8)
+    appsignal (5.0.9)
       logger
       rack (>= 2.0.0)
     base64 (0.3.0)
     bigdecimal (4.1.4)
     bindex (0.8.1)
-    bootsnap (1.27.0)
+    bootsnap (1.27.1)
       msgpack (~> 1.5)
     bootstrap (5.3.8)
       popper_js (>= 2.11.8, < 3)
@@ -81,7 +81,7 @@ GEM
     brotli (0.9.3)
     builder (3.3.0)
     cgi (0.5.2)
-    chartkick (5.3.1)
+    chartkick (5.3.2)
     concurrent-ruby (1.3.8)
     connection_pool (3.0.3)
     counter_culture (3.14.0)
@@ -91,7 +91,7 @@ GEM
       bigdecimal
       rexml
     crass (1.0.10)
-    csv (3.3.7)
+    csv (3.3.8)
     dalli (5.5.1)
       logger
     diff-lcs (2.1.0)
@@ -99,13 +99,13 @@ GEM
     dotenv-rails (3.2.0)
       dotenv (= 3.2.0)
       railties (>= 6.1)
-    drb (2.3.0)
+    drb (2.3.2)
     erb (6.1.0)
     erubi (1.13.1)
     ethon (0.19.2)
       ffi (>= 1.15.0)
       logger
-    faraday (2.16.0)
+    faraday (2.17.0)
       faraday-net_http (>= 2.0, < 3.6)
       json
       logger
@@ -127,7 +127,7 @@ GEM
     fuzzy_match (2.1.0)
     groupdate (6.8.0)
       activesupport (>= 7.2)
-    hashdiff (2.0.0)
+    hashdiff (2.0.1)
     i18n (1.15.2)
       concurrent-ruby (~> 1.0)
     io-console (0.9.6)
@@ -161,7 +161,7 @@ GEM
       prism (>= 1.5, < 3)
     mocha (3.1.0)
       ruby2_keywords (>= 0.0.5)
-    msgpack (1.8.7)
+    msgpack (1.8.8)
     net-http (0.11.1)
       net-protocol (>= 0.3.0)
       uri (>= 0.11.1)
@@ -191,7 +191,7 @@ GEM
     pg (1.7.1-aarch64-linux-musl)
     pg (1.7.1-arm64-darwin)
     pg (1.7.1-x86_64-linux)
-    pghero (4.1.0)
+    pghero (4.1.1)
       activerecord (>= 7.2)
     polyglot (0.3.5)
     popper_js (2.11.8)
@@ -243,11 +243,11 @@ GEM
       tsort (>= 0.2)
       zeitwerk (~> 2.6)
     rake (13.4.2)
-    rbs (4.3.0)
+    rbs (4.4.0)
       logger
       prism (>= 1.6.0)
       tsort
-    rdoc (8.1.0)
+    rdoc (8.2.0)
       erb
       prism (>= 1.6.0)
       rbs (>= 4.0.0)
@@ -261,7 +261,7 @@ GEM
       io-console (~> 0.9)
     request_store (1.7.0)
       rack (>= 1.4)
-    rexml (3.4.8)
+    rexml (3.5.2)
     rswag-api (2.17.0)
       activesupport (>= 5.2, < 8.2)
       railties (>= 5.2, < 8.2)
@@ -313,13 +313,13 @@ GEM
       actionpack (>= 6.1)
       activesupport (>= 6.1)
       sprockets (>= 3.0.0)
-    sqlite3 (2.10.2)
+    sqlite3 (2.11.0)
       mini_portile2 (~> 2.8.0)
-    sqlite3 (2.10.2-aarch64-linux-musl)
-    sqlite3 (2.10.2-arm-linux-gnu)
-    sqlite3 (2.10.2-arm-linux-musl)
-    sqlite3 (2.10.2-arm64-darwin)
-    sqlite3 (2.10.2-x86_64-linux-gnu)
+    sqlite3 (2.11.0-aarch64-linux-musl)
+    sqlite3 (2.11.0-arm-linux-gnu)
+    sqlite3 (2.11.0-arm-linux-musl)
+    sqlite3 (2.11.0-arm64-darwin)
+    sqlite3 (2.11.0-x86_64-linux-gnu)
     thor (1.5.0)
     tilt (2.10.0)
     timeout (0.6.1)
@@ -339,7 +339,7 @@ GEM
       actionview (>= 8.0.0)
       bindex (>= 0.4.0)
       railties (>= 8.0.0)
-    webmock (5.1.1)
+    webmock (6.0.0)
       addressable (>= 2.8.0)
       crack (>= 0.4.6)
       diff-lcs (>= 1.3, < 3)
@@ -426,34 +426,34 @@ CHECKSUMS
   activerecord (8.1.4.1) sha256=bd65599ca0b5d210937f835d42c7aff69d271741c75aab022730be6cbce67e87
   activesupport (8.1.4.1) sha256=16ac4f341ca65c85a1fcdb8ac73f68891aae9e3c4a6f9c3a27daed8b00017ed7
   addressable (2.10.0) sha256=5e13b9c001adf01dd65ad6e0d2a91d2bc07885c0ff2b83f48cbcd95e08d9de62
-  appsignal (5.0.8) sha256=cd328d850e1b199a0fac1b746856ea31bca7ef2cc3d51fe6aa61089c463ef75c
+  appsignal (5.0.9) sha256=671af543e00176fa4d3b0ba3781a4695e0412f02fceca87fa48767b9b6aca405
   base64 (0.3.0) sha256=27337aeabad6ffae05c265c450490628ef3ebd4b67be58257393227588f5a97b
   bigdecimal (4.1.4) sha256=786b23cdc1f7d300c68400d618781cf8c812a5eceb657e7792774569a8cae593
   bindex (0.8.1) sha256=7b1ecc9dc539ed8bccfc8cb4d2732046227b09d6f37582ff12e50a5047ceb17e
-  bootsnap (1.27.0) sha256=f36ce46cec20832af8b3896da403e26d5784dd744bc9491a94f9e32f3920405e
+  bootsnap (1.27.1) sha256=edb8a9b07cec3f0ae9471035a2ec9309abddaa2cbe68d65bf6f2a9701bce4676
   bootstrap (5.3.8) sha256=1c23b06df24ec28a0058ad90a0da93e260d2c0a5c453d7087f6bad428464742f
   bootstrap-icons (1.0.15) sha256=4a19c2360f88263c1606235813b8575ff3d6c0773174ed4ceb368628e5541ae9
   brotli (0.9.3) sha256=645eb1ebb7b3776ed4f794f636cc21ab0a0923f6f8e87eff2b111e70bbe02607
   builder (3.3.0) sha256=497918d2f9dca528fdca4b88d84e4ef4387256d984b8154e9d5d3fe5a9c8835f
-  bundler (4.1.2) sha256=00d5414102213caaae7b4ab058d4b921a27351ac3b87acdb261817f6dccbb667
+  bundler (4.1.4) sha256=06422046a19bb67b046795d744a662f01d03a7c5e8ef44afbc3431f31c8dee2f
   cgi (0.5.2) sha256=61ca30298171190fd4fa0d8018e57ada456eae9b7a2b78526debf7f0a0e6f8bb
-  chartkick (5.3.1) sha256=cf8aac931a9b51552c0b9dd964d6b00cdc3fc19a8658605ba86591fddb2ccfb8
+  chartkick (5.3.2) sha256=7c0750c01b4667467da84f89f6587a4bd961007867b0685a694c1739d8661afe
   concurrent-ruby (1.3.8) sha256=b2f1be836e968ccc78ccfce277ea79c72a88633f22306782c16ff23fb415d1e1
   connection_pool (3.0.3) sha256=e0f8ee3ee0039396753e06e8a2dde0ef028e40f7df29e97f57da7577c489cb5e
   counter_culture (3.14.0) sha256=386f10ba78837123443597212284f166a498abf36af4b6e85e2f280b908760f3
   crack (1.0.1) sha256=ff4a10390cd31d66440b7524eb1841874db86201d5b70032028553130b6d4c7e
   crass (1.0.10) sha256=2265b74cc2ed5ebce23a0253fc51041ed37049bd48ad9669d330fd1b036306f1
-  csv (3.3.7) sha256=15a3f16f6628da8664d455eb634e7f22031bcf53044923caf56975109e71b9f8
+  csv (3.3.8) sha256=1cac2923c8aace44c53f43953ab4ba38f347f4edccccec31c1e6036c09bf8a07
   dalli (5.5.1) sha256=d682b1494e8ccb88a8f55dbb759c75de38743640b34efc0e91a5d2c0f9ee89ba
   diff-lcs (2.1.0) sha256=dbb79800bf020b1c864a045e12fae8901b4986559f4078b79fe0541975506a7a
   dotenv (3.2.0) sha256=e375b83121ea7ca4ce20f214740076129ab8514cd81378161f11c03853fe619d
   dotenv-rails (3.2.0) sha256=657e25554ba622ffc95d8c4f1670286510f47f2edda9f68293c3f661b303beab
-  drb (2.3.0) sha256=f9565086a6f73af41499c3ccc051dc5211a8e085816eaae61802105cb42e6118
+  drb (2.3.2) sha256=14c535ddc25c0a3eebace5b61d30697bd55762d6accf53fa95bca18109e318ef
   ecosystems-bibliothecary (15.4.0)
   erb (6.1.0) sha256=23b3069b7da84f36519eb4a18f40bb8e79b98efa9afacdaaf19e39eff350037b
   erubi (1.13.1) sha256=a082103b0885dbc5ecf1172fede897f9ebdb745a4b97a5e8dc63953db1ee4ad9
   ethon (0.19.2) sha256=805717b6d0e6221e8a1d654270e839709846219df2e326d59642f595ae6de7b2
-  faraday (2.16.0) sha256=61129eff2d33a61d95d659de0abc553f53a9b9cca876495498a8b1ed711666a6
+  faraday (2.17.0) sha256=03133b59bf91442cc161eca7300b5c923024d2f67100b651baf584ce3d6c081d
   faraday-follow_redirects (0.5.0) sha256=5cde93c894b30943a5d2b93c2fe9284216a6b756f7af406a1e55f211d97d10ad
   faraday-net_http (3.5.0) sha256=2e7094c34e38754ee048cc3df47376f8657005d9375f8473bce1c3b526a22e36
   faraday-retry (2.4.0) sha256=7b79c48fb7e56526faf247b12d94a680071ff40c9fda7cf1ec1549439ad11ebe
@@ -466,7 +466,7 @@ CHECKSUMS
   ffi (1.17.4-x86_64-linux-gnu) sha256=9d3db14c2eae074b382fa9c083fe95aec6e0a1451da249eab096c34002bc752d
   fuzzy_match (2.1.0) sha256=e97e25d0eaee48a5f77ed970d007c7b6ff3c6a6858303fead2d1986859204dfc
   groupdate (6.8.0) sha256=16f90ea18ca981c38e41e592416480b28353aa5e5cc3e7cb13a68b8fb5d40510
-  hashdiff (2.0.0) sha256=2cb12ed1740f3c4a8047ded55aa01772532d6d5d09724f2797fbd50ad568596d
+  hashdiff (2.0.1) sha256=3c87c4ab7991b7481de66616081821f4785246c49bc3e40e7aed014e041cf55d
   i18n (1.15.2) sha256=00f9eb62412fe593b2a65a97daa75300d37abb8f7202ec748e94b6d46a9dd1b5
   io-console (0.9.6) sha256=1df4aee1622ab6666cd0a5ae5ad9ccc77bddd32d6c3a325fa452011ef1e4b9c1
   irb (1.19.0) sha256=55ee56acbdd6c9fe06a2e6909f46a24e5c41f45f16906bab04e8049cf46f1d27
@@ -480,7 +480,7 @@ CHECKSUMS
   mini_portile2 (2.8.9) sha256=0cd7c7f824e010c072e33f68bc02d85a00aeb6fce05bb4819c03dfd3c140c289
   minitest (6.1.0) sha256=ff373595aa8888631e8a5463986a76b3845346ae6d7fa46e139c1633d418076e
   mocha (3.1.0) sha256=75f42d69ebfb1f10b32489dff8f8431d37a418120ecdfc07afe3bc183d4e1d56
-  msgpack (1.8.7) sha256=dfefec761b5f9047e6e8d95d2c7f8af4b3725d984a01942adc533aa819a2df33
+  msgpack (1.8.8) sha256=c7eab4ba08d2b272bf1d8bf1c2f9342b90d8e7a230efd2bf66389052f123320e
   net-http (0.11.1) sha256=2d9b4c8547220c22943efa35447b324a8f84151a98a15159ff62f608981aac48
   net-protocol (0.4.0) sha256=f9f90c8c6f64794a45160bf422177a336db12809de3beeeaa26b88fcd2e8c853
   nio4r (2.7.5) sha256=6c90168e48fb5f8e768419c93abb94ba2b892a1d0602cb06eef16d8b7df1dca1
@@ -498,7 +498,7 @@ CHECKSUMS
   pg (1.7.1-aarch64-linux-musl) sha256=6b4c95bba9eedd44d59675406b51bc52533bdc8cdccbe2efb06266117d053993
   pg (1.7.1-arm64-darwin) sha256=5b50373b222910a1020da446e1536c6628824b6588644dcc29e070cb245d5502
   pg (1.7.1-x86_64-linux) sha256=38fb454ea0858eb76585c93807bfc4c7660d8edca7f098cdb422368511ba5c2f
-  pghero (4.1.0) sha256=e8000515afa825171c27648a1deae267864e054348efe2720d9186c2d2dac3de
+  pghero (4.1.1) sha256=8a5d4f7b628eb677d7abf606239e40f40d1756db526835503b0618e61622751f
   polyglot (0.3.5) sha256=59d66ef5e3c166431c39cb8b7c1d02af419051352f27912f6a43981b3def16af
   popper_js (2.11.8) sha256=f4b0be717fc0d50bdb3dbbc55788525a9e0e8f640b76c9971fc34ee609eadbd2
   postgresql_cursor (0.6.11) sha256=c1dc2c546f5e3f71b007b6f046f59e4860429f9a750bd16af47513a3808341f3
@@ -525,14 +525,14 @@ CHECKSUMS
   rails-html-sanitizer (1.7.2) sha256=a21ef45b7a6639fc8e2282473c547514cb86ae271616162a946bf89148fa2424
   railties (8.1.4.1) sha256=ff2ef4b5a62cbc89811f88be11c776e2ed71b14dd012eae6a494d37994aa9782
   rake (13.4.2) sha256=cb825b2bd5f1f8e91ca37bddb4b9aaf345551b4731da62949be002fa89283701
-  rbs (4.3.0) sha256=b8d2b93b10b13599251ffc47545773b10856ca42be83b1339c743e28ed4c9ee0
-  rdoc (8.1.0) sha256=befc37880a5cfd36dcb176c748b5fd5ee39dd3536a75e81824e4972ce230f60a
+  rbs (4.4.0) sha256=4e33e5fb6735a0a0bae8acc726c34f0cc404c47dd0895ec27c0b317f59b5463a
+  rdoc (8.2.0) sha256=c5dd59a5bec8d5eb2fda9e1de9fa9613576039ee42eaf73d209e2fb6cc67d70c
   redis (6.1.1) sha256=dd9c591a518c21ba42aa8d275dc7068d25dc4a352911280a644ec2abd0ebe573
   redis-client (0.31.0) sha256=6820cb2a21e6795a823141f50fd25e655de2b8dc8ff833b43509a27b0263fd75
   redis-prescription (2.6.0) sha256=a5ad06f67e940a092aabd5f240f6a65e7b65da54bfed68b5ce487e883a04c163
   reline (0.8.0) sha256=20788797551cb692dfb7a6b7e2b7e4de8560f31ba96c13582b359c5851f59837
   request_store (1.7.0) sha256=e1b75d5346a315f452242a68c937ef8e48b215b9453a77a6c0acdca2934c88cb
-  rexml (3.4.8) sha256=bea035564803d2b68ec88d389c0adfc04f425ce1367b10e50b6eda70622ad5ee
+  rexml (3.5.2) sha256=29fd9a1f0562a45eb9c4244d814731bac8371e587d22bf4a10ba472222640d0a
   rswag-api (2.17.0) sha256=728b336b65168ab8ab6024b0e5d267b485c22ccdeb9dfbfb6ec3bac423545a13
   rswag-ui (2.17.0) sha256=5f707b9b5e8171ddf9f519f6e401e79e419bd1d07387508603e76124f2443212
   ruby2_keywords (0.0.5) sha256=ffd13740c573b7301cf7a2e61fc857b2a8e3d3aff32545d6f8300d8bae10e3ef
@@ -552,12 +552,12 @@ CHECKSUMS
   spdx (2.0.12) sha256=c44ad4b9fbfa8138bfc1e8065fc7cf531207b63dccd2b63b0b61df7c5bdf80a6
   sprockets (4.4.1) sha256=fbd665edad0916de5c7abefef0fc616866a60c5e48ce2846f39ac3fc5df9e184
   sprockets-rails (3.5.2) sha256=a9e88e6ce9f8c912d349aa5401509165ec42326baf9e942a85de4b76dbc4119e
-  sqlite3 (2.10.2) sha256=f1ea68cd3287f8a49f39a088ac9e4bd0ef4e7f394c3d4a60dd4c7e44b0566964
-  sqlite3 (2.10.2-aarch64-linux-musl) sha256=4986fc40cdf21342362b72a941df28e95cfe0e644f3ad2532d948b157c39dbee
-  sqlite3 (2.10.2-arm-linux-gnu) sha256=762f609ef891463226b472d3df66aea84d5466ff4376d3ccf4a059718c4ce9c9
-  sqlite3 (2.10.2-arm-linux-musl) sha256=833623eaf1157b1b85d1c0830e3e8f9beb3bb95a9bec3d252f20557a50e9803a
-  sqlite3 (2.10.2-arm64-darwin) sha256=5b0d235ea037e6dcd1b8387a19d73be571917db9f93044d35741cf933a21a37d
-  sqlite3 (2.10.2-x86_64-linux-gnu) sha256=ca92731ab464df9cae503fa1a439a549e2724f6953c8c05a7769b59366e38f15
+  sqlite3 (2.11.0) sha256=2f573986b198efd55373261934ca2e0c13e2eae8703d6e751bd13b3f531f6047
+  sqlite3 (2.11.0-aarch64-linux-musl) sha256=0209a6e1e633ed53babc5fb8650fa06d07d5c85a0bbab81411d45596cd4c52fa
+  sqlite3 (2.11.0-arm-linux-gnu) sha256=efcb466065fa2e1cce60a54945f5ce1c6fab4755fcc724aa5eaed5df3c437e9a
+  sqlite3 (2.11.0-arm-linux-musl) sha256=40e654816afcccfd72db6e03ed7a10993295a9f7981ff8e3e05ae71e1dc4cef3
+  sqlite3 (2.11.0-arm64-darwin) sha256=21030e4b4c4df11a7e24b5ad80a2d6af7a0c9a8f0f655c364a21625492570f9c
+  sqlite3 (2.11.0-x86_64-linux-gnu) sha256=4f38857684e582f7c9c1558666b9edcf953c6ada7539c9d349bcc9605fd4755b
   thor (1.5.0) sha256=e3a9e55fe857e44859ce104a84675ab6e8cd59c650a49106a05f55f136425e73
   tilt (2.10.0) sha256=b8c832e193e7e1c70a05d1c7154702499982d383c510c89d53127be468bba4f7
   timeout (0.6.1) sha256=78f57368a7e7bbadec56971f78a3f5ecbcfb59b7fcbb0a3ed6ddc08a5094accb
@@ -571,11 +571,11 @@ CHECKSUMS
   useragent (0.16.11) sha256=700e6413ad4bb954bb63547fa098dddf7b0ebe75b40cc6f93b8d54255b173844
   vers (2.1.0)
   web-console (4.3.0) sha256=e13b71301cdfc2093f155b5aa3a622db80b4672d1f2f713119cc7ec7ac6a6da4
-  webmock (5.1.1) sha256=66aad1e67f1dc14de0cce6ab1f078c6f1f5ebf4da6f22299994ef226ad5e94bf
+  webmock (6.0.0) sha256=ddf2efcd5d643d3a99917a1ba22f808a49eb9fdf82599ddaedd5ad4940607e72
   zeitwerk (2.8.3) sha256=2c85125a8467ce069e20123d1e709a08955c9d29c118c25b46b7b7fafdbb92e5
 
 RUBY VERSION
   ruby 4.0.10
 
 BUNDLED WITH
-  4.1.2
+  4.1.4
