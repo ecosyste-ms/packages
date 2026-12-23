@@ -24,12 +24,12 @@ class UrlParser
     url_candidates(url).lazy.map { |candidate| new(candidate).parse_to_full_url }.find(&:present?)
   end
 
-  def self.try_all(url)
+  def self.try_all(url, forge_parser: ForgeUrlParser)
     url_candidates(url).lazy.map do |candidate|
       GithubUrlParser.parse_to_full_url(candidate) ||
       GitlabUrlParser.parse_to_full_url(candidate) ||
       BitbucketUrlParser.parse_to_full_url(candidate) ||
-      ForgeUrlParser.parse_to_full_url(candidate)
+      forge_parser.parse_to_full_url(candidate)
     end.find(&:present?)
   end
 

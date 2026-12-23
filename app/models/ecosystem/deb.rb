@@ -296,8 +296,12 @@ module Ecosystem
     # metadata, from debian/upstream/metadata or debian/copyright when they have it and Homepage otherwise
     PACKAGING_UPSTREAM_SOURCES = %w[debian/upstream/metadata debian/copyright].freeze
 
+    class UpstreamForgeUrlParser < ForgeUrlParser
+      DEFAULT_GITLAB_HOSTS = %w[https://invent.kde.org https://gitlab.gnome.org https://gitlab.freedesktop.org].freeze
+    end
+
     def homepage_upstream_repository(homepage)
-      url = UrlParser.try_all(homepage) rescue nil
+      url = repository_from(homepage)
       url.present? ? { upstream_repository_url: url, upstream_repository_source: 'homepage' } : {}
     end
 
@@ -330,6 +334,8 @@ module Ecosystem
         metadata.merge!('upstream_repository_url' => url, 'upstream_repository_source' => source)
       elsif PACKAGING_UPSTREAM_SOURCES.include?(metadata['upstream_repository_source'])
         metadata.merge!(homepage_upstream_repository(package.homepage).stringify_keys.presence || { 'upstream_repository_url' => nil, 'upstream_repository_source' => nil })
+      elsif metadata['upstream_repository_url'].blank?
+        metadata.merge!(homepage_upstream_repository(package.homepage).stringify_keys)
       end
       metadata['upstream_repository_checked'] = version
       package.update_columns(metadata: metadata, updated_at: Time.current)
@@ -407,7 +413,7 @@ module Ecosystem
     def repository_from(value)
       return unless value.is_a?(String) && value.present?
 
-      UrlParser.try_all(value.strip) rescue nil
+      UrlParser.try_all(value.strip, forge_parser: UpstreamForgeUrlParser) rescue nil
     end
 
     def source_archive(name, number, files)

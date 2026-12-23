@@ -1,6 +1,31 @@
 require "test_helper"
 
 class ForgeUrlParserTest < ActiveSupport::TestCase
+  test 'preserves GitLab subgroups and removes project page suffixes' do
+    original = ENV['GITLAB_HOSTS']
+    ENV['GITLAB_HOSTS'] = 'https://gitlab.gnome.org,https://gitlab.freedesktop.org,https://invent.kde.org'
+    assert_equal 'https://gitlab.gnome.org/World/Phosh/gmobile', UrlParser.try_all('https://gitlab.gnome.org/World/Phosh/gmobile/-/tree/main')
+    assert_equal 'https://gitlab.freedesktop.org/xorg/app/xdm', UrlParser.try_all('git@gitlab.freedesktop.org:xorg/app/xdm.git')
+    assert_equal 'https://invent.kde.org/utilities/kate', UrlParser.try_all('https://invent.kde.org/utilities/kate/-/issues')
+    assert_nil UrlParser.try_all('https://gitlab.gnome.org/World')
+    assert_nil UrlParser.try_all('https://notgitlab.gnome.org/World/Phosh/gmobile')
+  ensure
+    ENV['GITLAB_HOSTS'] = original
+  end
+
+  test 'configured GitLab paths keep subgroups without changing other forges' do
+    original = ENV['GITLAB_HOSTS']
+    ENV['GITLAB_HOSTS'] = 'https://example.org:8443/lab'
+    root = 'https://example.org:8443/lab'
+    with_forge_hosts(root) do
+      assert_equal "#{root}/org/team/app", UrlParser.try_all("#{root}/org/team/app.git")
+    end
+    assert_nil UrlParser.try_all('https://example.org:8443/org/team/app')
+    assert_equal 'https://codeberg.org/org/app', UrlParser.try_all('https://codeberg.org/org/app/src/branch/main')
+  ensure
+    ENV['GITLAB_HOSTS'] = original
+  end
+
   test 'parses known forge host urls' do
     [
       ['https://codeberg.org/dnkl/foot/', 'dnkl/foot'],

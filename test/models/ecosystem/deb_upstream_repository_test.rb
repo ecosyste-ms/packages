@@ -262,6 +262,51 @@ class DebUpstreamRepositoryTest < ActiveSupport::TestCase
     assert_equal [], Ecosystem::Ubuntu.new(@registry).packaging_file_urls(Package.new(name: 'rack', repository_url: 'https://git.launchpad.net/ubuntu/+source/rack'), '1.0-1', 'debian/copyright')
   end
 
+  test 'Debian GitLab defaults apply only to upstream links and skip site pages' do
+    original = ENV.delete('GITLAB_HOSTS')
+    with_forges = ENV.delete('FORGE_HOSTS')
+    url = 'https://invent.kde.org/teams/vdg/issues'
+    assert_nil UrlParser.try_all(url)
+    assert_equal url, @ecosystem.homepage_upstream_repository(url)[:upstream_repository_url]
+    assert_empty @ecosystem.homepage_upstream_repository('https://invent.kde.org/explore/projects')
+    body = "Source: https://gitlab.freedesktop.org/groups/xorg/-/issues https://gitlab.freedesktop.org/xorg/app/xdm/tree/main"
+    assert_equal 'https://gitlab.freedesktop.org/xorg/app/xdm', @ecosystem.copyright_source_repository(body)
+  ensure
+    ENV['GITLAB_HOSTS'] = original
+    ENV['FORGE_HOSTS'] = with_forges
+  end
+
+  test 'rechecking a homepage fallback recovers a nested GNOME repository and leaves Salsa intact' do
+    @package.update!(metadata: { 'upstream_repository_checked' => @package.latest_release_number,
+                                 'upstream_repository_url' => 'https://github.com/org/mirror', 'upstream_repository_source' => 'homepage' })
+    stub_request(:get, "#{@sources}/debian/upstream/metadata").to_return(body: "Repository: https://gitlab.gnome.org/World/Phosh/gmobile.git")
+
+    UpdateUpstreamRepositoryWorker.new.perform(@package.id)
+
+    assert_equal 'https://gitlab.gnome.org/World/Phosh/gmobile', @package.reload.metadata['upstream_repository_url']
+    assert_equal 'https://salsa.debian.org/ruby-team/ruby-rack', @package.repository_url
+  end
+
+  test 'a recheck uses the stored KDE homepage when the packaging files are missing' do
+    @package.update!(homepage: 'https://invent.kde.org/utilities/kate/-/issues')
+    stub_request(:get, %r{sources\.debian\.org|salsa\.debian\.org}).to_return(status: 404)
+
+    UpdateUpstreamRepositoryWorker.new.perform(@package.id)
+
+    assert_equal 'https://invent.kde.org/utilities/kate', @package.reload.metadata['upstream_repository_url']
+    assert_equal 'homepage', @package.metadata['upstream_repository_source']
+  end
+
+  test 'Ubuntu resolves a legacy freedesktop wiki homepage to its project' do
+    registry = Registry.create!(name: 'ubuntu-24.04', version: '24.04', url: 'https://launchpad.net/ubuntu/noble', ecosystem: 'ubuntu')
+    package = registry.packages.create!(name: 'geoclue-2.0', ecosystem: 'ubuntu', latest_release_number: '2.7.0-1',
+                                        homepage: 'https://gitlab.freedesktop.org/geoclue/geoclue/wikis/home')
+
+    UpdateUpstreamRepositoryWorker.new.perform(package.id)
+
+    assert_equal 'https://gitlab.freedesktop.org/geoclue/geoclue', package.reload.metadata['upstream_repository_url']
+  end
+
   test 'the worker updates the package' do
     stub_request(:get, "#{@sources}/debian/upstream/metadata").to_return(status: 200, body: UPSTREAM_METADATA)
 

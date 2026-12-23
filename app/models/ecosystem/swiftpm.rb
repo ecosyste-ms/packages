@@ -205,7 +205,11 @@ module Ecosystem
         "https://api.bitbucket.org/2.0/repositories/#{full_name}/src/#{ref}/Package.resolved"
       elsif full_name = ForgeUrlParser.parse(repository_url)
         base = ForgeUrlParser.parse_to_full_url(repository_url).delete_suffix("/#{full_name}")
-        "#{base}/api/v1/repos/#{full_name}/raw/Package.resolved?ref=#{ref}"
+        if ForgeUrlParser.new(repository_url).gitlab?
+          "#{base}/api/v4/projects/#{ERB::Util.url_encode(full_name)}/repository/files/Package.resolved/raw?ref=#{ref}"
+        else
+          "#{base}/api/v1/repos/#{full_name}/raw/Package.resolved?ref=#{ref}"
+        end
       end
     rescue URI::InvalidURIError
       nil
