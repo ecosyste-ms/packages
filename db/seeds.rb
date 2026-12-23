@@ -17,6 +17,7 @@ default_registries = [
   {name: 'cran.r-project.org', url: 'https://cran.r-project.org', ecosystem: 'cran', github: 'r-project-org', metadata: {'icon_url' => 'https://cran.r-project.org/CRANlogo.png'}, default: true},
   {name: 'f-droid.org', url: 'https://f-droid.org', ecosystem: 'fdroid', github: 'f-droid', default: true},
   {name: 'snapcraft.io', url: 'https://snapcraft.io', ecosystem: 'snap', github: 'snapcore', default: true, rate_limit: 1},
+  {name: 'flathub.org', url: 'https://flathub.org', ecosystem: 'flathub', github: 'flathub', default: true},
   {name: 'formulae.brew.sh', url: 'https://formulae.brew.sh', ecosystem: 'homebrew', github: 'homebrew', default: true},
   {name: 'forge.puppet.com', url: 'https://forge.puppet.com', ecosystem: 'puppet', github: 'puppet', default: true},
   {name: 'alire.ada.dev', url: 'https://alire.ada.dev', ecosystem: 'alire', github: 'alire-project', default: true},

@@ -54,6 +54,10 @@ class EcosystemVersionRenderingTest < ActiveSupport::TestCase
     'elm' => { name: 'elm/core', install: ['elm-package install elm/core', 'elm-package install elm/core 1.2.3'], documentation: nil },
     'elpa' => { name: 'magit', install: 'M-x package-install RET magit RET', documentation: nil },
     'fdroid' => { name: 'org.fdroid.fdroid', install: 'fdroidcl install org.fdroid.fdroid', documentation: nil },
+    'flathub' => {
+      name: 'org.gimp.GIMP', package_metadata: { urls: { help: 'https://www.gimp.org/docs/' } },
+      install: 'flatpak install flathub org.gimp.GIMP', documentation: 'https://www.gimp.org/docs/'
+    },
     'freebsd' => {
       name: 'curl', package_metadata: { origin: 'ftp/curl' },
       install: 'pkg install curl', documentation: 'https://www.freshports.org/ftp/curl/'
