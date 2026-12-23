@@ -122,20 +122,40 @@ module Ecosystem
       releases.reverse_each.find { |release| release.dig("catalogEntry", "listed") != false }
     end
 
+    GITHUB_SHA_LINK = %r{\bGitHub SHA:\s+https://github\.com/([a-z0-9-]+/[\w.-]+)/tree/[a-f0-9]{40}(?=\s|\z)}i
+
+    def description_repository_url(releases)
+      repository = nil
+      releases.each do |release|
+        entry = release["catalogEntry"]
+        next if entry["listed"] == false
+
+        entry["description"].to_s.scan(GITHUB_SHA_LINK) do |path,|
+          next if %w[. ..].include?(path.split('/').last)
+          return "" if repository && !repository.casecmp?(path)
+
+          repository ||= path
+        end
+      end
+      repository ? "https://github.com/#{repository}" : ""
+    end
+
     def map_package_metadata(package)
       releases = package[:releases]
       return false if releases.blank?
 
       item = (latest_listed_release(releases) || releases.last)["catalogEntry"]
       nuspec_metadata = parse_nuspec_metadata(package[:name], item["version"])
+      repository_url = repo_fallback(item["projectUrl"], item["licenseUrl"], item["packageUrl"],
+                                     package_name: package[:name], version: item["version"])
+      repository_url = description_repository_url(releases) if repository_url.blank?
 
       {
         name: package[:name].try(:downcase),
         description: description(item),
         homepage: item["projectUrl"],
         keywords_array: Array(item["tags"]).reject(&:blank?),
-        repository_url: repo_fallback(item["projectUrl"], item["licenseUrl"], item["packageUrl"], 
-                                    package_name: package[:name], version: item["version"]),
+        repository_url: repository_url,
         releases: package[:releases],
         licenses: item["licenseExpression"],
         downloads: package[:download_stats]['data'].try(:first).try(:fetch,'totalDownloads'),

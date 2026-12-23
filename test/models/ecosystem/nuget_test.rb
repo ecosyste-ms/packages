@@ -220,6 +220,53 @@ class NugetTest < ActiveSupport::TestCase
     assert_equal 'Last', @ecosystem.package_metadata('example')[:description]
   end
 
+  test 'package metadata uses an explicit GitHub SHA from a previous listed release' do
+    marker = 'GitHub SHA: https://github.com/dotnet/corefx/tree/eede273a4dfabcea608621f5e1bbf8ad00584cfb'
+    metadata = metadata_with_descriptions(
+      { description: "TFS ID: 1599443, #{marker}" },
+      { description: marker.upcase },
+      { description: 'Regular expression engine', projectUrl: 'https://dot.net/' }
+    )
+
+    assert_equal 'https://github.com/dotnet/corefx', metadata[:repository_url]
+    assert_equal 'Regular expression engine', metadata[:description]
+  end
+
+  test 'package metadata ignores ambiguous commit links within a description or across releases' do
+    first = "GitHub SHA: https://github.com/example/one/tree/#{'a' * 40}"
+    second = "GitHub SHA: https://github.com/example/two/tree/#{'b' * 40}"
+
+    assert_empty metadata_with_descriptions({ description: "#{first} #{second}" })[:repository_url]
+    assert_empty metadata_with_descriptions({ description: first }, { description: second })[:repository_url]
+  end
+
+  test 'package metadata skips unlisted releases, ordinary links and incomplete GitHub SHAs' do
+    link = "https://github.com/example/one/tree/#{'a' * 40}"
+    metadata = metadata_with_descriptions(
+      { description: "GitHub SHA: #{link}", listed: false },
+      { description: "See #{link}" },
+      { description: 'GitHub SHA: https://github.com/example/one/tree/abc123' }
+    )
+
+    assert_empty metadata[:repository_url]
+  end
+
+  test 'a nuspec repository takes precedence over a description link' do
+    @ecosystem.stubs(:parse_nuspec_metadata).returns(repository: { url: 'https://github.com/example/current' })
+    metadata = metadata_with_descriptions({ description: "GitHub SHA: https://github.com/example/old/tree/#{'a' * 40}" })
+
+    assert_equal 'https://github.com/example/current', metadata[:repository_url]
+  end
+
+  def metadata_with_descriptions(*entries)
+    releases = entries.each_with_index.map do |entry, index|
+      { 'catalogEntry' => { 'listed' => true, 'version' => "1.0.#{index}" }.merge(entry.stringify_keys) }
+    end
+    @ecosystem.stubs(:fetch_package_metadata).returns(name: 'example', releases: releases, download_stats: {})
+    stub_request(:get, %r{https://api\.nuget\.org/v3-flatcontainer/example/}).to_return(status: 404)
+    @ecosystem.package_metadata('example')
+  end
+
   def stub_nuget_search_import(name, results, entries: nil)
     entries ||= [{
       id: name, version: '1.0.0', description: "#{name} package",
