@@ -201,25 +201,41 @@ class NugetTest < ActiveSupport::TestCase
     assert_equal false, package.versions.find_by!(number: '1.0.0-dev').metadata['listed']
   end
 
-  test 'package metadata falls back to the last release when all versions are unlisted' do
-    stub_nuget_search_import('example', [], listed: false)
+  test 'package metadata treats a missing listed flag as listed' do
+    stub_nuget_search_import('example', [], entries: [
+      { version: '1.0.0', listed: true, description: 'Older' },
+      { version: '2.0.0', description: 'Implicitly listed' },
+      { version: '3.0.0', listed: false, description: 'Unlisted' }
+    ])
 
-    assert_equal 'example package', @ecosystem.package_metadata('example')[:description]
+    assert_equal 'Implicitly listed', @ecosystem.package_metadata('example')[:description]
   end
 
-  def stub_nuget_search_import(name, results, listed: true)
-    registration = { items: [{ items: [{ catalogEntry: {
+  test 'package metadata falls back to the last release when all versions are unlisted' do
+    stub_nuget_search_import('example', [], entries: [
+      { version: '1.0.0', listed: false, description: 'First' },
+      { version: '2.0.0', listed: false, description: 'Last' }
+    ])
+
+    assert_equal 'Last', @ecosystem.package_metadata('example')[:description]
+  end
+
+  def stub_nuget_search_import(name, results, entries: nil)
+    entries ||= [{
       id: name, version: '1.0.0', description: "#{name} package",
-      published: '2018-12-17T13:00:31Z', listed: listed, dependencyGroups: []
-    } }] }] }
+      published: '2018-12-17T13:00:31Z', listed: true, dependencyGroups: []
+    }]
+    registration = { items: [{ items: entries.map { |entry| { catalogEntry: entry } } }] }
     stub_request(:get, "https://api.nuget.org/v3/registration5-gz-semver2/#{name}/index.json")
       .to_return(status: 200, body: registration.to_json)
     stub_request(:get, "https://azuresearch-usnc.nuget.org/query?q=packageid:#{name}")
       .to_return(status: 200, body: { data: results }.to_json)
-    stub_request(:get, "https://api.nuget.org/v3-flatcontainer/#{name}/1.0.0/#{name}.nuspec")
-      .to_return(status: 404)
+    entries.each do |entry|
+      stub_request(:get, "https://api.nuget.org/v3-flatcontainer/#{name}/#{entry[:version]}/#{name}.nuspec")
+        .to_return(status: 404)
+    end
     stub_request(:get, "https://api.nuget.org/v3-flatcontainer/#{name}/index.json")
-      .to_return(status: 200, body: { versions: ['1.0.0'] }.to_json)
+      .to_return(status: 200, body: { versions: entries.pluck(:version) }.to_json)
     stub_request(:get, "https://www.nuget.org/packages/#{name}/")
       .to_return(status: 200)
   end
