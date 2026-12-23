@@ -237,6 +237,9 @@ class NugetTest < ActiveSupport::TestCase
     second = "GitHub SHA: https://github.com/example/two/tree/#{'b' * 40}"
 
     assert_empty metadata_with_descriptions({ description: "#{first} #{second}" })[:repository_url]
+    assert_empty metadata_with_descriptions({ description: "#{first} (#{second})" })[:repository_url]
+    assert_equal 'https://github.com/example/one', metadata_with_descriptions({ description: "(#{first})" })[:repository_url]
+    assert_empty metadata_with_descriptions({ description: "(#{first}a)" })[:repository_url]
     assert_empty metadata_with_descriptions({ description: first }, { description: second })[:repository_url]
   end
 
@@ -256,6 +259,27 @@ class NugetTest < ActiveSupport::TestCase
     metadata = metadata_with_descriptions({ description: "GitHub SHA: https://github.com/example/old/tree/#{'a' * 40}" })
 
     assert_equal 'https://github.com/example/current', metadata[:repository_url]
+  end
+
+  test 'sync preserves an existing repository when the nuspec request fails' do
+    registry = Registry.create!(name: 'NuGet.org', url: 'https://www.nuget.org', ecosystem: 'nuget')
+    package = registry.packages.create!(name: 'example', ecosystem: 'nuget', repository_url: 'https://github.com/example/current')
+    stub_nuget_search_import('example', [], entries: [
+      { version: '1.0.0', listed: true, description: "GitHub SHA: https://github.com/example/old/tree/#{'a' * 40}" },
+      { version: '2.0.0', listed: true, description: 'Current', projectUrl: 'https://dot.net/' }
+    ])
+    stub_request(:get, 'https://api.nuget.org/v3-flatcontainer/example/2.0.0/example.nuspec').to_return(status: 503)
+
+    registry.sync_package('example', force: true)
+
+    assert_equal 'Current', package.reload.description
+    assert_equal 'https://github.com/example/current', package.repository_url
+  end
+
+  test 'an unrecognized nuspec repository stays nil without a description match' do
+    @ecosystem.stubs(:parse_nuspec_metadata).returns(repository: { url: 'https://example.org/project' })
+
+    assert_nil metadata_with_descriptions({ description: 'Example' })[:repository_url]
   end
 
   def metadata_with_descriptions(*entries)
