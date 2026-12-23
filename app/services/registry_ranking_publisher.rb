@@ -228,20 +228,24 @@ class RegistryRankingPublisher
           SELECT string_to_array(line, chr(9), '\\N') AS fields
           FROM string_to_table($1, chr(10)) AS rows(line)
         ) parsed
-      ), matched AS (
-        SELECT d.*, coalesce(p.critical, false) AS was_critical,
-               CASE WHEN p.rankings::jsonb @> d.scores THEN true ELSE NOT EXISTS (
-                 -- Different decimal spellings can round to the same Ruby Float.
-                 SELECT 1 FROM jsonb_each(d.scores) metric
-                 WHERE CASE WHEN json_typeof(p.rankings -> metric.key) = 'number' AND jsonb_typeof(metric.value) = 'number'
-                   THEN (p.rankings ->> metric.key)::float8 <> metric.value::float8
-                   ELSE (p.rankings -> metric.key)::jsonb IS DISTINCT FROM metric.value END
-               ) END AS current_rankings
+      ), matched AS MATERIALIZED (
+        SELECT d.*, coalesce(p.critical, false) AS was_critical, p.rankings::jsonb AS rankings
         FROM packages p JOIN batch d
           ON p.id = d.id AND p.xmin = d.revision
         WHERE p.registry_id = #{@registry.id.to_i}
       ), changes AS (
-        SELECT * FROM matched WHERE NOT current_rankings OR flag <> was_critical
+        SELECT * FROM matched
+        WHERE flag <> was_critical OR CASE WHEN rankings @> scores THEN false ELSE EXISTS (
+          SELECT 1 FROM jsonb_each(scores) metric
+          CROSS JOIN LATERAL (VALUES (rankings -> metric.key, metric.value)) AS score(stored, proposed)
+          WHERE CASE WHEN jsonb_typeof(stored) = 'number' AND jsonb_typeof(proposed) = 'number' THEN
+            -- Registry growth shifts every percentile. Compare against the last write so drift accumulates.
+            abs(stored::numeric - proposed::numeric) > least(0.05, stored::numeric * 0.001)
+            OR (metric.key = 'average' AND (stored::numeric < 1) <> (proposed::numeric < 1))
+            OR (least(stored::numeric, proposed::numeric) < 10.05
+                AND round(stored::numeric, 1) <> round(proposed::numeric, 1))
+          ELSE stored IS DISTINCT FROM proposed END
+        ) END
       )
       #{update}
       SELECT (SELECT count(*) FROM matched) AS matched, count(*) AS changed,

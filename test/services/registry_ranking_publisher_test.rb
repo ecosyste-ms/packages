@@ -157,6 +157,35 @@ class RegistryRankingPublisherTest < ActiveSupport::TestCase
     assert_equal 0, @publisher.run(apply: true)[:written]
   end
 
+  test "small changes accumulate against the last stored scores" do
+    @one.update_columns(critical: true, rankings: { "average" => 0.01, "downloads" => 90 })
+    @two.update_columns(critical: false, rankings: { "average" => 90, "downloads" => 0.01 })
+    data = rows
+    data.first[2] = { average: 0.010009, downloads: 90.049 }.to_json
+    data.last[2] = { average: 89.951, downloads: 0.009991 }.to_json
+    respond_with(data)
+    assert_equal 0, @publisher.run(apply: true)[:written]
+
+    data.first[2] = { average: 0.010011, downloads: 90.049 }.to_json
+    data.last[2] = { average: 89.949, downloads: 0.009991 }.to_json
+    respond_with(data)
+    assert_equal 2, @publisher.run(apply: true)[:written]
+    assert_equal 0.010011, @one.reload.rankings["average"]
+    assert_equal 89.949, @two.reload.rankings["average"]
+  end
+
+  test "top one percent and visible badge changes bypass the tolerance" do
+    @one.update_columns(critical: true, rankings: { "average" => 0.9999 })
+    @two.update_columns(critical: false, rankings: { "average" => 10.05 })
+    data = rows
+    data.first[2] = { average: 1.0 }.to_json
+    data.last[2] = { average: 10.049 }.to_json
+    respond_with(data)
+    assert_equal 2, @publisher.run(apply: true)[:written]
+    assert_equal 1.0, @one.reload.rankings["average"]
+    assert_equal 10.049, @two.reload.rankings["average"]
+  end
+
   def lease_token
     Package.connection.select_value("SELECT token FROM registry_ranking_leases WHERE registry_id = #{@registry.id}")
   end
