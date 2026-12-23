@@ -309,6 +309,10 @@ class Registry < ApplicationRecord
   def sync_packages_spread_async(package_names, period: 15.minutes)
     budget = sync_budget(period)
     return sync_packages_async(package_names, period: period) unless budget
+    if budget.zero?
+      budget = 1
+      period = (1.0 / rate_limit).ceil.seconds
+    end
     package_names.each_slice(budget).with_index do |slice, index|
       slice.each_slice(1_000) do |batch|
         SyncPackageWorker.set(wait: index * period).perform_bulk(batch.map { |name| [id, name] })

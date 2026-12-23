@@ -56,6 +56,17 @@ class ChocolateyTest < ActiveSupport::TestCase
     end
   end
 
+  test 'full sync spaces jobs when the rate allows less than one package per minute' do
+    @registry.update!(rate_limit: 0.01)
+    @registry.stubs(:all_package_names).returns(%w[git jq])
+    freeze_time do
+      @registry.sync_all_packages_async
+      jobs = SyncPackageWorker.jobs.select { |job| job['args'].first == @registry.id }
+      assert_equal 2, jobs.size
+      assert_equal 100.seconds.from_now.to_f, jobs.last['at']
+    end
+  end
+
   test 'all_package_names returns partial results on error' do
     stub_request(:get, "https://community.chocolatey.org/api/v2/Packages()?$filter=IsLatestVersion%20or%20IsAbsoluteLatestVersion&$select=Id")
       .to_return({ status: 200, body: file_fixture('chocolatey/packages_page1.xml') })
