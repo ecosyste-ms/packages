@@ -776,6 +776,21 @@ class Package < ApplicationRecord
     fetch_repo_metadata_lookup(redirect_url) || {}
   end
 
+  def resolve_upstream_repository_id
+    url = metadata.to_h['upstream_repository_url']
+    return if url.blank? || Repository.valid_id?(metadata['upstream_repository_id'])
+
+    upstream_id = Repository.snapshot_id(fetch_repo_metadata_lookup(url))
+    return unless upstream_id
+
+    with_lock do
+      next unless metadata.to_h['upstream_repository_url'] == url
+      next if Repository.valid_id?(metadata['upstream_repository_id'])
+
+      update_columns(metadata: metadata.merge('upstream_repository_id' => upstream_id), updated_at: Time.current)
+    end
+  end
+
   def fetch_repo_metadata_lookup(url)
     ecosystems_api_get(
       'https://repos.ecosyste.ms/api/v1/repositories/lookup',

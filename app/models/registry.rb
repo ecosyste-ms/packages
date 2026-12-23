@@ -322,6 +322,13 @@ class Registry < ApplicationRecord
     end
   end
 
+  def with_package_metadata_lock(package, &block)
+    # Debian and Ubuntu workers update upstream fields in the same JSON column.
+    return yield unless package.persisted? && ecosystem_instance.is_a?(Ecosystem::Deb)
+
+    package.with_lock(&block)
+  end
+
   def sync_package(name, force: false, version: nil, maintenance: false)
     if maintenance
       raise ArgumentError, 'Maintenance sync is only supported for Packagist' unless ecosystem_instance.is_a?(Ecosystem::Packagist)
@@ -385,22 +392,22 @@ class Registry < ApplicationRecord
         return
       end
 
-      previous_repository_url = package.repository_or_homepage_url if maintenance
-      existing_metadata = package.metadata if package.persisted?
-      package.assign_attributes(package_metadata.except(:name, :releases, :versions, :version, :dependencies, :properties, :page, :time, :download_stats, :tags_url, :releases_url, :packagist_malware_constraint, :packagist_package_id))
-      # merged on the package only, so package_metadata keeps the keys versions_metadata and dependencies_metadata read
-      if existing_metadata && package_metadata.key?(:metadata)
-        package.metadata = ecosystem_instance.merge_existing_metadata(existing_metadata, package.metadata)
-      end
-      if maintenance && previous_repository_url != package.repository_or_homepage_url
-        package.assign_attributes(repo_metadata: {}, repo_metadata_updated_at: nil, issue_metadata: nil)
-      end
-
-      update_repo_metadata_after_save = package.changed?
       new_package = package.new_record?
+      update_repo_metadata_after_save = with_package_metadata_lock(package) do
+        previous_repository_url = package.repository_or_homepage_url if maintenance
+        existing_metadata = package.metadata if package.persisted?
+        package.assign_attributes(package_metadata.except(:name, :releases, :versions, :version, :dependencies, :properties, :page, :time, :download_stats, :tags_url, :releases_url, :packagist_malware_constraint, :packagist_package_id))
+        # merged on the package only, so package_metadata keeps the keys versions_metadata and dependencies_metadata read
+        if existing_metadata && package_metadata.key?(:metadata)
+          package.metadata = ecosystem_instance.merge_existing_metadata(existing_metadata, package.metadata)
+        end
+        if maintenance && previous_repository_url != package.repository_or_homepage_url
+          package.assign_attributes(repo_metadata: {}, repo_metadata_updated_at: nil, issue_metadata: nil)
+        end
 
-      begin
+        changed = package.changed?
         package.save!
+        changed
       rescue ActiveRecord::RecordNotUnique => error
         raise unless new_package && error.message.include?('index_packages_on_registry_id_and_name')
         raise ConcurrentPackageSync, "#{self.name} package #{package.name} was created by another sync"
