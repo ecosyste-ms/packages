@@ -99,15 +99,37 @@ class DebUpstreamRepositoryTest < ActiveSupport::TestCase
     assert_equal '3.1.20-0+deb13u2', @package.metadata['upstream_repository_checked']
   end
 
-  test 'update_upstream_repository drops a packaging value that the new version no longer has' do
+  test 'falling back to the homepage replaces the packaging upstream ID' do
     @package.update!(homepage: 'https://github.com/rack/rack-homepage',
-                     metadata: { 'component' => 'main', 'upstream_repository_url' => 'https://github.com/old/rack', 'upstream_repository_source' => 'debian/copyright' })
+                     metadata: { 'component' => 'main', 'upstream_repository_url' => 'https://github.com/old/rack',
+                                 'upstream_repository_source' => 'debian/copyright', 'upstream_repository_id' => 123 })
     stub_request(:get, /sources\.debian\.org|salsa\.debian\.org/).to_return(status: 404)
+    stub_request(:get, LOOKUP).with(query: { url: @package.homepage }).to_return(body: '{"id":456}')
 
-    @ecosystem.update_upstream_repository(@package)
+    assert_difference -> { ResolveUpstreamRepositoryWorker.jobs.size }, 1 do
+      UpdateUpstreamRepositoryWorker.new.perform(@package.id)
+    end
 
     assert_equal 'https://github.com/rack/rack-homepage', @package.reload.metadata['upstream_repository_url']
     assert_equal 'homepage', @package.metadata['upstream_repository_source']
+    assert_nil @package.metadata['upstream_repository_id']
+    ResolveUpstreamRepositoryWorker.new.perform(@package.id)
+    assert_equal 456, @package.reload.metadata['upstream_repository_id']
+  end
+
+  test 'a packaging response for an older version leaves the newer upstream untouched' do
+    metadata = { 'component' => 'main', 'upstream_repository_checked' => '3.1.20-0+deb13u3',
+                 'upstream_repository_url' => 'https://github.com/new/rack', 'upstream_repository_id' => 789,
+                 'upstream_repository_source' => 'debian/copyright' }
+    stub_request(:get, "#{@sources}/debian/upstream/metadata").to_return do
+      @package.update!(latest_release_number: '3.1.20-0+deb13u3', metadata: metadata)
+      { body: UPSTREAM_METADATA }
+    end
+
+    assert_no_difference -> { ResolveUpstreamRepositoryWorker.jobs.size } do
+      UpdateUpstreamRepositoryWorker.new.perform(@package.id)
+    end
+    assert_equal metadata, @package.reload.metadata
   end
 
   test 'update_upstream_repository raises on a server error without marking the version checked' do
@@ -353,11 +375,13 @@ class DebUpstreamRepositoryTest < ActiveSupport::TestCase
     assert_nil package.reload.metadata['upstream_repository_id']
   end
 
-  test 'a late lookup cannot attach the previous ID to a new upstream' do
+  test 'a late lookup cannot attach the previous ID after a package sync changes the homepage' do
     url = 'https://github.com/old/rack'
-    @package.update!(metadata: { upstream_repository_url: url })
+    @package.update!(metadata: { upstream_repository_url: url, upstream_repository_source: 'homepage' })
+    @ecosystem.stubs(:fetch_package_metadata).returns({ name: @package.name, version: @package.latest_release_number,
+      homepage: 'https://github.com/rack/rack', repository_url: @package.repository_url, metadata: { component: 'main' } })
     stub_request(:get, LOOKUP).with(query: { url: url }).to_return do
-      @package.update!(metadata: { upstream_repository_url: 'https://github.com/rack/rack' })
+      @registry.sync_package(@package.name, force: true)
       { body: '{"id":456}' }
     end
     ResolveUpstreamRepositoryWorker.new.perform(@package.id)
