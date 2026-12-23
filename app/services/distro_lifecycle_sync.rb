@@ -1,11 +1,20 @@
 class DistroLifecycleSync
+  RPM_PRODUCTS = {
+    'fedora' => 'fedora', 'centos' => 'centos-stream', 'almalinux' => 'almalinux',
+    'rocky' => 'rocky-linux', 'ubi' => 'rhel', 'epel' => 'rhel'
+  }.freeze
+
   def call
     errors = {}
-    tracked = DistroReleaseChecker.tracked_releases.keys
+    tracked = DistroReleaseChecker.tracked_releases.keys + ['rpm']
     sync_read_only_registries(errors, tracked)
     checker = DistroReleaseChecker.new
-    tracked.each do |ecosystem|
-      registries = Registry.where('LOWER(ecosystem) = ?', ecosystem).where.not(version: nil)
+    groups = Registry.where('LOWER(ecosystem) IN (?)', tracked).where.not(version: nil).group_by do |registry|
+      ecosystem = registry.ecosystem.downcase
+      ecosystem == 'rpm' ? RPM_PRODUCTS[registry.metadata.to_h['distro'].to_s.downcase] : ecosystem
+    end
+    groups.each do |ecosystem, registries|
+      next unless ecosystem
       rolling, numbered = registries.partition { |registry| DistroReleaseChecker::ROLLING.include?(registry.version) }
       rolling.each { |registry| store(registry, 'config/distro_releases.yml', rolling: true) }
       next if numbered.empty?
@@ -16,7 +25,10 @@ class DistroLifecycleSync
         numbered.each do |registry|
           # FreeBSD point releases have shorter support windows than their major branch.
           name = checker.version(ecosystem, registry.version).to_s
-          store(registry, source, rolling: false, release: releases[name])
+          release = releases[name]
+          # UBI and EPEL follow RHEL maintenance, without its launch date or extended support.
+          release = release.merge('releaseDate' => nil, 'eoesFrom' => nil) if release && ecosystem == 'rhel'
+          store(registry, source, rolling: false, release: release)
         end
       end
     rescue StandardError => e
