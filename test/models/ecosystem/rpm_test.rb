@@ -142,6 +142,53 @@ class RpmTest < ActiveSupport::TestCase
     assert_equal '1.0-2.fc44', returning.reload.latest_release_number
   end
 
+  test 'daily sync retries an interrupted package and records coverage after importing' do
+    interrupted = @registry.packages.create!(name: 'tool', ecosystem: 'rpm', status: 'active')
+    indexes([rpm('tool'), rpm('more')]) do
+      @registry.sync_missing_packages_async
+      assert_not_nil interrupted.reload.last_synced_at
+      assert_equal ['1.0-2.fc44'], interrupted.versions.pluck(:number)
+    end
+    snapshot = @registry.reload.metadata.fetch('import_coverage')
+    assert_equal 2, snapshot['matched']
+    assert_equal 0, snapshot['interrupted']
+    assert_equal 0, snapshot['missing']
+    assert_equal 2, @registry.versions_count
+    assert_equal 2, @registry.active_packages_count
+    assert_empty @registry.missing_package_names
+    assert_requested :get, "#{@url}/repodata/repomd.xml", times: 1
+  end
+
+  test 'daily coverage keeps failed imports missing' do
+    @registry.stubs(:sync_package).with('broken', force: false).raises('interrupted')
+    indexes([rpm('broken')]) do
+      capture_io { @registry.sync_missing_packages_async }
+    end
+    snapshot = @registry.reload.metadata.fetch('import_coverage')
+    assert_equal 1, snapshot['missing']
+    assert_equal 0, snapshot['interrupted']
+    assert_equal 0, @registry.versions_count
+  end
+
+  test 'daily sync reports an interrupted import and warns when the retry fails' do
+    @rpm.stubs(:versions_metadata).raises('interrupted')
+    indexes([rpm('broken')]) do
+      capture_io { @registry.sync_missing_packages_async }
+      package = @registry.packages.find_by!(name: 'broken')
+      assert_nil package.last_synced_at
+      assert_empty package.versions
+      assert_equal ['broken'], @registry.missing_package_names
+      Rails.logger.expects(:warn).with { |message| message.include?('fedora-44') && message.include?('broken') }
+      capture_io { @registry.sync_missing_packages_async }
+    end
+    snapshot = @registry.reload.metadata.fetch('import_coverage')
+    assert_equal 1, snapshot['interrupted']
+    assert_equal 1, snapshot['matched']
+    assert_equal 0, snapshot['missing']
+    assert_equal 0, snapshot['unlisted']
+    assert_equal 0, @registry.versions_count
+  end
+
   test 'sync reads zstd and xz primary indexes' do
     indexes([rpm('tool')], [rpm('more')], formats: %w[zst xz]) do
       assert_equal %w[tool more], @registry.all_package_names

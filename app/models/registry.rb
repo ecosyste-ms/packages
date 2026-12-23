@@ -241,7 +241,16 @@ class Registry < ApplicationRecord
   end
 
   def sync_missing_packages
-    sync_packages(missing_package_names)
+    names = missing_package_names
+    sync_packages(names)
+    if names.any? && ecosystem_instance.is_a?(Ecosystem::Rpm)
+      remaining = missing_package_names & names
+      if remaining.any?
+        Rails.logger.warn("RPM sync for #{name} left #{remaining.size} unfinished (#{remaining.first(5).join(', ')})")
+      end
+      update_extra_counts
+    end
+    names
   end
 
   def sync_recently_updated_packages

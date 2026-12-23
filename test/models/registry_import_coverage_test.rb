@@ -104,6 +104,7 @@ class RegistryImportCoverageTest < ActiveSupport::TestCase
     assert_equal 3, coverage['published']
     assert_equal 2, coverage['matched']
     assert_equal 1, coverage['inactive']
+    refute coverage.key?('interrupted')
     assert_equal 1, coverage['missing']
     assert_equal 1, coverage['unlisted']
     assert_in_delta Time.current, Time.iso8601(coverage['checked_at']), 2
