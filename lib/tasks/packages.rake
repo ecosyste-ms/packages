@@ -22,6 +22,24 @@ def with_rake_lock(task_name, ttl: 3600, renew: false)
 end
 
 namespace :packages do
+  desc 'Copy stored Debian or Ubuntu upstream IDs into the mirrored column (REGISTRY)'
+  task backfill_upstream_repository_ids: :environment do
+    registry = Registry.find_by!('lower(name) = ?', ENV.fetch('REGISTRY').downcase)
+    raise ArgumentError, 'Expected a Debian or Ubuntu registry' unless registry.ecosystem_instance.is_a?(Ecosystem::Deb)
+
+    updated = 0
+    scope = registry.packages.where(upstream_repository_id: nil).where("metadata->>'upstream_repository_id' IS NOT NULL")
+    scope.in_batches(of: 500, cursor: [:registry_id, :name]) do |batch|
+      Package.transaction do
+        batch.select(:id, :metadata).order(:name).lock.each do |package|
+          id = package.upstream_id_from_metadata
+          updated += 1 if id && package.update_columns(upstream_repository_id: id)
+        end
+      end
+    end
+    puts "Updated #{updated} upstream repository IDs for #{registry.name}"
+  end
+
   desc 'Recheck missing and homepage-only Debian or Ubuntu upstreams (REGISTRY, optional AFTER package name)'
   task recheck_deb_upstreams: :environment do
     registry = Registry.find_by!('lower(name) = ?', ENV.fetch('REGISTRY').downcase)

@@ -38,6 +38,7 @@ class Package < ApplicationRecord
   belongs_to :registry
   belongs_to :repository, optional: true
   before_save :assign_repository_id, if: :will_save_change_to_repo_metadata?
+  before_save :assign_upstream_repository_id, if: :will_save_change_to_metadata?
   counter_culture :registry
   has_many :versions
   has_many :dependencies # dependents 
@@ -776,6 +777,21 @@ class Package < ApplicationRecord
     fetch_repo_metadata_lookup(redirect_url) || {}
   end
 
+  def upstream_id_from_metadata(data = metadata)
+    return unless data.is_a?(Hash) && data['upstream_repository_url'].present?
+
+    id = data['upstream_repository_id']
+    id if Repository.valid_id?(id)
+  end
+
+  def assign_upstream_repository_id
+    self.upstream_repository_id = upstream_id_from_metadata if %w[debian ubuntu].include?(ecosystem.to_s.downcase)
+  end
+
+  def update_upstream_metadata(data)
+    update_columns(metadata: data, upstream_repository_id: upstream_id_from_metadata(data), updated_at: Time.current)
+  end
+
   def resolve_upstream_repository_id
     url = metadata.to_h['upstream_repository_url']
     return if url.blank? || Repository.valid_id?(metadata['upstream_repository_id'])
@@ -787,7 +803,7 @@ class Package < ApplicationRecord
       next unless metadata.to_h['upstream_repository_url'] == url
       next if Repository.valid_id?(metadata['upstream_repository_id'])
 
-      update_columns(metadata: metadata.merge('upstream_repository_id' => upstream_id), updated_at: Time.current)
+      update_upstream_metadata(metadata.merge('upstream_repository_id' => upstream_id))
     end
   end
 

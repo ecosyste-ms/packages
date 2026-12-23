@@ -113,6 +113,7 @@ class DebUpstreamRepositoryTest < ActiveSupport::TestCase
     assert_equal 'https://github.com/rack/rack-homepage', @package.reload.metadata['upstream_repository_url']
     assert_equal 'homepage', @package.metadata['upstream_repository_source']
     assert_nil @package.metadata['upstream_repository_id']
+    assert_nil @package.upstream_repository_id
     ResolveUpstreamRepositoryWorker.new.perform(@package.id)
     assert_equal 456, @package.reload.metadata['upstream_repository_id']
   end
@@ -343,6 +344,7 @@ class DebUpstreamRepositoryTest < ActiveSupport::TestCase
     assert_nil @package.reload.metadata['upstream_repository_id']
     ResolveUpstreamRepositoryWorker.new.perform(@package.id)
     assert_equal 789, @package.reload.metadata['upstream_repository_id']
+    assert_equal 789, @package.upstream_repository_id
     assert_equal 123, @package.repository_id
     assert_equal 'main', @package.metadata['component']
 
@@ -350,6 +352,7 @@ class DebUpstreamRepositoryTest < ActiveSupport::TestCase
     UpdateUpstreamRepositoryWorker.new.perform(@package.id)
     assert_nil @package.reload.metadata['upstream_repository_url']
     assert_nil @package.metadata['upstream_repository_id']
+    assert_nil @package.upstream_repository_id
   end
 
   test 'a checked Ubuntu release resolves a changed homepage and keeps its ID across syncs' do
@@ -358,6 +361,7 @@ class DebUpstreamRepositoryTest < ActiveSupport::TestCase
       metadata: { upstream_repository_checked: '1.0-1', upstream_repository_source: 'homepage',
                   upstream_repository_url: 'https://github.com/old/rack', upstream_repository_id: 123 })
     data = { name: package.name, version: '1.0-1', homepage: 'https://github.com/rack/rack', metadata: { component: 'main' } }
+    assert_equal 123, package.reload.upstream_repository_id
     registry.ecosystem_instance.stubs(:fetch_package_metadata).returns(data)
     stub_request(:get, LOOKUP).with(query: { url: data[:homepage] }).to_return(body: '{"id":456}')
 
@@ -365,14 +369,17 @@ class DebUpstreamRepositoryTest < ActiveSupport::TestCase
       registry.sync_package(package.name, force: true)
     end
     assert_nil package.reload.metadata['upstream_repository_id']
+    assert_nil package.upstream_repository_id
     ResolveUpstreamRepositoryWorker.new.perform(package.id)
     assert_no_difference -> { ResolveUpstreamRepositoryWorker.jobs.size } do
       registry.sync_package(package.name, force: true)
     end
     assert_equal 456, package.reload.metadata['upstream_repository_id']
+    assert_equal 456, package.upstream_repository_id
     data[:homepage] = nil
     registry.sync_package(package.name, force: true)
     assert_nil package.reload.metadata['upstream_repository_id']
+    assert_nil package.upstream_repository_id
   end
 
   test 'a late lookup cannot attach the previous ID after a package sync changes the homepage' do
