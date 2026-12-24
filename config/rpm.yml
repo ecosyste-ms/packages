@@ -1,3 +1,20 @@
+mageia:
+  github: mageia
+  versions: ['10']
+  repositories:
+    release: https://mirrors.kernel.org/mageia/distrib/%{version}/x86_64/media/core/release
+    updates: https://mirrors.kernel.org/mageia/distrib/%{version}/x86_64/media/core/updates
+openmandriva:
+  github: OpenMandrivaAssociation
+  versions: [rolling]
+  repositories:
+    main: https://abf-downloads.openmandriva.org/%{version}/repository/x86_64/main/release
+openeuler:
+  github: openeuler-mirror
+  versions: ['24.03-LTS-SP2']
+  repositories:
+    everything: https://repo.openeuler.org/openEuler-%{version}/everything/x86_64
+    updates: https://repo.openeuler.org/openEuler-%{version}/update/x86_64
 fedora:
   github: fedora-infra
   versions: ['44', '45']
