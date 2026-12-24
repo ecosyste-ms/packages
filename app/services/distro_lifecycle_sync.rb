@@ -1,5 +1,6 @@
 class DistroLifecycleSync
   RPM_PRODUCTS = {
+    'amazonlinux' => 'amazon-linux', 'opensuse' => 'opensuse',
     'mageia' => 'mageia', 'openmandriva' => 'openmandriva', 'openeuler' => :untracked,
     'fedora' => 'fedora', 'centos' => 'centos-stream', 'almalinux' => 'almalinux',
     'rocky' => 'rocky-linux', 'ubi' => 'rhel', 'epel' => 'rhel'

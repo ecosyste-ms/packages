@@ -5,7 +5,7 @@ require 'yaml'
 class DistroReleaseChecker
   Result = Data.define(:missing, :errors)
   PRODUCTS = { 'postmarketos' => 'nura', 'nixpkgs' => 'nixos', 'pkgsrc' => 'netbsd' }.freeze
-  ROLLING = %w[edge master unstable rolling].freeze
+  ROLLING = %w[edge master unstable rolling tumbleweed].freeze
 
   def self.tracked_releases
     YAML.safe_load_file(Rails.root.join('config/distro_releases.yml'))

@@ -1,3 +1,13 @@
+amazonlinux:
+  github: amazonlinux
+  versions: ['2023']
+  repositories:
+    core: https://cdn.amazonlinux.com/al%{version}/core/mirrors/latest/x86_64/mirror.list
+opensuse:
+  github: openSUSE
+  versions: [tumbleweed]
+  repositories:
+    oss: https://ftp.gwdg.de/pub/opensuse/%{version}/repo/oss
 mageia:
   github: mageia
   versions: ['10']

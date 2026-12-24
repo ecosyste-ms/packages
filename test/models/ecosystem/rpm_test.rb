@@ -48,7 +48,7 @@ class RpmTest < ActiveSupport::TestCase
             </data>
           </repomd>
         XML
-        @rpm.stubs(:primary_file).with(url, href, checksum).returns(path)
+        @rpm.stubs(:primary_file).with(url, href, checksum, Digest::SHA256).returns(path)
       end
       yield
     end
@@ -110,6 +110,51 @@ class RpmTest < ActiveSupport::TestCase
     assert_equal 'https://github.com/foo/bar', packages.fetch('go-devel').repository_url
     assert_nil packages.fetch('conflict').repository_url
     assert_nil packages.fetch('ambiguous').repository_url
+  end
+
+  def cached_index(registry, base, entry, algorithm)
+    Dir.mktmpdir do |dir|
+      path = Pathname(dir).join("rpm-#{Digest::SHA256.hexdigest(registry.url)}")
+      Zlib::GzipWriter.open(path) do |gz|
+        gz.write(%(<metadata xmlns:rpm="http://linux.duke.edu/metadata/rpm" packages="1">#{entry}</metadata>))
+      end
+      registry.ecosystem_instance.stubs(:cache_directory).returns(Pathname(dir))
+      stub_request(:get, "#{base}/repodata/repomd.xml").to_return(body: <<~XML)
+        <repomd><data type="primary">
+          <checksum type="#{algorithm}">#{Digest(algorithm.upcase).file(path).hexdigest}</checksum>
+          <location href="repodata/primary.xml.gz"/>
+        </data></repomd>
+      XML
+      yield path
+    end
+  end
+
+  test 'Amazon Linux resolves the snapshot and keeps blob downloads independent of the mirror list' do
+    list = 'https://cdn.amazonlinux.com/al2023/core/mirrors/latest/x86_64/mirror.list'
+    registry = Registry.create!(name: 'amazonlinux-2023', ecosystem: 'rpm', version: '2023', url: list,
+      metadata: { distro: 'amazonlinux', repositories: { core: list } })
+    base = "https://cdn.amazonlinux.com/al2023/core/guids/#{'b' * 64}/x86_64"
+    stub_request(:get, list).to_return(body: "https://example.org/other/\n#{base}/\n")
+    entry = rpm('tool').sub('Packages/tool-1.0', '../../../../blobstore/abc/tool-1.0^git')
+    cached_index(registry, base, entry, 'sha256') { registry.sync_package('tool') }
+
+    version = registry.packages.find_by!(name: 'tool').versions.first!
+    assert_equal 'https://cdn.amazonlinux.com/al2023/blobstore/abc/tool-1.0%5Egit-2.fc44.x86_64.rpm', version.download_url
+  end
+
+  test 'openSUSE verifies cached SHA-512 indexes and rejects an incorrect digest' do
+    registry = Registry.create!(name: 'opensuse-tumbleweed', ecosystem: 'rpm', version: 'tumbleweed', url: "#{@url}/oss",
+      metadata: { distro: 'opensuse', repositories: { oss: "#{@url}/oss" } })
+    cached_index(registry, registry.url, rpm('tool'), 'sha512') do |path|
+      assert_equal ['tool'], registry.all_package_names
+      registry.sync_package('tool')
+      assert_equal 'zypper install tool=1.0-2.fc44', registry.packages.first!.versions.first!.install_command
+      File.write(path, 'corrupt')
+      importer = Registry.find(registry.id).ecosystem_instance
+      importer.stubs(:cache_directory).returns(path.dirname)
+      importer.expects(:system).returns(true)
+      assert_raises(Ecosystem::Rpm::InvalidIndex) { importer.all_package_names }
+    end
   end
 
   test 'a checksum mismatch leaves the previous cached index intact' do
