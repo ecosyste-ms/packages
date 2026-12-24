@@ -51,10 +51,18 @@ module Ecosystem
 
     def download_url(package, version)
       return unless version
-      "#{registry_url(package, version)}/#{version.metadata.fetch('location')}"
+      location = version.metadata.fetch('location')
+      if distro == 'amazonlinux'
+        blob = location.delete_prefix('../../../../')
+        return "https://cdn.amazonlinux.com/al#{@registry.version}/#{blob.gsub('^', '%5E')}"
+      end
+
+      "#{registry_url(package, version)}/#{location}"
     end
 
     def install_command(package, version = nil)
+      return "zypper install #{[package.name, version&.number].compact.join('=')}" if @registry.metadata['distro'] == 'opensuse'
+
       "dnf install #{[package.name, version&.number].compact.join('-')}"
     end
 
@@ -142,19 +150,32 @@ module Ecosystem
       package.versions.where(status: 'removed', number: numbers).update_all(status: nil, updated_at: Time.current)
     end
 
+    def amazon_repository(list)
+      url = get_raw_no_exception(list).to_s.lines.map(&:strip).find do |line|
+        line.match?(%r{\Ahttps://cdn\.amazonlinux\.com/al2023/core/guids/[a-f0-9]{64}/x86_64/?\z})
+      end
+      raise InvalidIndex, "Missing Amazon Linux mirror for #{list}" unless url
+
+      url.chomp('/')
+    end
+
     def read_repository(url, &block)
-      xml = get_raw_no_exception("#{url}/repodata/repomd.xml")
+      repository = distro == 'amazonlinux' ? amazon_repository(url) : url
+      xml = get_raw_no_exception("#{repository}/repodata/repomd.xml")
       raise InvalidIndex, "Failed to fetch repomd.xml for #{url}" if xml.blank?
       primary = Nokogiri::XML(xml) { |config| config.strict.nonet }.remove_namespaces!.at_xpath('//data[@type="primary"]')
       href = primary&.at_xpath('location')&.[]('href')
-      checksum = primary&.at_xpath('checksum[@type="sha256"]')&.text
-      unless href&.match?(%r{\Arepodata/[\w.-]+\.xml\.(gz|zst|xz)\z}) && checksum&.match?(/\A[0-9a-f]{64}\z/)
+      node = primary&.at_xpath('checksum')
+      digest = { 'sha256' => Digest::SHA256, 'sha512' => Digest::SHA512 }[node&.[]('type')]
+      checksum = node&.text
+      unless href&.match?(%r{\Arepodata/[\w.-]+\.xml\.(gz|zst|xz)\z}) &&
+             digest && checksum.length == digest.new.digest_length * 2 && checksum.match?(/\A[0-9a-f]+\z/)
         raise InvalidIndex, "Missing or unsupported primary index for #{url}"
       end
 
       timestamp = primary.at_xpath('timestamp')&.text.to_i
       @index_date = [@index_date, Time.at(timestamp).utc.to_date].compact.max if timestamp.positive?
-      file = primary_file(url, href, checksum)
+      file = primary_file(repository, href, checksum, digest)
       if href.end_with?('.gz')
         Zlib::GzipReader.open(file) { |io| parse_index(io, &block) }
       else
@@ -168,16 +189,17 @@ module Ecosystem
       Rails.root.join('tmp/cache/ecosystems')
     end
 
-    def primary_file(url, href, checksum)
+    def primary_file(url, href, checksum, digest)
       dir = cache_directory
       FileUtils.mkdir_p(dir)
-      file = dir.join("rpm-#{Digest::SHA256.hexdigest(url)}")
-      return file if file.exist? && Digest::SHA256.file(file).hexdigest == checksum
+      cache_url = distro == 'amazonlinux' ? @registry.url : url
+      file = dir.join("rpm-#{Digest::SHA256.hexdigest(cache_url)}")
+      return file if file.exist? && digest.file(file).hexdigest == checksum
 
       Tempfile.create('rpm', dir) do |temp|
         temp.close
         system('curl', '-fsSL', '--max-time', '120', '--retry', '2', '-o', temp.path, "#{url}/#{href}", exception: true)
-        raise InvalidIndex, "Invalid primary checksum for #{url}" unless Digest::SHA256.file(temp.path).hexdigest == checksum
+        raise InvalidIndex, "Invalid primary checksum for #{url}" unless digest.file(temp.path).hexdigest == checksum
 
         File.rename(temp.path, file)
       end

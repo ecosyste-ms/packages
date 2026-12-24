@@ -161,7 +161,7 @@ class DistroReleasesRakeTest < ActiveSupport::TestCase
 
   test 'RPM registries use their own feeds and share only the RHEL maintenance end' do
     load Rails.root.join('db/rpm_seeds.rb')
-    products = { 'mageia' => '10', 'fedora' => '45', 'centos-stream' => '10', 'almalinux' => '10', 'rocky-linux' => '10', 'rhel' => '10' }
+    products = { 'amazon-linux' => '2023', 'mageia' => '10', 'fedora' => '45', 'centos-stream' => '10', 'almalinux' => '10', 'rocky-linux' => '10', 'rhel' => '10' }
     products.each do |product, version|
       rows = [version, (version.to_i - 1).to_s].map do |name|
         { name: name, releaseDate: '2025-05-01', eolFrom: name == '9' ? '2032-05-31' : '2035-05-31', eoesFrom: '2039-05-31' }
@@ -174,7 +174,8 @@ class DistroReleasesRakeTest < ActiveSupport::TestCase
     assert_equal true, rolling['rolling']
     assert_equal 'config/rpm.yml', rolling['source']
     assert_nil Registry.find_by!(name: 'openeuler-24.03-LTS-SP2').metadata['lifecycle']
-    { 'mageia-10' => 'mageia', 'fedora-45' => 'fedora', 'centos-stream-10' => 'centos-stream', 'almalinux-10' => 'almalinux',
+    assert_equal true, Registry.find_by!(name: 'opensuse-tumbleweed').metadata.dig('lifecycle', 'rolling')
+    { 'amazonlinux-2023' => 'amazon-linux', 'mageia-10' => 'mageia', 'fedora-45' => 'fedora', 'centos-stream-10' => 'centos-stream', 'almalinux-10' => 'almalinux',
       'rocky-10' => 'rocky-linux' }.each do |name, product|
       lifecycle = Registry.find_by!(name: name).metadata.fetch('lifecycle')
       assert_equal DistroReleaseChecker.feed_url(product), lifecycle['source']
