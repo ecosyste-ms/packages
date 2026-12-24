@@ -28,7 +28,7 @@ class RegistryImportCoverageTest < ActiveSupport::TestCase
     refute registry.reload.metadata.key?('import_coverage')
   end
 
-  test 'official Arch counts distinct names across pages and preserves the registry kind' do
+  test 'official Arch scans both pages and preserves the registry kind' do
     registry = Registry.create!(name: 'archlinux.org', ecosystem: 'arch', url: 'https://archlinux.org',
                                 metadata: { kind: 'official' })
     registry.packages.create!(name: 'jq', ecosystem: 'arch')
@@ -37,7 +37,8 @@ class RegistryImportCoverageTest < ActiveSupport::TestCase
         .to_return(body: file_fixture("arch/official_page#{page}.json"))
     end
 
-    assert_equal %w[iptables zlib], registry.missing_package_names
+    registry.expects(:sync_packages).with(%w[iptables zlib])
+    registry.sync_missing_packages_async
     assert_equal 'official', registry.reload.metadata['kind']
     scan = registry.metadata.fetch('import_coverage')
     assert_equal ['complete', 3, 1, 2], scan.values_at('state', 'published', 'matched', 'missing')
@@ -51,12 +52,43 @@ class RegistryImportCoverageTest < ActiveSupport::TestCase
     refute registry.reload.metadata.key?('import_coverage')
   end
 
+  test 'F-Droid scans application IDs before importing missing apps in batches' do
+    registry = Registry.create!(name: 'f-droid.org', ecosystem: 'fdroid', url: 'https://f-droid.org')
+    registry.packages.create!(name: 'org.andstatus.game2048', ecosystem: 'fdroid')
+    stub_request(:get, 'https://f-droid.org/repo/index-v1.json').to_return(body: file_fixture('fdroid/index-v1.json'))
+    registry.expects(:sync_packages).with(%w[eu.quelltext.counting org.secuso.privacyfriendly2048])
+    registry.sync_missing_packages_async
+    scan = registry.reload.metadata.fetch('import_coverage')
+    assert_equal ['complete', 3, 1, 2], scan.values_at('state', 'published', 'matched', 'missing')
+  end
+
+  test 'Spack records the whole scan even when the missing package queue is capped' do
+    registry = Registry.create!(name: 'spack.io', ecosystem: 'spack', url: 'https://packages.spack.io')
+    stub_request(:get, 'https://packages.spack.io/data/repology.json').to_return(body: file_fixture('spack/repology.json'))
+    registry.expects(:sync_packages_async).with { |names, **| names.size == Registry::MISSING_PACKAGE_NAMES_LIMIT }
+    registry.sync_missing_packages_async
+    scan = registry.reload.metadata.fetch('import_coverage')
+    assert_equal ['complete', 6438, 6438], scan.values_at('state', 'scanned', 'missing')
+  end
+
+  test 'vcpkg counts the default baseline and leaves listed inactive ports out of the missing queue' do
+    registry = Registry.create!(name: 'vcpkg.io', ecosystem: 'vcpkg', url: 'https://vcpkg.io')
+    registry.packages.create!(name: '7zip', ecosystem: 'vcpkg', status: 'removed')
+    stub_request(:get, 'https://raw.githubusercontent.com/microsoft/vcpkg/master/versions/baseline.json')
+      .to_return(body: file_fixture('vcpkg/baseline.json'))
+    registry.expects(:sync_packages_async).with { |names, **| names.size == 4 && !names.include?('7zip') }
+    registry.sync_missing_packages_async
+    scan = registry.reload.metadata.fetch('import_coverage')
+    assert_equal ['complete', 5, 1, 4], scan.values_at('state', 'published', 'inactive', 'missing')
+  end
+
   test 'Flathub keeps its last complete AppStream scan when the index fails' do
     registry = Registry.create!(name: 'flathub.org', ecosystem: 'flathub', url: 'https://flathub.org')
     registry.packages.create!(name: 'org.gimp.GIMP', ecosystem: 'flathub')
     url = 'https://flathub.org/api/v2/appstream'
     stub_request(:get, url).to_return(body: file_fixture('flathub/appstream'))
-    assert_equal 4, registry.missing_package_names.size
+    registry.expects(:sync_packages_async).with { |names, **| names.size == 4 }
+    registry.sync_missing_packages_async
     scan = registry.reload.metadata.fetch('import_coverage')
     assert_equal ['complete', 5, 1, 4], scan.values_at('state', 'published', 'matched', 'missing')
 

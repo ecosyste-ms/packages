@@ -1,5 +1,6 @@
 class Registry::ImportCoverage
-  DISTRIBUTIONS = %w[adelie alpine arch debian flathub freebsd gentoo guix homebrew ips nixpkgs openbsd pkgsrc postmarketos rpm ubuntu].freeze
+  DISTRIBUTIONS = %w[adelie alpine arch debian fdroid flathub freebsd gentoo guix homebrew ips nixpkgs
+                     openbsd pkgsrc postmarketos rpm spack ubuntu vcpkg].freeze
 
   def self.for(registry)
     ecosystem = registry.ecosystem.to_s.downcase
