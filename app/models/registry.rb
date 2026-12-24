@@ -523,6 +523,8 @@ class Registry < ApplicationRecord
   end
 
   def sync_package_async(name)
+    return if ecosystem_class && sync_in_batches?
+
     SyncPackageWorker.perform_async(id, name)
   end
 

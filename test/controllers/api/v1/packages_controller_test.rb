@@ -452,14 +452,15 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
-  test 'lookup syncs a missing distro-qualified package only into the selected registry' do
+  test 'lookup skips single-package jobs for batch registries' do
     packages = create_alpine_packages
     registry = packages.last.registry
-    SyncPackageWorker.expects(:perform_async).with(registry.id, 'not-yet-indexed').twice
+    SyncPackageWorker.expects(:perform_async).never
     purl = 'pkg:apk/alpine/not-yet-indexed?arch=x86_64&distro=alpine-3.21'
 
-    [purl, "#{purl}&repository_url=#{registry.url}"].each do |qualified_purl|
-      get lookup_api_v1_packages_path, params: { purl: qualified_purl }
+    [{ purl: purl }, { purl: "#{purl}&repository_url=#{registry.url}" },
+     { ecosystem: 'alpine', name: 'not-yet-indexed' }].each do |query|
+      get lookup_api_v1_packages_path, params: query
 
       assert_response :success
       assert_empty Oj.load(@response.body)
