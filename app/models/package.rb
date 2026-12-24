@@ -1253,7 +1253,13 @@ class Package < ApplicationRecord
       ecosystem_name = Ecosystem::Base.purl_type_to_ecosystem ecosystem['name']
       next if ecosystem_name.nil?
       puts "Updating #{ecosystem_name} docker usages"
-      registry_ids = Registry.where(ecosystem: ecosystem_name).pluck(:id)
+      registries = Registry.where(ecosystem: ecosystem_name)
+      if ecosystem_name == 'deb'
+        distros = registries.pluck(:id, Arel.sql("metadata->>'distro'")).to_h
+        registry_ids = distros.keys
+      else
+        registry_ids = registries.pluck(:id)
+      end
       next if registry_ids.empty?
 
       next_url = ecosystem['ecosystem_url']+'?per_page=1000'
@@ -1269,13 +1275,22 @@ class Package < ApplicationRecord
           hash[pkg['name']] = { docker_dependents_count: pkg['dependents_count'], docker_downloads_count: pkg['downloads_count'] }
         end
 
-        names = if ecosystem_name == 'rpm'
+        names = if ecosystem_name == 'deb'
+                  updates.keys.filter_map do |key|
+                    distro, _, name = key.partition('/')
+                    name if distros.value?(distro) && name.present?
+                  end.uniq
+                elsif ecosystem_name == 'rpm'
                   updates.keys.map { |key| key.partition('/').last }.uniq
                 else
                   updates.keys
                 end
         Package.where(registry_id: registry_ids, name: names).find_each do |package|
-          key = ecosystem_name == 'rpm' ? "#{package.namespace}/#{package.name}" : package.name
+          key = case ecosystem_name
+                when 'deb' then "#{distros.fetch(package.registry_id)}/#{package.name}"
+                when 'rpm' then "#{package.namespace}/#{package.name}"
+                else package.name
+                end
           data = updates[key]
           package.update(data) if data
         end

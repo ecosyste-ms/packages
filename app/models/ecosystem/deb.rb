@@ -27,6 +27,12 @@ module Ecosystem
       }
     end
 
+    def docker_usage_path(package)
+      return super unless @registry.ecosystem == 'deb'
+
+      "deb/#{ERB::Util.url_encode("#{purl_namespace}/#{package.name}")}"
+    end
+
     def registry_url(package, version = nil)
       directory = (version || package).metadata['directory']
       directory.present? ? "#{mirror_url}/#{directory}/" : @registry.url

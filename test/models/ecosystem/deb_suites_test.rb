@@ -30,6 +30,24 @@ class DebSuitesTest < ActiveSupport::TestCase
     @ecosystem = @registry.ecosystem_instance
   end
 
+  test 'Docker usage matches the distro even when packages share a component and name' do
+    load Rails.root.join('db/deb_seeds.rb')
+    parrot, devuan = %w[parrot-7 devuan-6].map do |name|
+      Registry.find_by!(name: name).packages.create!(name: 'bash', ecosystem: 'deb', namespace: 'main')
+    end
+    url = 'https://docker.ecosyste.ms/api/v1/usage/'
+    assert_equal "#{url}deb/parrot%2Fbash", parrot.docker_usage_api_url
+    stub_request(:get, url).to_return(body: [{ name: 'deb', ecosystem_url: "#{url}deb" }].to_json)
+    stub_request(:get, "#{url}deb?per_page=1000").to_return(body: [
+      { name: 'parrot/bash', downloads_count: 42 }, { name: 'devuan/bash', downloads_count: 7 },
+      { name: 'debian/bash', downloads_count: 99 }, { name: 'bash', downloads_count: 100 }
+    ].to_json)
+
+    Package.update_docker_usages
+    assert_equal 42, parrot.reload.docker_downloads_count
+    assert_equal 7, devuan.reload.docker_downloads_count
+  end
+
   test 'configured distributions merge suites and scope source and binary lookups by distro' do
     load Rails.root.join('db/deb_seeds.rb')
     registry = Registry.find_by!(name: 'pureos-11')
