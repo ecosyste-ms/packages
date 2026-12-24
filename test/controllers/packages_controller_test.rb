@@ -19,6 +19,16 @@ class PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_template 'packages/show', file: 'packages/show.html.erb'
   end
 
+  test 'Homebrew name lookup skips a same-name cask' do
+    casks = Registry.create!(name: 'homebrew-cask', url: 'https://formulae.brew.sh/cask/', ecosystem: 'homebrew', metadata: { 'kind' => 'cask' })
+    casks.packages.create!(name: 'codex', ecosystem: 'homebrew')
+    formulae = Registry.create!(name: 'formulae.brew.sh', url: 'https://formulae.brew.sh', ecosystem: 'homebrew', default: true)
+    formula = formulae.packages.create!(name: 'codex', ecosystem: 'homebrew')
+
+    get packages_lookup_path(ecosystem: 'homebrew', name: 'codex')
+    assert_redirected_to registry_package_path(formulae, formula)
+  end
+
   test 'lookup by name resolves cocoapods subspec to the root pod' do
     registry = Registry.create(name: 'cocoapods', url: 'https://cocoapods.org/', ecosystem: 'cocoapods')
     root = registry.packages.create(ecosystem: 'cocoapods', name: 'KSCrash')

@@ -91,6 +91,13 @@ class Registry < ApplicationRecord
     errors.add(:rate_limit, 'must be a positive number') unless rate_limit.is_a?(Numeric) && rate_limit > 0
   end
 
+  def self.for_ecosystem_lookup(ecosystem)
+    registries = where(ecosystem: ecosystem)
+    return registries unless ecosystem == "homebrew"
+
+    registries.where("metadata->>'kind' IS DISTINCT FROM 'cask'")
+  end
+
   def self.find_by_name!(name)
     name = 'cocoapods.org' if name == 'cocoapod.org'
     Registry.find_by!(name: name)
@@ -130,6 +137,11 @@ class Registry < ApplicationRecord
       registry.sync_missing_packages_async
       GC.start
     end
+  end
+
+  def syncs_package_status?
+    importer = ecosystem_instance
+    importer.is_a?(Ecosystem::Packagist) || (importer.is_a?(Ecosystem::Homebrew) && importer.cask?)
   end
 
   def sync_in_batches?
@@ -499,7 +511,7 @@ class Registry < ApplicationRecord
       end
     end
 
-    package.check_status unless sync_in_batches? || ecosystem_instance.is_a?(Ecosystem::Packagist)
+    package.check_status unless sync_in_batches? || syncs_package_status?
 
     # package.update_integrities_async
     return package

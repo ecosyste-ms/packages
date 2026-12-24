@@ -4,7 +4,7 @@ class TopController < ApplicationController
   end
 
   def ecosystem
-    @registry = Registry.find_by_ecosystem(params[:ecosystem])
+    @registry = Registry.for_ecosystem_lookup(params[:ecosystem]).take
 
     @scope = @registry.packages.where("versions_count > 0 and status != 'removed'")
 

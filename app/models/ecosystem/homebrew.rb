@@ -7,16 +7,58 @@ module Ecosystem
       'brew'
     end
 
+    def cask?
+      @registry.metadata&.dig("kind") == "cask"
+    end
+
+    def section
+      cask? ? "cask" : "formula"
+    end
+
+    def has_dependent_repos?
+      !cask?
+    end
+
     def registry_url(package, _version = nil)
-      "https://formulae.brew.sh/formula/#{package.name}"
+      "https://formulae.brew.sh/#{section}/#{package.name}"
     end
 
     def install_command(package, _version = nil)
+      return "brew install --cask #{package.name}" if cask?
+
       "brew install #{package.name}"
+    end
+
+    def with_package_sync_lock(data)
+      return yield unless cask?
+
+      Package.transaction do
+        registry.packages.where(name: data[:name]).lock.pick(:id)
+        yield
+      end
+    end
+
+    def after_package_sync(&block)
+      return super unless cask?
+
+      ActiveRecord.after_all_transactions_commit(&block)
+    end
+
+    def handle_missing_package(name)
+      return super unless cask?
+
+      package = registry.packages.find_by(name: name)
+      return false unless package && check_status(package) == "removed"
+
+      package.with_lock do
+        package.update!(status: "removed", last_synced_at: Time.current)
+        package.update_details
+      end
     end
 
     def check_status(package)
       pkg = fetch_package_metadata(package.name)
+      return "removed" if cask? && pkg.is_a?(Hash) && pkg["disabled"]
       return nil if pkg.present? && pkg.is_a?(Hash) && pkg["name"].present?
 
       # Fall back to a direct request if not cached
@@ -26,7 +68,10 @@ module Ecosystem
     end
 
     def all_package_names
-      get("https://formulae.brew.sh/api/formula.json").map { |package| package["name"] }.uniq
+      packages = get("https://formulae.brew.sh/api/#{section}.json")
+      return packages.filter_map { |pkg| pkg["token"] unless pkg["disabled"] }.uniq if cask?
+
+      packages.map { |package| package["name"] }.uniq
     rescue
       []
     end
@@ -37,10 +82,10 @@ module Ecosystem
 
     def recently_updated_package_names
       entries = %w[new updated].flat_map do |type|
-        url = "https://formulae.brew.sh/feeds/formula-#{type}.xml"
+        url = "https://formulae.brew.sh/feeds/#{section}-#{type}.xml"
         feed = SimpleRSS.parse(get_raw(url).to_s.dup.force_encoding(Encoding::UTF_8))
         feed.items.filter_map do |item|
-          name = item.link.to_s[/\Ahttps:\/\/formulae\.brew\.sh\/formula\/([\w@+.-]+)\z/, 1]
+          name = item.link.to_s[%r{\Ahttps://formulae\.brew\.sh/#{section}/([\w@+.-]+)\z}, 1]
           [name, item.pubDate.to_i] if name
         end
       rescue => e
@@ -52,7 +97,7 @@ module Ecosystem
 
     def fetch_package_metadata_uncached(name)
       begin
-        get("https://formulae.brew.sh/api/formula/#{name}.json")
+        get("https://formulae.brew.sh/api/#{section}/#{name}.json")
       rescue
         {}
       end
@@ -60,6 +105,8 @@ module Ecosystem
 
     def map_package_metadata(package)
       return false unless package.present?
+      return map_cask(package) if cask?
+
       {
         name: package["name"],
         description: package["desc"],
@@ -71,6 +118,25 @@ module Ecosystem
         versions: package['versions'],
         downloads: package['analytics']['install']['30d'][package['name']],
         downloads_period: 'last-month'
+      }
+    end
+
+    def map_cask(package)
+      token = package["token"]
+      return false if token.blank? || package["version"].blank?
+
+      {
+        name: token,
+        status: package["disabled"] ? "removed" : "active",
+        description: package["desc"],
+        homepage: package["homepage"],
+        repository_url: repo_fallback("", package["homepage"]).presence,
+        downloads: package.dig("analytics", "install", "30d", token),
+        downloads_period: "last-month",
+        metadata: package.slice("name", "depends_on", "deprecated").merge("dist-tags" => { "latest" => package["version"] }),
+        dependencies: Array(package.dig("depends_on", "cask")),
+        version: package["version"],
+        versions: package.slice("sha256", "disabled")
       }
     end
 
@@ -92,6 +158,19 @@ module Ecosystem
     end
 
     def versions_metadata(pkg_metadata, existing_version_numbers = [])
+      if cask?
+        return [] if pkg_metadata[:version].blank?
+
+        archive = pkg_metadata[:versions]
+        sha = archive["sha256"]
+        integrity = "sha256-#{sha}" if sha.to_s.match?(/\A\h{64}\z/)
+        return [{
+          number: pkg_metadata[:version],
+          integrity: integrity,
+          status: ("removed" if archive["disabled"])
+        }]
+      end
+
       stable = pkg_metadata[:versions]["stable"]
       return [] if stable.blank?
 
@@ -102,17 +181,36 @@ module Ecosystem
       ]
     end
 
+    def update_existing_versions(package, versions)
+      return unless cask? && versions.any?
+
+      # A cask can keep the version "latest" across archive changes.
+      archive = versions.first
+      version = package.versions.find_by(number: archive[:number])
+      return unless version
+
+      version.status = nil if version.status == "removed" && archive[:status].nil?
+      version.update!(integrity: archive[:integrity])
+      refresh_cask_dependencies(version, Array(package.metadata.to_h.dig("depends_on", "cask")))
+    end
+
+    def refresh_cask_dependencies(version, names)
+      existing = version.dependencies.pluck(:package_name)
+      obsolete = existing - names
+      version.dependencies.where(package_name: obsolete).delete_all if obsolete.any?
+      (names - existing).uniq.each do |name|
+        version.dependencies.create!(dependency_attributes(name))
+      end
+    end
+
     def dependencies_metadata(_name, version, mapped_package)
       return nil unless version == mapped_package[:version]
 
-      mapped_package[:dependencies].map do |dependency|
-        {
-          package_name: dependency,
-          requirements: "*",
-          kind: "runtime",
-          ecosystem: self.class.name.demodulize.downcase,
-        }
-      end
+      mapped_package[:dependencies].map { |name| dependency_attributes(name) }
+    end
+
+    def dependency_attributes(name)
+      { package_name: name, requirements: "*", kind: "runtime", ecosystem: "homebrew" }
     end
   end
 end

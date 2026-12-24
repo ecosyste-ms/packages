@@ -27,7 +27,7 @@ class UnseenController < ApplicationController
 
   def ecosystem
     @ecosystem = params[:ecosystem]
-    @registry = Registry.find_by(ecosystem: @ecosystem) || Registry.find_by(name: @ecosystem)
+    @registry = Registry.for_ecosystem_lookup(@ecosystem).take || Registry.find_by(name: @ecosystem)
     raise ActiveRecord::RecordNotFound, "Registry with ecosystem or name '#{@ecosystem}' not found" if @registry.nil?
     redirect_to unseen_path(registry: @registry.name)
   end
