@@ -71,7 +71,7 @@ module Ecosystem
         download_url = v['downloads'].is_a?(Array) ? v['downloads'].first : v['downloads']
         {
           number: v["version"],
-          integrity: "sha256-" + v['sha256'],
+          integrity: v['sha256'].present? ? "sha256-" + v['sha256'] : nil,
           metadata: {
             download_url: download_url
           }
