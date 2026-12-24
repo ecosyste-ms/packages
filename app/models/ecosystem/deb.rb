@@ -27,8 +27,15 @@ module Ecosystem
       }
     end
 
+    def docker_usage_path(package)
+      return super unless @registry.ecosystem == 'deb'
+
+      "deb/#{ERB::Util.url_encode("#{purl_namespace}/#{package.name}")}"
+    end
+
     def registry_url(package, version = nil)
-      raise NotImplementedError
+      directory = (version || package).metadata['directory']
+      directory.present? ? "#{mirror_url}/#{directory}/" : @registry.url
     end
 
     def download_url(package, version)
@@ -561,8 +568,6 @@ module Ecosystem
       end
     end
 
-    # Override these in subclasses
-
     def mirror_url
       @registry.metadata['mirror'] || @registry.metadata[:mirror] || default_mirror_url
     end
@@ -572,15 +577,15 @@ module Ecosystem
     end
 
     def components
-      raise NotImplementedError
+      @registry.metadata.fetch('components')
     end
 
     def purl_namespace
-      raise NotImplementedError
+      @registry.metadata.fetch('distro')
     end
 
     def distro_qualifier
-      raise NotImplementedError
+      @registry.name
     end
 
     def registry_codename

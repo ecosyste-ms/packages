@@ -30,6 +30,48 @@ class DebSuitesTest < ActiveSupport::TestCase
     @ecosystem = @registry.ecosystem_instance
   end
 
+  test 'Docker usage matches the distro even when packages share a component and name' do
+    load Rails.root.join('db/deb_seeds.rb')
+    parrot, devuan = %w[parrot-7 devuan-6].map do |name|
+      Registry.find_by!(name: name).packages.create!(name: 'bash', ecosystem: 'deb', namespace: 'main')
+    end
+    url = 'https://docker.ecosyste.ms/api/v1/usage/'
+    assert_equal "#{url}deb/parrot%2Fbash", parrot.docker_usage_api_url
+    stub_request(:get, url).to_return(body: [{ name: 'deb', ecosystem_url: "#{url}deb" }].to_json)
+    stub_request(:get, "#{url}deb?per_page=1000").to_return(body: [
+      { name: 'parrot/bash', downloads_count: 42 }, { name: 'devuan/bash', downloads_count: 7 },
+      { name: 'debian/bash', downloads_count: 99 }, { name: 'bash', downloads_count: 100 }
+    ].to_json)
+
+    Package.update_docker_usages
+    assert_equal 42, parrot.reload.docker_downloads_count
+    assert_equal 7, devuan.reload.docker_downloads_count
+  end
+
+  test 'configured distributions merge suites and scope source and binary lookups by distro' do
+    load Rails.root.join('db/deb_seeds.rb')
+    registry = Registry.find_by!(name: 'pureos-11')
+    mirror = registry.metadata.fetch('mirror')
+    Dir.mktmpdir do |dir|
+      %w[crimson crimson-updates crimson-security].each_with_index do |suite, index|
+        path = write_sources(dir, suite, sources_entry("3.0.#{index}"), :xz)
+        base = "#{mirror}/dists/#{suite}/main/source/Sources"
+        registry.ecosystem_instance.stubs(:download_and_cache).with("#{base}.gz", "pureos-#{suite}-main").returns(nil)
+        registry.ecosystem_instance.stubs(:download_and_cache).with("#{base}.xz", "pureos-#{suite}-main").returns(path)
+      end
+      assert_equal ['openssl'], registry.all_package_names
+      registry.sync_package('openssl')
+    end
+
+    package = registry.packages.find_by!(name: 'openssl')
+    assert_equal 3, package.versions.count
+    version = package.versions.find_by!(number: '3.0.2')
+    assert_equal "#{mirror}/pool/main/o/openssl/", version.registry_url
+    assert_equal version, PurlVersionLookup.new(version.purl).call.version
+    assert_equal version, PurlVersionLookup.new('pkg:deb/pureos/libssl3@3.0.2?arch=amd64').call.version
+    assert_equal 'missing', PurlVersionLookup.new('pkg:deb/devuan/openssl@3.0.2').call.match_status
+  end
+
   test 'debian reads the release, updates and security suites' do
     assert_equal [
       { mirror: 'http://deb.debian.org/debian', suite: 'bookworm' },

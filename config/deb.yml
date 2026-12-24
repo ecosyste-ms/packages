@@ -1,0 +1,18 @@
+pureos:
+  icon_url: https://pureos.net/images/favicon-192x192.png
+  version: '11'
+  codename: crimson
+  mirror: https://repo.pureos.net/pureos
+  components: [main]
+devuan:
+  icon_url: https://www.devuan.org/ui/img/favicon.ico
+  version: '6'
+  codename: excalibur
+  mirror: https://mirrors.dotsrc.org/devuan/merged
+  components: [main, contrib, non-free, non-free-firmware]
+parrot:
+  icon_url: https://parrotsec.org/favicon.png
+  version: '7'
+  codename: echo
+  mirror: https://deb.parrot.sh/parrot
+  components: [main, contrib, non-free, non-free-firmware, amd64v3, arm64v8.2]

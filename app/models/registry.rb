@@ -172,7 +172,7 @@ class Registry < ApplicationRecord
   end
 
   def to_s
-    return name if ecosystem == 'rpm'
+    return name if %w[deb rpm].include?(ecosystem)
     if version.present?
       "#{ecosystem} #{version}"
     else
