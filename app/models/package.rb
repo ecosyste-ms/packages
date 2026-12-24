@@ -1355,7 +1355,7 @@ class Package < ApplicationRecord
         repo_urls << "https://github.com/#{purl.namespace}/#{purl.name}".downcase
         next
       end
-      if %w[alpm apk deb rpm].include?(purl.type)
+      if %w[alpm apk brew deb rpm].include?(purl.type)
         key = [purl.type, purl.namespace, purl.qualifiers.to_h.slice('distro', 'repository_url')]
         group = distro_groups[key] ||= { registry_ids: PurlLookupResolver.new(purl).registry_ids, names: [] }
         group[:names] << purl.name

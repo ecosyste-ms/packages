@@ -57,6 +57,32 @@ class HomebrewCaskTest < ActiveSupport::TestCase
     assert_nil version.integrity
   end
 
+  test "re-enabling a cask restores only its current version" do
+    data = { token: "example", name: ["Example"], url: "https://example.org/app.dmg" }
+    ["1.0", "latest"].each do |number|
+      stub_cask(data.merge(version: number))
+      Registry.find(@registry.id).sync_package("example", force: true)
+    end
+    package = @registry.packages.find_by!(name: "example")
+    stub_cask(data.merge(version: "latest", disabled: true))
+    Registry.find(@registry.id).sync_package("example", force: true)
+    assert_empty package.versions.active
+
+    stub_cask(data.merge(version: "latest", disabled: false))
+    Registry.find(@registry.id).sync_package("example", force: true)
+    assert_equal "latest", package.reload.latest_release_number
+    assert_equal ["latest"], package.versions.active.pluck(:number)
+    assert_equal package.versions.active.sole, PurlVersionLookup.new(package.purl).call.version
+  end
+
+  test "discards invalid and non-web cask download URLs" do
+    ["javascript:alert(1)", "https:///missing-host", "https://bad host/app.dmg"].each do |url|
+      stub_cask(token: "example", name: ["Example"], version: "latest", url: url)
+      package = Registry.find(@registry.id).sync_package("example", force: true)
+      assert_nil package.versions.sole.download_url
+    end
+  end
+
   def stub_cask(data)
     stub_request(:get, "https://formulae.brew.sh/api/cask/#{data[:token]}.json").to_return(body: data.to_json)
   end

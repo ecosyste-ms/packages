@@ -112,7 +112,7 @@ module Ecosystem
         metadata: package.slice("name", "depends_on", "deprecated"),
         dependencies: Array(package.dig("depends_on", "cask")),
         version: package["version"],
-        versions: package.slice("url", "sha256")
+        versions: package.slice("url", "sha256", "disabled")
       }
     end
 
@@ -133,6 +133,13 @@ module Ecosystem
       source_url || repo_fallback("", package["homepage"])
     end
 
+    def cask_download_url(url)
+      uri = URI.parse(url.to_s)
+      url if uri.is_a?(URI::HTTP) && uri.host.present?
+    rescue URI::InvalidURIError
+      nil
+    end
+
     def versions_metadata(pkg_metadata, existing_version_numbers = [])
       if cask?
         return [] if pkg_metadata[:version].blank?
@@ -140,7 +147,12 @@ module Ecosystem
         archive = pkg_metadata[:versions]
         sha = archive["sha256"]
         integrity = "sha256-#{sha}" if sha.to_s.match?(/\A\h{64}\z/)
-        return [{ number: pkg_metadata[:version], integrity: integrity, metadata: { "download_url" => archive["url"] } }]
+        return [{
+          number: pkg_metadata[:version],
+          integrity: integrity,
+          status: ("removed" if archive["disabled"]),
+          metadata: { "download_url" => cask_download_url(archive["url"]) }
+        }]
       end
 
       stable = pkg_metadata[:versions]["stable"]
@@ -161,6 +173,7 @@ module Ecosystem
       version = package.versions.find_by(number: archive[:number])
       return unless version
 
+      version.status = nil if version.status == "removed" && archive[:status].nil?
       version.update!(integrity: archive[:integrity], metadata: version.metadata.to_h.merge(archive[:metadata]))
     end
 

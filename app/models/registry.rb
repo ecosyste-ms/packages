@@ -91,6 +91,13 @@ class Registry < ApplicationRecord
     errors.add(:rate_limit, 'must be a positive number') unless rate_limit.is_a?(Numeric) && rate_limit > 0
   end
 
+  def self.for_ecosystem_lookup(ecosystem)
+    registries = where(ecosystem: ecosystem)
+    return registries unless ecosystem == "homebrew"
+
+    registries.where("metadata->>'kind' IS DISTINCT FROM 'cask'")
+  end
+
   def self.find_by_name!(name)
     name = 'cocoapods.org' if name == 'cocoapod.org'
     Registry.find_by!(name: name)

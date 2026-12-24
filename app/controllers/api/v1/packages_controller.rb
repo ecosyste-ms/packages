@@ -149,7 +149,7 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
           render json: { error: "Invalid PURL format: #{params[:purl]}" }, status: :unprocessable_content and return
         end
       elsif params[:ecosystem].present? && params[:name].present?
-        registry = Registry.find_by_ecosystem(params[:ecosystem])
+        registry = Registry.for_ecosystem_lookup(params[:ecosystem]).take
         if registry
           sync_name = registry.ecosystem_class&.normalized_package_name(params[:name]) || params[:name]
           registry.sync_package_async(sync_name)
