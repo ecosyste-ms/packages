@@ -186,6 +186,10 @@ module Ecosystem
       nil
     end
 
+    def prepare_package_batch(_names)
+      nil
+    end
+
     def map_dependencies(deps, kind, optional = false, ecosystem = self.class.name.demodulize.downcase)
       deps.map do |k, v|
         {

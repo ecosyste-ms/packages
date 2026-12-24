@@ -183,6 +183,16 @@ class CondaTest < ActiveSupport::TestCase
     assert_empty registry.packages
   end
 
+  test 'an oversized shard index cannot create a package' do
+    registry = Registry.create!(@registry2.attributes.slice('name', 'url', 'ecosystem', 'metadata'))
+    stub_forge('example', nil)
+    oversized = compressed(('a' * (Ecosystem::Conda::Index::MAX_MSGPACK_BYTES + 1)).to_msgpack)
+    stub_request(:get, 'https://conda.anaconda.org/conda-forge/noarch/repodata_shards.msgpack.zst').to_return(body: oversized)
+    error = assert_raises(RuntimeError) { registry.sync_package('example') }
+    assert_match(/too large/, error.message)
+    assert_empty registry.packages
+  end
+
   test 'a worker that starts before the checkpoint reads the new shard index' do
     registry = Registry.create!(@registry2.attributes.slice('name', 'url', 'ecosystem', 'metadata'))
     key = registry.ecosystem_instance.index.snapshot_key

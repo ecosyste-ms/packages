@@ -11,6 +11,7 @@ module Ecosystem
                 linux-s390x linux-32 linux-armv6l linux-armv7l win-32 win-arm64 zos-z].freeze
       FORGE = (MAIN + %w[emscripten-wasm32 freebsd-64 linux-ppc64 linux-riscv64 wasi-wasm32]).freeze
       BULK_THRESHOLD = 500
+      MAX_MSGPACK_BYTES = 64.megabytes
 
       def initialize(registry, &request)
         @request = request
@@ -37,6 +38,15 @@ module Ecosystem
           raise 'Invalid compressed Conda metadata' unless $?.success?
 
           result
+        end
+      end
+
+      def unpack(body)
+        decompress(body) do |io|
+          data = io.read(MAX_MSGPACK_BYTES + 1).to_s
+          raise 'Conda metadata is too large' if data.bytesize > MAX_MSGPACK_BYTES
+
+          MessagePack.unpack(data)
         end
       end
 
@@ -87,7 +97,7 @@ module Ecosystem
       end
 
       def shard_index(body, arch)
-        index = decompress(body) { |io| MessagePack.unpack(io.read) }
+        index = unpack(body)
         info = index.fetch('info')
         raise "Unexpected Conda shard location for #{arch}" unless info.fetch('subdir') == arch &&
           info['shards_base_url'].blank? && info['base_url'].blank?
@@ -162,7 +172,7 @@ module Ecosystem
             select_build(builds[name] ||= {}, arch, file, record)
           end
         end
-        @bulk = wanted.to_h { |name| [name, builds[name]] }
+        wanted.to_h { |name| [name, builds[name]] }
       end
 
       def for_package(name)
@@ -196,7 +206,7 @@ module Ecosystem
           body = fetch("#{arch}/#{digest.unpack1('H*')}.msgpack.zst").body
           raise "Bad Conda shard for #{name}" unless Digest::SHA256.digest(body) == digest
 
-          shard = decompress(body) { |io| MessagePack.unpack(io.read) }
+          shard = unpack(body)
           %w[packages packages.conda].each do |section|
             shard.fetch(section, {}).each do |file, record|
               raise "Wrong Conda package in shard for #{name}" unless record.fetch('name') == name

@@ -383,6 +383,7 @@ DEPENDENCIES
   lograge
   matrix
   mocha
+  msgpack
   nokogiri
   oj
   ostruct
