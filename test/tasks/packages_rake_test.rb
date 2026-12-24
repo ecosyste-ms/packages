@@ -81,6 +81,7 @@ class PackagesRakeTest < ActiveSupport::TestCase
     registry = Registry.create!(name: 'conda', ecosystem: 'conda', url: 'https://example.org/conda')
     %w[first second].each { |name| registry.packages.create!(name: name, ecosystem: 'conda', last_synced_at: 2.months.ago) }
     Ecosystem::Conda.any_instance.stubs(:prepare_batch_sync)
+    Ecosystem::Conda.any_instance.stubs(:prepare_package_batch)
     Registry.any_instance.expects(:sync_package).once.with do |_name, **_options|
       REDIS.set(key, 'next-run', ex: 60)
       true
