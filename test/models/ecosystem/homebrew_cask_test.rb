@@ -69,7 +69,7 @@ class HomebrewCaskTest < ActiveSupport::TestCase
     assert_empty package.versions.active
 
     stub_cask(data.merge(version: "latest", disabled: false))
-    Registry.find(@registry.id).sync_package("example", force: true)
+    CheckPackageStatusWorker.new.perform(@registry.id, package.id)
     assert_equal "latest", package.reload.latest_release_number
     assert_equal ["latest"], package.versions.active.pluck(:number)
     assert_equal package.versions.active.sole, PurlVersionLookup.new(package.purl).call.version
@@ -81,6 +81,47 @@ class HomebrewCaskTest < ActiveSupport::TestCase
       package = Registry.find(@registry.id).sync_package("example", force: true)
       assert_nil package.versions.sole.download_url
     end
+  end
+
+  test "refreshes cask dependencies in place when the version number stays the same" do
+    data = { token: "example", name: ["Example"], version: "latest" }
+    stub_cask(data.merge(depends_on: { cask: %w[docker inkscape] }))
+    version = @registry.sync_package("example").versions.sole
+    retained = version.dependencies.find_by!(package_name: "docker")
+
+    stub_cask(data.merge(depends_on: { cask: %w[docker obs] }))
+    Registry.find(@registry.id).sync_package("example", force: true)
+    assert_equal %w[docker obs], version.dependencies.order(:package_name).pluck(:package_name)
+    assert_equal retained.id, version.dependencies.find_by!(package_name: "docker").id
+
+    stub_cask(data)
+    Registry.find(@registry.id).sync_package("example", force: true)
+    assert_empty version.dependencies.reload
+  end
+
+  test "status checks require current cask metadata before restoring a missing package" do
+    stub_cask(token: "example", name: ["Example"], version: "latest")
+    package = @registry.sync_package("example")
+    stub_request(:get, "https://formulae.brew.sh/api/cask/example.json").to_return(status: 404)
+    stub_request(:head, "https://formulae.brew.sh/cask/example").to_return({ status: 404 }, { status: 200 })
+
+    2.times do
+      CheckPackageStatusWorker.new.perform(@registry.id, package.id)
+      assert_equal "removed", package.reload.status
+      assert_empty package.versions.active
+    end
+  end
+
+  test "a failed disable sync keeps the package and version active" do
+    data = { token: "example", name: ["Example"], version: "latest" }
+    stub_cask(data)
+    package = @registry.sync_package("example")
+    stub_cask(data.merge(disabled: true))
+    registry = Registry.find(@registry.id)
+    registry.ecosystem_instance.stubs(:update_existing_versions).raises(RuntimeError)
+    assert_raises(RuntimeError) { registry.sync_package("example", force: true) }
+    assert_nil package.reload.status
+    assert_nil package.versions.sole.status
   end
 
   def stub_cask(data)

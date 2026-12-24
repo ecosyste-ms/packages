@@ -109,7 +109,7 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
       ecosystem = @registry&.ecosystem || params[:ecosystem]
       name = name.downcase if ecosystem == 'nuget'
       if @registry.nil? && params[:ecosystem].present?
-        scope = scope.where(registry_id: Registry.where(ecosystem: params[:ecosystem]).pluck(:id))
+        scope = scope.where(registry_id: Registry.for_ecosystem_lookup(params[:ecosystem]).select(:id))
       end
       scope = scope.with_ecosystem_name(name, ecosystem)
       scope = scope.where(ecosystem: params[:ecosystem]) if params[:ecosystem].present?
@@ -178,7 +178,7 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
         end.uniq
       end
       @packages = Package.where(name: names)
-      @packages = @packages.where(registry_id: Registry.where(ecosystem: params[:ecosystem]).pluck(:id)) if params[:ecosystem].present?
+      @packages = @packages.where(registry_id: Registry.for_ecosystem_lookup(params[:ecosystem]).select(:id)) if params[:ecosystem].present?
       @packages = @packages.limit(1000)
     end
     @packages = @packages.includes(:registry, {maintainers: :registry})

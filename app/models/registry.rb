@@ -139,6 +139,11 @@ class Registry < ApplicationRecord
     end
   end
 
+  def syncs_package_status?
+    importer = ecosystem_instance
+    importer.is_a?(Ecosystem::Packagist) || (importer.is_a?(Ecosystem::Homebrew) && importer.cask?)
+  end
+
   def sync_in_batches?
     ecosystem_instance.sync_in_batches?
   end
@@ -506,7 +511,7 @@ class Registry < ApplicationRecord
       end
     end
 
-    package.check_status unless sync_in_batches? || ecosystem_instance.is_a?(Ecosystem::Packagist)
+    package.check_status unless sync_in_batches? || syncs_package_status?
 
     # package.update_integrities_async
     return package

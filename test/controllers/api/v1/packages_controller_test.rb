@@ -942,11 +942,23 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_equal @package.name, actual_response.first['name']
   end
 
-  test 'bulk lookup distinguishes a Homebrew formula from a cask with the same name' do
+  test 'Homebrew name and PURL lookups distinguish formulae from casks' do
     casks = Registry.create!(name: 'homebrew-cask', url: 'https://formulae.brew.sh/cask/', ecosystem: 'homebrew', metadata: { 'kind' => 'cask' })
     formulae = Registry.create!(name: 'formulae.brew.sh', url: 'https://formulae.brew.sh', ecosystem: 'homebrew', default: true)
     cask = casks.packages.create!(name: 'codex', ecosystem: 'homebrew')
     formula = formulae.packages.create!(name: 'codex', ecosystem: 'homebrew')
+
+    get lookup_api_v1_packages_path, params: { ecosystem: 'homebrew', name: 'codex' }
+    assert_response :success
+    assert_equal [formula.id], response.parsed_body.pluck('id')
+
+    post bulk_lookup_api_v1_packages_path, params: { ecosystem: 'homebrew', names: ['codex'] }
+    assert_response :success
+    assert_equal [formula.id], response.parsed_body.pluck('id')
+
+    post bulk_lookup_api_v1_packages_path, params: { purls: ['pkg:brew/acme/tools/codex'] }
+    assert_response :success
+    assert_empty response.parsed_body
 
     { 'pkg:brew/codex' => formula, cask.purl => cask }.each do |purl, package|
       post bulk_lookup_api_v1_packages_path, params: { purls: [purl] }

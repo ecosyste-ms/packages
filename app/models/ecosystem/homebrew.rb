@@ -33,6 +33,30 @@ module Ecosystem
       "brew install #{package.name}"
     end
 
+    def with_package_sync_lock(data)
+      return yield unless cask?
+
+      Package.transaction do
+        registry.packages.where(name: data[:name]).lock.pick(:id)
+        yield
+      end
+    end
+
+    def after_package_sync(&block)
+      return super unless cask?
+
+      ActiveRecord.after_all_transactions_commit(&block)
+    end
+
+    def handle_missing_package(name)
+      return super unless cask?
+
+      package = registry.packages.find_by(name: name)
+      return false unless package && check_status(package) == "removed"
+
+      package.with_lock { package.update!(status: "removed", last_synced_at: Time.current) }
+    end
+
     def check_status(package)
       pkg = fetch_package_metadata(package.name)
       return "removed" if cask? && pkg.is_a?(Hash) && pkg["disabled"]
@@ -100,10 +124,11 @@ module Ecosystem
 
     def map_cask(package)
       token = package["token"]
-      return false if token.blank?
+      return false if token.blank? || package["version"].blank?
 
       {
         name: token,
+        status: package["disabled"] ? "removed" : "active",
         description: package["desc"],
         homepage: package["homepage"],
         repository_url: repo_fallback("", package["homepage"]).presence,
@@ -175,19 +200,26 @@ module Ecosystem
 
       version.status = nil if version.status == "removed" && archive[:status].nil?
       version.update!(integrity: archive[:integrity], metadata: version.metadata.to_h.merge(archive[:metadata]))
+      refresh_cask_dependencies(version, Array(package.metadata.to_h.dig("depends_on", "cask")))
+    end
+
+    def refresh_cask_dependencies(version, names)
+      existing = version.dependencies.pluck(:package_name)
+      obsolete = existing - names
+      version.dependencies.where(package_name: obsolete).delete_all if obsolete.any?
+      (names - existing).uniq.each do |name|
+        version.dependencies.create!(dependency_attributes(name))
+      end
     end
 
     def dependencies_metadata(_name, version, mapped_package)
       return nil unless version == mapped_package[:version]
 
-      mapped_package[:dependencies].map do |dependency|
-        {
-          package_name: dependency,
-          requirements: "*",
-          kind: "runtime",
-          ecosystem: self.class.name.demodulize.downcase,
-        }
-      end
+      mapped_package[:dependencies].map { |name| dependency_attributes(name) }
+    end
+
+    def dependency_attributes(name)
+      { package_name: name, requirements: "*", kind: "runtime", ecosystem: "homebrew" }
     end
   end
 end

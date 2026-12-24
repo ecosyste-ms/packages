@@ -645,7 +645,7 @@ class Package < ApplicationRecord
   end
 
   def check_status
-    return registry.sync_package(name, force: true) if registry.ecosystem_instance.is_a?(Ecosystem::Packagist)
+    return registry.sync_package(name, force: true) if registry.syncs_package_status?
 
     result = registry.ecosystem_instance.check_status(self)
     if result == false
@@ -1357,8 +1357,9 @@ class Package < ApplicationRecord
       end
       if %w[alpm apk brew deb rpm].include?(purl.type)
         key = [purl.type, purl.namespace, purl.qualifiers.to_h.slice('distro', 'repository_url')]
-        group = distro_groups[key] ||= { registry_ids: PurlLookupResolver.new(purl).registry_ids, names: [] }
-        group[:names] << purl.name
+        resolver = PurlLookupResolver.new(purl)
+        group = distro_groups[key] ||= { registry_ids: resolver.registry_ids, names: [] }
+        group[:names] << resolver.package_name
         next
       end
       next if purl.type == 'oci' && PurlLookupResolver.new(purl).registry_ids.empty?
