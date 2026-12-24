@@ -28,6 +28,45 @@ class RegistryImportCoverageTest < ActiveSupport::TestCase
     refute registry.reload.metadata.key?('import_coverage')
   end
 
+  test 'official Arch counts distinct names across pages and preserves the registry kind' do
+    registry = Registry.create!(name: 'archlinux.org', ecosystem: 'arch', url: 'https://archlinux.org',
+                                metadata: { kind: 'official' })
+    registry.packages.create!(name: 'jq', ecosystem: 'arch')
+    [1, 2].each do |page|
+      stub_request(:get, "https://archlinux.org/packages/search/json/?page=#{page}")
+        .to_return(body: file_fixture("arch/official_page#{page}.json"))
+    end
+
+    assert_equal %w[iptables zlib], registry.missing_package_names
+    assert_equal 'official', registry.reload.metadata['kind']
+    scan = registry.metadata.fetch('import_coverage')
+    assert_equal ['complete', 3, 1, 2], scan.values_at('state', 'published', 'matched', 'missing')
+  end
+
+  test 'AUR still imports missing names without recording official distribution coverage' do
+    registry = Registry.create!(name: 'aur.archlinux.org', ecosystem: 'arch', url: 'https://aur.archlinux.org',
+                                metadata: { kind: 'aur' })
+    registry.stubs(:all_package_names).returns(['yay'])
+    assert_equal ['yay'], registry.missing_package_names
+    refute registry.reload.metadata.key?('import_coverage')
+  end
+
+  test 'Flathub keeps its last complete AppStream scan when the index fails' do
+    registry = Registry.create!(name: 'flathub.org', ecosystem: 'flathub', url: 'https://flathub.org')
+    registry.packages.create!(name: 'org.gimp.GIMP', ecosystem: 'flathub')
+    url = 'https://flathub.org/api/v2/appstream'
+    stub_request(:get, url).to_return(body: file_fixture('flathub/appstream'))
+    assert_equal 4, registry.missing_package_names.size
+    scan = registry.reload.metadata.fetch('import_coverage')
+    assert_equal ['complete', 5, 1, 4], scan.values_at('state', 'published', 'matched', 'missing')
+
+    stub_request(:get, url).to_return(status: 503)
+    assert_empty registry.missing_package_names
+    failed = registry.reload.metadata.fetch('import_coverage')
+    assert_equal 'failed', failed['state']
+    assert_equal scan, failed['last_complete']
+  end
+
   test 'Nixpkgs coverage retains Last-Modified across memory and disk cache hits' do
     registry = Registry.create!(name: 'nixpkgs-26.05', ecosystem: 'nixpkgs', version: '26.05',
                                 url: 'https://channels.nixos.org/nixos-26.05')
