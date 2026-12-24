@@ -118,11 +118,15 @@ module Ecosystem
       []
     end
 
-    def map_package_metadata(package)
-      return false if package[:releases].nil?
-      item = package[:releases].last["catalogEntry"]
+    def latest_listed_release(releases)
+      releases.reverse_each.find { |release| release.dig("catalogEntry", "listed") != false }
+    end
 
-      # Get comprehensive nuspec metadata for the latest version
+    def map_package_metadata(package)
+      releases = package[:releases]
+      return false if releases.blank?
+
+      item = (latest_listed_release(releases) || releases.last)["catalogEntry"]
       nuspec_metadata = parse_nuspec_metadata(package[:name], item["version"])
 
       {
@@ -591,7 +595,7 @@ module Ecosystem
       releases = get_releases(name)
       return { is_deprecated: false, message: nil } if releases.blank?
 
-      latest_listed = releases.reverse.find { |r| r.dig("catalogEntry", "listed") != false }
+      latest_listed = latest_listed_release(releases)
       return { is_deprecated: false, message: nil } unless latest_listed
 
       deprecation = latest_listed.dig("catalogEntry", "deprecation")
