@@ -1,30 +1,36 @@
 class DistroLifecycleSync
   RPM_PRODUCTS = {
     'amazonlinux' => 'amazon-linux', 'opensuse' => 'opensuse',
-    'mageia' => 'mageia', 'openmandriva' => 'openmandriva', 'openeuler' => :untracked,
+    'mageia' => 'mageia', 'openmandriva' => 'openmandriva', 'openeuler' => :manual,
     'fedora' => 'fedora', 'centos' => 'centos-stream', 'almalinux' => 'almalinux',
     'rocky' => 'rocky-linux', 'ubi' => 'rhel', 'epel' => 'rhel'
+  }.freeze
+  DEB_PRODUCTS = {
+    'devuan' => 'devuan', 'kali' => 'kali',
+    'raspbian' => :manual, 'pureos' => :manual, 'parrot' => :manual
   }.freeze
 
   def call
     errors = {}
-    tracked = DistroReleaseChecker.tracked_releases.keys + ['rpm']
+    tracked = DistroReleaseChecker.tracked_releases.keys + %w[rpm deb]
     groups = Registry.where('LOWER(ecosystem) IN (?)', tracked).where.not(version: nil).group_by do |registry|
       ecosystem = registry.ecosystem.downcase
-      next ecosystem unless ecosystem == 'rpm'
+      next ecosystem unless %w[rpm deb].include?(ecosystem)
 
-      RPM_PRODUCTS[registry.metadata['distro'].to_s.downcase] if registry.metadata.is_a?(Hash)
+      products = ecosystem == 'rpm' ? RPM_PRODUCTS : DEB_PRODUCTS
+      products[registry.metadata['distro'].to_s.downcase] if registry.metadata.is_a?(Hash)
     end
-    groups.delete(:untracked)
     Array(groups.delete(nil)).each do |registry|
-      errors["rpm/#{registry.name}"] = 'Missing or unmapped RPM distribution'
+      errors["#{registry.ecosystem.downcase}/#{registry.name}"] = 'Missing or unmapped distribution'
     end
     sync_read_only_registries(errors, groups.values.flatten.map(&:id))
+    sync_manual_releases(groups.delete(:manual), errors)
     checker = DistroReleaseChecker.new
     groups.each do |ecosystem, registries|
       rolling, numbered = registries.partition { |registry| DistroReleaseChecker::ROLLING.include?(registry.version) }
       rolling.each do |registry|
-        source = registry.ecosystem.downcase == 'rpm' ? 'config/rpm.yml' : 'config/distro_releases.yml'
+        family = registry.ecosystem.downcase
+        source = %w[deb rpm].include?(family) ? "config/#{family}.yml" : 'config/distro_releases.yml'
         store(registry, source, rolling: true)
       end
       next if numbered.empty?
@@ -45,6 +51,25 @@ class DistroLifecycleSync
       errors[ecosystem] = e.message
     end
     errors
+  end
+
+  def sync_manual_releases(registries, errors)
+    return if registries.blank?
+
+    entries = YAML.safe_load_file(Rails.root.join('config/distro_lifecycles.yml'))
+    registries.each do |registry|
+      key = "#{registry.metadata.fetch('distro').downcase}-#{registry.version}"
+      entry = entries.fetch(key)
+      checked_at = DateTime.rfc3339(entry.fetch('checked_at'))
+      raise "Future verification time for #{key}" if checked_at > Time.current
+
+      release = { 'releaseDate' => date(entry['release_date']), 'eolFrom' => entry['support_end'] }
+      store(registry, entry.fetch('source'), rolling: false, release: release, checked_at: checked_at)
+    rescue StandardError => e
+      errors[registry.name] = e.message
+    end
+  rescue StandardError => e
+    errors['distro_lifecycles'] = e.message
   end
 
   def read_only_entries
@@ -99,9 +124,9 @@ class DistroLifecycleSync
     errors['read_only_registries'] = e.message
   end
 
-  def store(registry, source, rolling:, release: nil)
+  def store(registry, source, rolling:, release: nil, checked_at: Time.current)
     snapshot = {
-      rolling: rolling, source: source, checked_at: Time.current.utc.iso8601,
+      rolling: rolling, source: source, checked_at: checked_at.to_time.utc.iso8601,
       release_date: release&.fetch('releaseDate'),
       support_end: date(release&.fetch('eolFrom', nil)),
       extended_support_end: date(release&.fetch('eoesFrom', nil))

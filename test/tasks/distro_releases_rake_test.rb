@@ -173,7 +173,8 @@ class DistroReleasesRakeTest < ActiveSupport::TestCase
     rolling = Registry.find_by!(name: 'openmandriva-rolling').metadata.fetch('lifecycle')
     assert_equal true, rolling['rolling']
     assert_equal 'config/rpm.yml', rolling['source']
-    assert_nil Registry.find_by!(name: 'openeuler-24.03-LTS-SP2').metadata['lifecycle']
+    euler = Registry.find_by!(name: 'openeuler-24.03-LTS-SP2').metadata.fetch('lifecycle')
+    assert_operator Date.iso8601(euler.fetch('support_end')), :<, Date.current
     assert_equal true, Registry.find_by!(name: 'opensuse-tumbleweed').metadata.dig('lifecycle', 'rolling')
     { 'amazonlinux-2023' => 'amazon-linux', 'mageia-10' => 'mageia', 'fedora-45' => 'fedora', 'centos-stream-10' => 'centos-stream', 'almalinux-10' => 'almalinux',
       'rocky-10' => 'rocky-linux' }.each do |name, product|
@@ -189,6 +190,42 @@ class DistroReleasesRakeTest < ActiveSupport::TestCase
       assert_nil lifecycle.fetch('extended_support_end')
     end
     assert_requested :get, DistroReleaseChecker.feed_url('rhel'), times: 1
+  end
+
+  test 'DEB derivatives use their own release data without inheriting Debian support dates' do
+    load Rails.root.join('db/deb_seeds.rb')
+    stub_request(:get, DistroReleaseChecker.feed_url('devuan')).to_return(
+      body: { result: { releases: [{ name: '6', releaseDate: '2025-11-02', eolFrom: '2030-06-30' }] } }.to_json
+    )
+    assert_silent { sync_lifecycles }
+    kali = Registry.find_by!(name: 'kali-rolling').metadata
+    assert_equal 'kali', kali['distro']
+    assert_equal true, kali.dig('lifecycle', 'rolling')
+    assert_equal 'config/deb.yml', kali.dig('lifecycle', 'source')
+    assert_equal '2030-06-30', Registry.find_by!(name: 'devuan-6').metadata.dig('lifecycle', 'support_end')
+    %w[pureos-11 parrot-7 raspbian-trixie].each do |name|
+      snapshot = Registry.find_by!(name: name).metadata.fetch('lifecycle')
+      assert_equal false, snapshot.fetch('rolling')
+      assert_nil snapshot.fetch('support_end')
+      refute snapshot.key?('missing_since')
+    end
+    parrot = Registry.find_by!(name: 'parrot-7')
+    original = parrot.metadata.fetch('lifecycle')
+    travel 1.week do
+      assert_silent { sync_lifecycles }
+      assert_equal original, parrot.reload.metadata.fetch('lifecycle')
+    end
+  end
+
+  test 'a missing manual entry preserves prior data and allows other feeds to refresh' do
+    unknown = registry('DEB', '99')
+    unknown.update!(metadata: { distro: 'pureos', lifecycle: { rolling: false } })
+    debian = registry('debian', '13')
+    stub_feed('debian', ['13'])
+    _, errors = capture_io { assert_equal 2, assert_raises(SystemExit) { sync_lifecycles }.status }
+    assert_includes errors, unknown.name
+    assert_equal({ 'rolling' => false }, unknown.reload.metadata['lifecycle'])
+    assert_equal '2026-01-01', debian.reload.metadata.dig('lifecycle', 'release_date')
   end
 
   test 'unmapped and malformed RPM metadata are reported without blocking feeds or manual advisories' do
