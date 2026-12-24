@@ -12,7 +12,8 @@ class PurlLookupResolver
     when "apk"
       @purl.namespace if %w[alpine postmarketos adelie].include?(@purl.namespace)
     when "deb"
-      @purl.namespace if %w[debian ubuntu].include?(@purl.namespace)
+      return if @purl.namespace.blank?
+      %w[debian ubuntu].include?(@purl.namespace) ? @purl.namespace : 'deb'
     else
       Ecosystem::Base.purl_type_to_ecosystem(@purl.type)
     end
@@ -31,7 +32,9 @@ class PurlLookupResolver
     return [] if ecosystem.blank?
 
     registries = Registry.where(ecosystem: ecosystem)
-    if @purl.type == "rpm" && @purl.namespace.present?
+    if ecosystem == 'deb'
+      registries = registries.where("metadata->>'distro' = ?", @purl.namespace)
+    elsif @purl.type == "rpm" && @purl.namespace.present?
       namespace = %w[rhel redhat].include?(@purl.namespace) ? "ubi" : @purl.namespace
       registries = registries.where("metadata->>'distro' = ?", namespace)
     end

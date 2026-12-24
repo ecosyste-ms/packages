@@ -1,5 +1,5 @@
 class Registry::ImportCoverage
-  DISTRIBUTIONS = %w[adelie alpine arch debian fdroid flathub freebsd gentoo guix homebrew ips nixpkgs
+  DISTRIBUTIONS = %w[adelie alpine arch deb debian fdroid flathub freebsd gentoo guix homebrew ips nixpkgs
                      openbsd pkgsrc postmarketos rpm spack ubuntu vcpkg].freeze
 
   def self.for(registry)

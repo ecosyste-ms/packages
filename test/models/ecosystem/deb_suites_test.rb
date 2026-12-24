@@ -30,6 +30,30 @@ class DebSuitesTest < ActiveSupport::TestCase
     @ecosystem = @registry.ecosystem_instance
   end
 
+  test 'configured distributions merge suites and scope source and binary lookups by distro' do
+    load Rails.root.join('db/deb_seeds.rb')
+    registry = Registry.find_by!(name: 'pureos-11')
+    mirror = registry.metadata.fetch('mirror')
+    Dir.mktmpdir do |dir|
+      %w[crimson crimson-updates crimson-security].each_with_index do |suite, index|
+        path = write_sources(dir, suite, sources_entry("3.0.#{index}"), :xz)
+        base = "#{mirror}/dists/#{suite}/main/source/Sources"
+        registry.ecosystem_instance.stubs(:download_and_cache).with("#{base}.gz", "pureos-#{suite}-main").returns(nil)
+        registry.ecosystem_instance.stubs(:download_and_cache).with("#{base}.xz", "pureos-#{suite}-main").returns(path)
+      end
+      assert_equal ['openssl'], registry.all_package_names
+      registry.sync_package('openssl')
+    end
+
+    package = registry.packages.find_by!(name: 'openssl')
+    assert_equal 3, package.versions.count
+    version = package.versions.find_by!(number: '3.0.2')
+    assert_equal "#{mirror}/pool/main/o/openssl/", version.registry_url
+    assert_equal version, PurlVersionLookup.new(version.purl).call.version
+    assert_equal version, PurlVersionLookup.new('pkg:deb/pureos/libssl3@3.0.2?arch=amd64').call.version
+    assert_equal 'missing', PurlVersionLookup.new('pkg:deb/devuan/openssl@3.0.2').call.match_status
+  end
+
   test 'debian reads the release, updates and security suites' do
     assert_equal [
       { mirror: 'http://deb.debian.org/debian', suite: 'bookworm' },

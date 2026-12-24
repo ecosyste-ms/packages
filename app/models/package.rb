@@ -785,7 +785,7 @@ class Package < ApplicationRecord
   end
 
   def assign_clickhouse_upstream_repository_id
-    self.clickhouse_upstream_repository_id = upstream_id_from_metadata if %w[debian ubuntu].include?(ecosystem.to_s.downcase)
+    self.clickhouse_upstream_repository_id = upstream_id_from_metadata if %w[deb debian ubuntu].include?(ecosystem.to_s.downcase)
   end
 
   def update_upstream_metadata(data)
