@@ -1,8 +1,13 @@
 class Registry::ImportCoverage
-  DISTRIBUTIONS = %w[adelie alpine debian freebsd gentoo guix homebrew ips nixpkgs openbsd pkgsrc postmarketos rpm ubuntu].freeze
+  DISTRIBUTIONS = %w[adelie alpine arch debian fdroid flathub freebsd gentoo guix homebrew ips nixpkgs
+                     openbsd pkgsrc postmarketos rpm spack ubuntu vcpkg].freeze
 
   def self.for(registry)
-    new(registry) if DISTRIBUTIONS.include?(registry.ecosystem.to_s.downcase)
+    ecosystem = registry.ecosystem.to_s.downcase
+    return unless DISTRIBUTIONS.include?(ecosystem)
+    return if ecosystem == 'arch' && registry.metadata&.dig('kind') != 'official'
+
+    new(registry)
   end
 
   def initialize(registry)
