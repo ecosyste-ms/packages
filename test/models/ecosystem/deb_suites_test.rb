@@ -48,6 +48,20 @@ class DebSuitesTest < ActiveSupport::TestCase
     assert_equal 7, devuan.reload.docker_downloads_count
   end
 
+  test 'single-suite archives never request updates or security indexes' do
+    load Rails.root.join('db/deb_seeds.rb')
+    registry = Registry.find_by!(name: 'kali-rolling')
+    Dir.mktmpdir do |dir|
+      path = write_sources(dir, 'main', sources_entry('3.0.2'), :gz)
+      empty = write_sources(dir, 'empty', '', :gz)
+      registry.ecosystem_instance.components.each do |component|
+        url = "#{registry.url}/#{component}/source/Sources.gz"
+        registry.ecosystem_instance.expects(:download_and_cache).with(url, anything).returns(component == 'main' ? path : empty)
+      end
+      assert_equal ['openssl'], registry.all_package_names
+    end
+  end
+
   test 'configured distributions merge suites and scope source and binary lookups by distro' do
     load Rails.root.join('db/deb_seeds.rb')
     registry = Registry.find_by!(name: 'pureos-11')

@@ -1,3 +1,17 @@
+kali:
+  icon_url: https://www.kali.org/images/favicon.png
+  version: rolling
+  codename: kali-rolling
+  single_suite: true
+  mirror: https://kali.download/kali
+  components: [main, contrib, non-free, non-free-firmware]
+raspbian:
+  icon_url: https://www.raspbian.org/raspbian_logo.png
+  version: trixie
+  codename: trixie
+  single_suite: true
+  mirror: https://archive.raspbian.org/raspbian
+  components: [main, contrib, non-free, rpi, firmware]
 pureos:
   icon_url: https://pureos.net/images/favicon-192x192.png
   version: '11'

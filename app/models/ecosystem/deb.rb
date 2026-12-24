@@ -72,6 +72,7 @@ module Ecosystem
     def suites
       codename = registry_codename
       return [] unless codename.present?
+      return [{ mirror: mirror_url, suite: codename }] if @registry.metadata['single_suite']
 
       [
         { mirror: mirror_url, suite: codename },
