@@ -1,5 +1,6 @@
 class DistroLifecycleSync
   RPM_PRODUCTS = {
+    'mageia' => 'mageia', 'openmandriva' => 'openmandriva', 'openeuler' => :untracked,
     'fedora' => 'fedora', 'centos' => 'centos-stream', 'almalinux' => 'almalinux',
     'rocky' => 'rocky-linux', 'ubi' => 'rhel', 'epel' => 'rhel'
   }.freeze
@@ -13,6 +14,7 @@ class DistroLifecycleSync
 
       RPM_PRODUCTS[registry.metadata['distro'].to_s.downcase] if registry.metadata.is_a?(Hash)
     end
+    groups.delete(:untracked)
     Array(groups.delete(nil)).each do |registry|
       errors["rpm/#{registry.name}"] = 'Missing or unmapped RPM distribution'
     end
@@ -20,7 +22,10 @@ class DistroLifecycleSync
     checker = DistroReleaseChecker.new
     groups.each do |ecosystem, registries|
       rolling, numbered = registries.partition { |registry| DistroReleaseChecker::ROLLING.include?(registry.version) }
-      rolling.each { |registry| store(registry, 'config/distro_releases.yml', rolling: true) }
+      rolling.each do |registry|
+        source = registry.ecosystem.downcase == 'rpm' ? 'config/rpm.yml' : 'config/distro_releases.yml'
+        store(registry, source, rolling: true)
+      end
       next if numbered.empty?
 
       releases = checker.published_releases(ecosystem).index_by { |release| release.fetch('name') }
