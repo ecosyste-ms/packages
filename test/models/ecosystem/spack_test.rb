@@ -156,6 +156,25 @@ class SpackTest < ActiveSupport::TestCase
     ]
   end
 
+  test 'versions_metadata with a version without sha256' do
+    stub_request(:get, "https://packages.spack.io/data/repology.json")
+      .to_return({ status: 200, body: { packages: { kokkos: { version: [
+        { version: '5.3.1', downloads: ['https://github.com/kokkos/kokkos/releases/download/5.3.1/kokkos-5.3.1.tar.gz'] },
+        { version: 'develop', branch: 'develop', repositories: [{ type: 'git', url: 'https://github.com/kokkos/kokkos.git', branch: 'develop' }] }
+      ] } } }.to_json })
+    stub_request(:get, "https://packages.spack.io/data/packages/kokkos.json")
+      .to_return({ status: 200, body: { versions: [
+        { name: 'develop', branch: 'develop' },
+        { name: '5.3.1', sha256: '7b0f5499a9543ceb2d3741f5c7f07e02821bf1954499ded4d4223054953f8998' }
+      ] }.to_json })
+    package_metadata = @ecosystem.package_metadata('kokkos')
+
+    assert_equal @ecosystem.versions_metadata(package_metadata), [
+      {:number=>"5.3.1", :integrity=>"sha256-7b0f5499a9543ceb2d3741f5c7f07e02821bf1954499ded4d4223054953f8998", :metadata=>{:download_url=>"https://github.com/kokkos/kokkos/releases/download/5.3.1/kokkos-5.3.1.tar.gz"}},
+      {:number=>"develop", :integrity=>nil, :metadata=>{:download_url=>nil}}
+    ]
+  end
+
   test 'dependencies_metadata' do
     stub_request(:get, "https://packages.spack.io/data/repology.json")
       .to_return({ status: 200, body: file_fixture('spack/repology.json') })
