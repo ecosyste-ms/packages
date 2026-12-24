@@ -103,6 +103,7 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
         render json: { error: "purl must be a single string; use POST /api/v1/packages/bulk_lookup for multiple purls" }, status: :unprocessable_content and return
       end
       scope = lookup_by_purl(params[:purl])
+      scope = scope.where(registry_id: @registry.id) if @registry
     else
       params[:name] = "library/#{params[:name]}" if params[:ecosystem] == 'docker' && !params[:name].include?('/')
       name = params[:name]
@@ -131,7 +132,8 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
 
           resolver = PurlLookupResolver.new(purl)
           name = resolver.package_name
-          registry = Registry.where(id: resolver.registry_ids).first
+          registries = Registry.where(id: resolver.registry_ids)
+          registry = @registry ? registries.find_by(id: @registry.id) : registries.first
           if registry
             sync_name = registry.ecosystem_class&.normalized_package_name(name) || name
             registry.sync_package_async(sync_name)

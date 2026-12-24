@@ -337,6 +337,33 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_not_requested :any, /.*/
   end
 
+  test 'registry lookup intersects the route with the PURL registries' do
+    first, second = create_alpine_packages
+    path = lookup_api_v1_registry_path(id: second.registry.name)
+
+    get path, params: { purl: 'pkg:apk/alpine/curl' }
+    assert_response :success
+    assert_equal [second.id], response.parsed_body.pluck('id')
+
+    SyncPackageWorker.expects(:perform_async).never
+    get path, params: { purl: first.purl }
+    assert_response :success
+    assert_empty response.parsed_body
+  end
+
+  test 'registry lookup queues a missing package only in the requested registry' do
+    second = Registry.create!(name: 'other.example', ecosystem: 'cargo', url: 'https://other.example')
+    path = lookup_api_v1_registry_path(id: second.name)
+    SyncPackageWorker.expects(:perform_async).with(second.id, 'missing').once
+    get path, params: { purl: 'pkg:cargo/missing' }
+    assert_response :success
+    assert_empty response.parsed_body
+
+    get path, params: { purl: "pkg:cargo/missing?repository_url=#{@registry.url}" }
+    assert_response :success
+    assert_empty response.parsed_body
+  end
+
   test 'lookup by purl' do
     get lookup_api_v1_packages_path(purl: 'pkg:cargo/rand@0.8.0')
     assert_response :success
