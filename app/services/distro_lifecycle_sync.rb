@@ -56,20 +56,49 @@ class DistroLifecycleSync
   def sync_manual_releases(registries, errors)
     return if registries.blank?
 
-    entries = YAML.safe_load_file(Rails.root.join('config/distro_lifecycles.yml'))
+    entries = manual_entries
     registries.each do |registry|
       key = "#{registry.metadata.fetch('distro').downcase}-#{registry.version}"
       entry = entries.fetch(key)
+      raise "Expected a mapping for #{key}" unless entry.is_a?(Hash)
+      unknown = entry.keys - %w[source checked_at release_date support_end]
+      raise "Unknown fields for #{key}: #{unknown.join(', ')}" if unknown.any?
+      raise "Missing source for #{key}" unless entry['source'].is_a?(String) && entry['source'].present?
+
       checked_at = DateTime.rfc3339(entry.fetch('checked_at'))
       raise "Future verification time for #{key}" if checked_at > Time.current
 
-      release = { 'releaseDate' => date(entry['release_date']), 'eolFrom' => entry['support_end'] }
+      released = date(entry['release_date'])
+      support_end = date(entry['support_end'])
+      raise "Future release for #{key}" if released && released > Date.current.iso8601
+      raise "Support ends before release for #{key}" if released && support_end && support_end < released
+
+      release = { 'releaseDate' => released, 'eolFrom' => support_end }
       store(registry, entry.fetch('source'), rolling: false, release: release, checked_at: checked_at)
     rescue StandardError => e
-      errors[registry.name] = e.message
+      errors["distro_lifecycles/#{registry.name}"] = e.message
     end
   rescue StandardError => e
     errors['distro_lifecycles'] = e.message
+  end
+
+  def manual_entries
+    yaml = Rails.root.join('config/distro_lifecycles.yml').read
+    entries = YAML.safe_load(yaml)
+    raise 'Expected a distribution mapping' unless entries.is_a?(Hash)
+
+    # The loaded hash has already lost duplicate keys.
+    root = YAML.parse(yaml).root
+    reject_duplicate_keys(root, 'distributions')
+    root.children.each_slice(2) do |key, entry|
+      reject_duplicate_keys(entry, key.value) if entry.mapping?
+    end
+    entries
+  end
+
+  def reject_duplicate_keys(mapping, label)
+    keys = mapping.children.each_slice(2).map { |key, _| key.value }
+    raise "Duplicate key in #{label}" unless keys.uniq.size == keys.size
   end
 
   def read_only_entries

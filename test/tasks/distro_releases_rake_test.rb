@@ -223,15 +223,82 @@ class DistroReleasesRakeTest < ActiveSupport::TestCase
     debian = registry('debian', '13')
     stub_feed('debian', ['13'])
     _, errors = capture_io { assert_equal 2, assert_raises(SystemExit) { sync_lifecycles }.status }
-    assert_includes errors, unknown.name
+    assert_includes errors, "distro_lifecycles/#{unknown.name}"
     assert_equal({ 'rolling' => false }, unknown.reload.metadata['lifecycle'])
     assert_equal '2026-01-01', debian.reload.metadata.dig('lifecycle', 'release_date')
   end
 
-  test 'unmapped and malformed RPM metadata are reported without blocking feeds or manual advisories' do
+  def with_manual_config
+    with_registry_config do |path|
+      path.write({}.to_yaml)
+      yield path.dirname.join('distro_lifecycles.yml')
+    end
+  end
+
+  test 'an invalid manual release keeps its previous metadata while another release syncs' do
+    invalid = registry('deb', '11')
+    invalid.update!(metadata: { distro: 'pureos', lifecycle: { support_end: '2028-09-01' } })
+    previous = invalid.reload.metadata
+    valid = registry('rpm', '24.03-LTS-SP2')
+    valid.update!(metadata: { distro: 'openeuler' })
+    entry = { 'source' => 'announcement', 'checked_at' => '2025-07-01T01:00:00+01:00',
+              'release_date' => '2025-06-30', 'support_end' => '2026-04-24' }
+    invalid_entries = [
+      'invalid', entry.except('source'), entry.merge('source' => '  '), entry.merge('source' => 1),
+      entry.merge('checked_at' => 'invalid'), entry.merge('checked_at' => '2099-01-01T00:00:00Z'),
+      entry.except('support_end').merge('suport_end' => '2028-09-01'),
+      entry.merge('release_date' => '2025-02-30'), entry.merge('support_end' => 'invalid'),
+      entry.merge('support_end' => '2024-01-01'), entry.except('support_end').merge('release_date' => '2099-01-01')
+    ]
+    with_manual_config do |path|
+      invalid_entries.each do |bad|
+        path.write("pureos-11: #{bad.to_json}\nopeneuler-24.03-LTS-SP2: #{entry.to_json}\n")
+        _, errors = capture_io { assert_equal 2, assert_raises(SystemExit) { sync_lifecycles }.status }
+        assert_includes errors, 'distro_lifecycles/deb-11'
+        assert_equal previous, invalid.reload.metadata
+      end
+    end
+    assert_equal({
+      'source' => 'announcement', 'checked_at' => '2025-07-01T00:00:00Z', 'rolling' => false,
+      'release_date' => '2025-06-30', 'support_end' => '2026-04-24', 'extended_support_end' => nil
+    }, valid.reload.metadata.fetch('lifecycle'))
+  end
+
+  test 'missing or ambiguous manual files leave prior data intact without blocking feeds' do
+    manual = registry('deb', '7')
+    manual.update!(metadata: { distro: 'parrot', lifecycle: { rolling: false } })
+    previous = manual.reload.metadata
+    devuan = registry('deb', '6')
+    devuan.update!(metadata: { distro: 'devuan' })
+    stub_feed('devuan', ['6'])
+    entry = "parrot-7:\n  source: announcement\n  checked_at: '2025-01-01T00:00:00Z'\n"
+    with_manual_config do |path|
+      [nil, '[]', entry * 2, entry + "  source: replacement\n", entry + "  release_date: 2025-02-30\n"].each do |yaml|
+        path.write(yaml) if yaml
+        _, errors = capture_io { assert_equal 2, assert_raises(SystemExit) { sync_lifecycles }.status }
+        assert_includes errors, 'distro_lifecycles'
+        assert_equal previous, manual.reload.metadata
+        assert_equal '2026-01-01', devuan.reload.metadata.dig('lifecycle', 'release_date')
+      end
+    end
+  end
+
+  test 'manual release errors and feed errors with the same name are reported separately' do
+    Registry.create!(name: 'devuan', ecosystem: 'deb', version: '99', url: 'https://example.org/manual',
+                     metadata: { distro: 'pureos' })
+    registry('deb', '6').update!(metadata: { distro: 'devuan' })
+    stub_feed('devuan', [])
+    _, errors = capture_io { assert_raises(SystemExit) { sync_lifecycles } }
+    assert_includes errors, 'distro_lifecycles/devuan lifecycle'
+    assert_includes errors, 'sync devuan lifecycle'
+  end
+
+  test 'unmapped and malformed distribution metadata are reported without blocking feeds or manual advisories' do
     unknown = registry('rpm', '1')
     unknown.update!(metadata: { distro: 'other' })
     registry('RPM', '2').update!(metadata: 'malformed')
+    registry('deb', '1').update!(metadata: { distro: 'other' })
+    registry('DEB', '2').update!(metadata: 'malformed')
     debian = registry('debian', '13')
     stub_feed('debian', ['13'])
     with_registry_config do |path|
@@ -239,6 +306,8 @@ class DistroReleasesRakeTest < ActiveSupport::TestCase
       _, errors = capture_io { assert_equal 2, assert_raises(SystemExit) { sync_lifecycles }.status }
       assert_includes errors, 'rpm/rpm-1'
       assert_includes errors, 'rpm/RPM-2'
+      assert_includes errors, 'deb/deb-1'
+      assert_includes errors, 'deb/DEB-2'
     end
     assert_equal 'read_only', unknown.reload.metadata.dig('lifecycle', 'status')
     assert_equal '2026-01-01', debian.reload.metadata.dig('lifecycle', 'release_date')
