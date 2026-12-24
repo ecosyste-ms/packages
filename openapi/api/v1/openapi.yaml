@@ -2132,11 +2132,11 @@ components:
           description: True for rolling channels such as Alpine edge. A numbered release with unknown dates has a value of false.
         source:
           type: string
-          description: Registry announcement or release feed URL, or a configuration path for a rolling channel.
+          description: URL of a release feed, announcement or distribution archive, or the configuration path for a rolling channel.
         checked_at:
           type: string
           format: date-time
-          description: Last successful lifecycle check. For read-only registries this is the date and time of manual verification.
+          description: Time of the last successful lifecycle check. For manually verified distribution releases and read-only registries, this is the verification time and stays unchanged across syncs.
         release_date:
           type: string
           format: date
