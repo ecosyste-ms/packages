@@ -137,8 +137,7 @@ class PackagesController < ApplicationController
       lookup_name = ecosystem_class&.normalized_package_name(params[:name]) || params[:name]
       scope = Package.all
       if params[:ecosystem].present?
-        registry_ids = Registry.where(ecosystem: params[:ecosystem]).pluck(:id)
-        scope = scope.where(registry_id: registry_ids)
+        scope = scope.where(registry_id: Registry.for_ecosystem_lookup(params[:ecosystem]).select(:id))
       end
       @package = scope.find_by_name(params[:name]) if lookup_name != params[:name]
       scope = scope.where(name: lookup_name)

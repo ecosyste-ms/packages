@@ -47,13 +47,14 @@ class HomebrewCaskTest < ActiveSupport::TestCase
     @registry.sync_package("obsidian")
     package = @registry.packages.find_by!(name: "obsidian")
     assert_nil package.repository_url
+    assert_nil package.download_url
+    assert_nil package.versions.sole.download_url
     assert_equal "sha256-#{'a' * 64}", package.versions.sole.integrity
 
     stub_cask(data.merge(url: "https://obsidian.md/app.dmg", sha256: "no_check", disabled: true))
     Registry.find(@registry.id).sync_package("obsidian", force: true)
     assert_equal "removed", package.reload.status
     version = package.versions.sole
-    assert_equal "https://obsidian.md/app.dmg", version.download_url
     assert_nil version.integrity
   end
 
@@ -75,12 +76,15 @@ class HomebrewCaskTest < ActiveSupport::TestCase
     assert_equal package.versions.active.sole, PurlVersionLookup.new(package.purl).call.version
   end
 
-  test "discards invalid and non-web cask download URLs" do
-    ["javascript:alert(1)", "https:///missing-host", "https://bad host/app.dmg"].each do |url|
-      stub_cask(token: "example", name: ["Example"], version: "latest", url: url)
-      package = Registry.find(@registry.id).sync_package("example", force: true)
-      assert_nil package.versions.sole.download_url
+  test "the current cask version takes precedence over older stable versions" do
+    %w[1.9.5 2.0].each do |number|
+      stub_cask(token: "example", name: ["Example"], version: number)
+      Registry.find(@registry.id).sync_package("example", force: true)
     end
+    package = @registry.packages.find_by!(name: "example")
+    assert_equal "2.0", package.latest_release_number
+    assert_equal "2.0", PurlVersionLookup.new(package.purl).call.version.number
+    assert_equal 2, package.versions.active.count
   end
 
   test "refreshes cask dependencies in place when the version number stays the same" do
@@ -108,6 +112,7 @@ class HomebrewCaskTest < ActiveSupport::TestCase
     2.times do
       CheckPackageStatusWorker.new.perform(@registry.id, package.id)
       assert_equal "removed", package.reload.status
+      assert_nil package.latest_release_number
       assert_empty package.versions.active
     end
   end

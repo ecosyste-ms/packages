@@ -23,10 +23,6 @@ module Ecosystem
       "https://formulae.brew.sh/#{section}/#{package.name}"
     end
 
-    def download_url(_package, version = nil)
-      version&.metadata&.dig("download_url") if cask?
-    end
-
     def install_command(package, _version = nil)
       return "brew install --cask #{package.name}" if cask?
 
@@ -54,7 +50,10 @@ module Ecosystem
       package = registry.packages.find_by(name: name)
       return false unless package && check_status(package) == "removed"
 
-      package.with_lock { package.update!(status: "removed", last_synced_at: Time.current) }
+      package.with_lock do
+        package.update!(status: "removed", last_synced_at: Time.current)
+        package.update_details
+      end
     end
 
     def check_status(package)
@@ -134,10 +133,10 @@ module Ecosystem
         repository_url: repo_fallback("", package["homepage"]).presence,
         downloads: package.dig("analytics", "install", "30d", token),
         downloads_period: "last-month",
-        metadata: package.slice("name", "depends_on", "deprecated"),
+        metadata: package.slice("name", "depends_on", "deprecated").merge("dist-tags" => { "latest" => package["version"] }),
         dependencies: Array(package.dig("depends_on", "cask")),
         version: package["version"],
-        versions: package.slice("url", "sha256", "disabled")
+        versions: package.slice("sha256", "disabled")
       }
     end
 
@@ -158,13 +157,6 @@ module Ecosystem
       source_url || repo_fallback("", package["homepage"])
     end
 
-    def cask_download_url(url)
-      uri = URI.parse(url.to_s)
-      url if uri.is_a?(URI::HTTP) && uri.host.present?
-    rescue URI::InvalidURIError
-      nil
-    end
-
     def versions_metadata(pkg_metadata, existing_version_numbers = [])
       if cask?
         return [] if pkg_metadata[:version].blank?
@@ -175,8 +167,7 @@ module Ecosystem
         return [{
           number: pkg_metadata[:version],
           integrity: integrity,
-          status: ("removed" if archive["disabled"]),
-          metadata: { "download_url" => cask_download_url(archive["url"]) }
+          status: ("removed" if archive["disabled"])
         }]
       end
 
@@ -199,7 +190,7 @@ module Ecosystem
       return unless version
 
       version.status = nil if version.status == "removed" && archive[:status].nil?
-      version.update!(integrity: archive[:integrity], metadata: version.metadata.to_h.merge(archive[:metadata]))
+      version.update!(integrity: archive[:integrity])
       refresh_cask_dependencies(version, Array(package.metadata.to_h.dig("depends_on", "cask")))
     end
 

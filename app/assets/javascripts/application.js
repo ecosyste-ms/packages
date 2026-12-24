@@ -69,12 +69,12 @@ function renderReadme(data){
 $( document ).ready(function() {
 
   if ($('#files').length > 0) {
-    var download_url = encodeURIComponent($('#files').data('url'));
+    var download_url = $('#files').data('url');
     var basename = $('#files').data('basename');
     var path = $('#files').data('path');
     
     var list_url = "https://archives.ecosyste.ms/api/v1/archives/list?url=" + download_url
-    var contents_url = "https://archives.ecosyste.ms/api/v1/archives/contents?url=" + download_url + "&path=" + encodeURIComponent(path)
+    var contents_url = "https://archives.ecosyste.ms/api/v1/archives/contents?url=" + download_url + "&path=" + path
 
     if(path.length > 0){
       var url = contents_url
@@ -98,7 +98,7 @@ $( document ).ready(function() {
   }
 
   if ($('#readme').length > 0) {
-    var download_url = encodeURIComponent($('#readme').data('url'));
+    var download_url = $('#files').data('url');
     var readme_url = "https://archives.ecosyste.ms/api/v1/archives/readme?url=" + download_url
 
     $.getJSON(readme_url, function( data ) {
