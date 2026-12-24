@@ -7,16 +7,35 @@ module Ecosystem
       'brew'
     end
 
+    def cask?
+      @registry.metadata&.dig("kind") == "cask"
+    end
+
+    def section
+      cask? ? "cask" : "formula"
+    end
+
+    def has_dependent_repos?
+      !cask?
+    end
+
     def registry_url(package, _version = nil)
-      "https://formulae.brew.sh/formula/#{package.name}"
+      "https://formulae.brew.sh/#{section}/#{package.name}"
+    end
+
+    def download_url(_package, version = nil)
+      version&.metadata&.dig("download_url") if cask?
     end
 
     def install_command(package, _version = nil)
+      return "brew install --cask #{package.name}" if cask?
+
       "brew install #{package.name}"
     end
 
     def check_status(package)
       pkg = fetch_package_metadata(package.name)
+      return "removed" if cask? && pkg.is_a?(Hash) && pkg["disabled"]
       return nil if pkg.present? && pkg.is_a?(Hash) && pkg["name"].present?
 
       # Fall back to a direct request if not cached
@@ -26,7 +45,10 @@ module Ecosystem
     end
 
     def all_package_names
-      get("https://formulae.brew.sh/api/formula.json").map { |package| package["name"] }.uniq
+      packages = get("https://formulae.brew.sh/api/#{section}.json")
+      return packages.filter_map { |pkg| pkg["token"] unless pkg["disabled"] }.uniq if cask?
+
+      packages.map { |package| package["name"] }.uniq
     rescue
       []
     end
@@ -37,10 +59,10 @@ module Ecosystem
 
     def recently_updated_package_names
       entries = %w[new updated].flat_map do |type|
-        url = "https://formulae.brew.sh/feeds/formula-#{type}.xml"
+        url = "https://formulae.brew.sh/feeds/#{section}-#{type}.xml"
         feed = SimpleRSS.parse(get_raw(url).to_s.dup.force_encoding(Encoding::UTF_8))
         feed.items.filter_map do |item|
-          name = item.link.to_s[/\Ahttps:\/\/formulae\.brew\.sh\/formula\/([\w@+.-]+)\z/, 1]
+          name = item.link.to_s[%r{\Ahttps://formulae\.brew\.sh/#{section}/([\w@+.-]+)\z}, 1]
           [name, item.pubDate.to_i] if name
         end
       rescue => e
@@ -52,7 +74,7 @@ module Ecosystem
 
     def fetch_package_metadata_uncached(name)
       begin
-        get("https://formulae.brew.sh/api/formula/#{name}.json")
+        get("https://formulae.brew.sh/api/#{section}/#{name}.json")
       rescue
         {}
       end
@@ -60,6 +82,8 @@ module Ecosystem
 
     def map_package_metadata(package)
       return false unless package.present?
+      return map_cask(package) if cask?
+
       {
         name: package["name"],
         description: package["desc"],
@@ -71,6 +95,24 @@ module Ecosystem
         versions: package['versions'],
         downloads: package['analytics']['install']['30d'][package['name']],
         downloads_period: 'last-month'
+      }
+    end
+
+    def map_cask(package)
+      token = package["token"]
+      return false if token.blank?
+
+      {
+        name: token,
+        description: package["desc"],
+        homepage: package["homepage"],
+        repository_url: repo_fallback("", package["homepage"]).presence,
+        downloads: package.dig("analytics", "install", "30d", token),
+        downloads_period: "last-month",
+        metadata: package.slice("name", "depends_on", "deprecated"),
+        dependencies: Array(package.dig("depends_on", "cask")),
+        version: package["version"],
+        versions: package.slice("url", "sha256")
       }
     end
 
@@ -92,6 +134,15 @@ module Ecosystem
     end
 
     def versions_metadata(pkg_metadata, existing_version_numbers = [])
+      if cask?
+        return [] if pkg_metadata[:version].blank?
+
+        archive = pkg_metadata[:versions]
+        sha = archive["sha256"]
+        integrity = "sha256-#{sha}" if sha.to_s.match?(/\A\h{64}\z/)
+        return [{ number: pkg_metadata[:version], integrity: integrity, metadata: { "download_url" => archive["url"] } }]
+      end
+
       stable = pkg_metadata[:versions]["stable"]
       return [] if stable.blank?
 
@@ -100,6 +151,17 @@ module Ecosystem
           number: stable,
         },
       ]
+    end
+
+    def update_existing_versions(package, versions)
+      return unless cask? && versions.any?
+
+      # A cask can keep the version "latest" across archive changes.
+      archive = versions.first
+      version = package.versions.find_by(number: archive[:number])
+      return unless version
+
+      version.update!(integrity: archive[:integrity], metadata: version.metadata.to_h.merge(archive[:metadata]))
     end
 
     def dependencies_metadata(_name, version, mapped_package)

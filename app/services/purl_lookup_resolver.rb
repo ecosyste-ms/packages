@@ -37,6 +37,9 @@ class PurlLookupResolver
     end
     qualifiers = @purl.qualifiers || {}
     repository_url = qualifiers["repository_url"]
+    if @purl.type == "brew" && repository_url.blank?
+      registries = registries.where("metadata->>'kind' IS DISTINCT FROM 'cask'")
+    end
     distro = qualifiers["distro"]
     # Every OCI registry shares the oci type, so only repository_url identifies one
     return [] if @purl.type == "oci" && repository_url.blank?
