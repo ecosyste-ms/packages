@@ -1,5 +1,6 @@
 module Ecosystem
   class Maven < Base
+    class RetryableError < RuntimeError; end
 
     def purl_params(package, version = nil)
       group_id, artifact_id = *package.name.split(':', 2)
@@ -56,6 +57,18 @@ module Ecosystem
     def documentation_url(package, version = nil)
       group_id, artifact_id = *package.name.split(':', 2)
       "https://appdoc.app/artifact/#{group_id}/#{artifact_id}/#{version}"
+    end
+
+    def sync_missing_packages_incrementally?
+      is_maven_central? && @registry.metadata.to_h["archetype_catalog"].blank?
+    end
+
+    def sync_missing_packages_async
+      MavenCentralIndex.new(@registry).sync
+    rescue => e
+      Rails.logger.error("Error syncing Maven Central index for registry #{@registry.id}: #{e.class} #{e.message}")
+      Appsignal.send_error(e)
+      0
     end
 
     def all_package_names
@@ -179,7 +192,7 @@ module Ecosystem
 
       url = "#{@registry_url}/#{group_id.gsub(".", "/")}/#{artifact_id}/maven-metadata.xml"
       Rails.logger.info "Fetching Maven metadata for #{name} from #{url}"
-      xml = get_xml(url)
+      xml = Nokogiri::XML(metadata_response(url).body)
 
       # For snapshot repositories, include SNAPSHOT versions; for others, exclude them
       if is_snapshot_repository?
@@ -204,6 +217,8 @@ module Ecosystem
         return nil
       end
       mapping_from_pom_xml(latest_version_xml, 0).merge({ name: name, versions: version_numbers, namespace: group_id })
+    rescue RetryableError
+      raise
     rescue Faraday::Error => e
       # Fallback: Try to parse HTML directory listing for packages without maven-metadata.xml
       # This handles legacy packages published before maven-metadata.xml was standardized
@@ -235,7 +250,7 @@ module Ecosystem
     def fetch_versions_from_html_directory(group_id, artifact_id)
       directory_url = directory_listing_url(group_id, artifact_id)
       Rails.logger.info "Fetching versions from HTML directory: #{directory_url}"
-      html = get_html(directory_url)
+      html = Nokogiri::HTML(metadata_response(directory_url).body)
 
       version_numbers = html.css("a").map do |a|
         next if a.text == "../"
@@ -249,6 +264,8 @@ module Ecosystem
       end.compact
 
       version_numbers
+    rescue RetryableError
+      raise
     rescue => e
       Rails.logger.error "Failed to fetch versions from HTML directory for #{group_id}:#{artifact_id}: #{e.message}"
       []
@@ -629,7 +646,7 @@ module Ecosystem
       key = "#{group_id}/#{artifact_id}/#{version}"
       return @effective_pom_cache[key] if @effective_pom_cache.key?(key)
       url = "#{@registry_url}/#{group_id.gsub(".", "/")}/#{artifact_id}/#{version}/#{artifact_id}-#{version}.pom"
-      resp = request(url)
+      resp = metadata_response(url)
       return @effective_pom_cache[key] = nil if resp.status == 404
       @effective_pom_cache[key] = { body: generate_effective_pom(resp.body), last_modified: pom_last_modified(resp.headers) }
     rescue URI::InvalidURIError
@@ -787,6 +804,25 @@ module Ecosystem
     end
 
     private
+
+    # The index cursor may already have advanced. Let Sidekiq retry transient
+    # failures before an error page is parsed as metadata or cached as a POM.
+    def metadata_response(url)
+      response = request(url)
+      if is_maven_central? && transient_status?(response.status)
+        raise RetryableError, "Maven Central returned HTTP #{response.status} for #{url}"
+      end
+      response
+    rescue Faraday::Error => e
+      transient = e.is_a?(Faraday::TimeoutError) || e.is_a?(Faraday::ConnectionFailed) || transient_status?(e.response_status)
+      raise unless is_maven_central? && transient
+
+      raise RetryableError, "Maven Central request failed for #{url}: #{e.message}"
+    end
+
+    def transient_status?(status)
+      [408, 425, 429].include?(status) || (500..599).cover?(status)
+    end
 
     def is_maven_central?
       MAVEN_CENTRAL_URLS.include?(@registry_url)

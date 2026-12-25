@@ -503,6 +503,48 @@ class MavenTest < ActiveSupport::TestCase
     assert_equal published_at_nodes.first.text, 'Tue, 12 Jul 2022 12:10:25 GMT'
   end
 
+  test 'Central raises retryable errors for rate limits, transient responses and transport failures' do
+    url = "#{@registry.url}/org/example/demo/maven-metadata.xml"
+    [408, 425, 429, 500, 504].each do |status|
+      stub_request(:get, url).to_return(status: status)
+      error = assert_raises(Ecosystem::Maven::RetryableError) { @ecosystem.package_metadata('org.example:demo') }
+      assert_includes error.message, status.to_s
+    end
+
+    [Faraday::TimeoutError.new, Faraday::ConnectionFailed.new, Faraday::ServerError.new(nil, { status: 503 })].each do |error|
+      stub_request(:get, url).to_raise(error)
+      assert_raises(Ecosystem::Maven::RetryableError) { @ecosystem.package_metadata('org.example:demo') }
+    end
+  end
+
+  test 'Central keeps the 404 fallback and retries a transient failure loading that listing' do
+    base = "#{@registry.url}/org/example/demo"
+    stub_request(:get, "#{base}/maven-metadata.xml").to_return(status: 404)
+    stub_request(:get, "#{base}/").to_return({ status: 503 }, { status: 404 })
+
+    assert_raises(Ecosystem::Maven::RetryableError) { @ecosystem.package_metadata('org.example:demo') }
+    assert_equal false, @ecosystem.package_metadata('org.example:demo')
+  end
+
+  test 'a transient Central POM response is not cached as a missing or valid POM' do
+    base = "#{@registry.url}/net/jcip/jcip-annotations"
+    stub_request(:get, "#{base}/maven-metadata.xml").to_return(
+      body: '<metadata><versioning><versions><version>1.0</version></versions></versioning></metadata>')
+    pom = stub_request(:get, "#{base}/1.0/jcip-annotations-1.0.pom").to_return(
+      { status: 502, body: '<html>Bad Gateway</html>' },
+      { status: 200, body: file_fixture('maven/jcip-annotations-1.0.pom') })
+
+    assert_raises(Ecosystem::Maven::RetryableError) { @ecosystem.package_metadata('net.jcip:jcip-annotations') }
+    assert_equal ['1.0'], @ecosystem.package_metadata('net.jcip:jcip-annotations')[:versions]
+    assert_requested pom, times: 2
+  end
+
+  test 'other Maven registries retain their existing metadata failure handling' do
+    registry = Registry.new(url: 'https://example.org/releases', ecosystem: 'maven')
+    stub_request(:get, "#{registry.url}/org/example/demo/maven-metadata.xml").to_raise(Faraday::ConnectionFailed.new)
+    assert_equal false, Ecosystem::Maven.new(registry).package_metadata('org.example:demo')
+  end
+
   test 'fetch_package_metadata falls back to HTML directory listing when maven-metadata.xml is missing' do
     # Simulate a package without maven-metadata.xml (returns HTML 404 page with 200 status)
     stub_request(:get, "https://repo1.maven.org/maven2/net/jcip/jcip-annotations/maven-metadata.xml")
