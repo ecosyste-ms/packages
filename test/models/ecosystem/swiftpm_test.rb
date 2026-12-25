@@ -107,6 +107,19 @@ class SwiftpmTest < ActiveSupport::TestCase
     assert Purl.parse(purl)
   end
 
+  test 'purl preserves nested repository path segments in the namespace' do
+    package = @registry.packages.build(
+      ecosystem: 'swiftpm',
+      name: 'gitlab.tech.orange/webcom/sdk/ios',
+      repository_url: 'https://gitlab.tech.orange/webcom/sdk/ios'
+    )
+
+    purl = @ecosystem.purl(package)
+
+    assert_equal 'pkg:swift/gitlab.tech.orange/webcom/sdk/ios', purl
+    assert Purl.parse(purl)
+  end
+
   test 'all_package_names' do
     stub_request(:get, "https://raw.githubusercontent.com/SwiftPackageIndex/PackageList/main/packages.json")
       .to_return({ status: 200, body: file_fixture('swiftpm/packages.json') })
@@ -125,6 +138,30 @@ class SwiftpmTest < ActiveSupport::TestCase
     assert_includes recently_updated_package_names, 'github.com/peteroettl/Cadence'
     assert_includes recently_updated_package_names, 'github.com/ivantokar/hokusai-vapor'
     assert recently_updated_package_names.all? { |n| n.start_with?('github.com/') && n.count('/') == 2 }
+  end
+
+  test 'package_metadata canonicalizes trailing slash and extra path segments' do
+    examples = [
+      ['github.com/weichsel/ZIPFoundation/', 'weichsel/ZIPFoundation', 'https://github.com'],
+      ['github.com/Moya/Moya/moya', 'Moya/Moya', 'https://github.com'],
+      ['gitlab.tech.orange/webcom/sdk/ios/extra', 'webcom/sdk/ios', 'https://gitlab.tech.orange']
+    ]
+
+    examples.each do |requested_name, full_name, host_url|
+      response = {
+        'full_name' => full_name,
+        'owner' => full_name.split('/').first,
+        'host' => { 'url' => host_url }
+      }
+      stub_request(:get, "https://repos.ecosyste.ms/api/v1/repositories/lookup?url=https://#{requested_name}")
+        .to_return(status: 200, body: response.to_json)
+
+      package_metadata = @ecosystem.package_metadata(requested_name)
+
+      canonical_name = "#{host_url.sub(%r{\Ahttps?://}, '')}/#{full_name}"
+      assert_equal canonical_name, package_metadata[:name]
+      assert_equal "#{host_url}/#{full_name}", package_metadata[:repository_url]
+    end
   end
 
   test 'package_metadata returns nil when repos lookup is rate limited' do
