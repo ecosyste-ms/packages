@@ -109,10 +109,7 @@ module Ecosystem
       }
     end
 
-    # The conanfile `url` points at the recipe in the central index, not at
-    # the packaged project, so it must not become the repository_url.
-    # Prefer a non-central `url`, then a homepage that identifies a
-    # repository, and leave the link empty when neither does.
+    # The conanfile `url` is the recipe index, not the packaged project.
     def upstream_repository_url(parsed)
       url = parsed[:url] unless recipe_index_url?(parsed[:url])
       homepage = parsed[:homepage] unless recipe_index_url?(parsed[:homepage])

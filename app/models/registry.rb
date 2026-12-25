@@ -338,7 +338,9 @@ class Registry < ApplicationRecord
 
   def sync_package(name, force: false, version: nil, maintenance: false)
     if maintenance
-      raise ArgumentError, 'Maintenance sync is only supported for Packagist' unless ecosystem_instance.is_a?(Ecosystem::Packagist)
+      unless ecosystem_instance.is_a?(Ecosystem::Packagist) || ecosystem_instance.is_a?(Ecosystem::Conan)
+        raise ArgumentError, 'Maintenance sync is only supported for Packagist and Conan'
+      end
       existing_package = packages.find_by!(name: name)
     end
     # A trailing slash is allowed here because some ecosystems resolve it to the canonical name.
@@ -354,7 +356,9 @@ class Registry < ApplicationRecord
                        end
     unless package_metadata
       logger.error "Failed to sync #{name}: package_metadata returned nil or false"
-      return ecosystem_instance.handle_missing_package(name, package_id: existing_package.id) if maintenance
+      if maintenance && ecosystem_instance.is_a?(Ecosystem::Packagist)
+        return ecosystem_instance.handle_missing_package(name, package_id: existing_package.id)
+      end
       return ecosystem_instance.handle_missing_package(name)
     end
     if package_metadata[:name].blank?
@@ -367,9 +371,11 @@ class Registry < ApplicationRecord
     end
     package_metadata[:ecosystem] = ecosystem.downcase
     if maintenance && !package_metadata[:name].casecmp?(name)
-      raise 'Packagist maintenance sync returned a different package name'
+      raise 'Maintenance sync returned a different package name'
     end
-    package_metadata[:packagist_package_id] = existing_package.id if maintenance
+    if maintenance && ecosystem_instance.is_a?(Ecosystem::Packagist)
+      package_metadata[:packagist_package_id] = existing_package.id
+    end
 
     package = ecosystem_instance.with_package_sync_lock(package_metadata) do
       if ecosystem_instance.is_a?(Ecosystem::Huggingface)
