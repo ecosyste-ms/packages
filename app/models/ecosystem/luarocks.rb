@@ -7,6 +7,7 @@ module Ecosystem
     ROCKSPEC_ATTEMPTS = 3
     MAX_INDEXED_BYTES = 1_000
     MAX_DEPENDENCIES = 1_000
+    MAX_SAVED_BYTES = 256.kilobytes
     DEPENDENCY_KINDS = { "dependencies" => "runtime", "build_dependencies" => "build", "test_dependencies" => "test" }.freeze
 
     # LuaRocks core/vers.lua orders the numeric revision separately from the upstream version.
@@ -314,6 +315,8 @@ module Ecosystem
       return if indexed.compact.any? { |value| value.bytesize > MAX_INDEXED_BYTES }
 
       rock["source"] = rock["source"].slice("url", "tag", "branch", "dir", "file", "md5", "platforms")
+      return if JSON.generate(rock).bytesize > MAX_SAVED_BYTES
+
       rock
     rescue Faraday::Error
       false

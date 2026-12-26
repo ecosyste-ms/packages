@@ -362,6 +362,23 @@ class LuarocksTest < ActiveSupport::TestCase
     assert_equal 1_000, @registry.packages.sole.versions.active.sole.dependencies.count
   end
 
+  test "a rockspec whose saved JSON is over 256 kilobytes counts as unreadable" do
+    manifest("1-1")
+    rockspec("1-1", "description = { detailed = '' }")
+    poll
+    saved = @registry.packages.sole.versions.sole.metadata.except("architectures")
+    room = 256.kilobytes - JSON.generate(saved).bytesize
+
+    manifest("1-1", "2-1", "3-1", "4-1")
+    rockspec("2-1", "description = { detailed = '#{"x" * room}' }")
+    rockspec("3-1", "description = { detailed = '#{"x" * (room + 1)}' }")
+    rockspec("4-1", "description = { detailed = '#{"\u0001" * 50_000}' }")
+    5.times { poll }
+    assert_requested :get, "#{@root}/demo-3-1.rockspec", times: 3
+    assert_requested :get, "#{@root}/demo-4-1.rockspec", times: 3
+    assert_equal %w[1-1 2-1], @registry.packages.sole.versions.active.pluck(:number).sort
+  end
+
   test "a relisted version starts with a new set of attempts" do
     manifest("1-1", "2-1")
     rockspec("1-1", "")
