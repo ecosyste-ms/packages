@@ -38,6 +38,7 @@ module Ecosystem
 
             accept(".")
             target[field_key] = value(1)
+            target.compact!
             check_expression
           elsif @token.is_a?(String) && @token.match?(/\A[a-zA-Z_]\w*\z/) && !CLOSERS.key?(@token)
             declaration(local)
@@ -45,7 +46,7 @@ module Ecosystem
             skip_group
           end
         end
-        @fields.slice(*FIELDS)
+        @fields.slice(*FIELDS).compact
       rescue Invalid, RangeError
         nil
       end
@@ -158,6 +159,7 @@ module Ecosystem
       def value(depth)
         raise Invalid if depth > 32
         return table(depth + 1) if accept("{")
+        return if accept("nil")
 
         string
       end
@@ -201,6 +203,7 @@ module Ecosystem
           entries[key] = value(depth)
           raise Invalid unless @token == "}" || accept(",") || accept(";")
         end
+        entries.compact!
         entries.size == index ? entries.values : entries
       end
     end

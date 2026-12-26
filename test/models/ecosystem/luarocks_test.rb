@@ -182,6 +182,21 @@ class LuarocksTest < ActiveSupport::TestCase
     assert_equal "Demo corrected", @registry.sync_package("demo", force: true).description
   end
 
+  test "treats a field assigned nil as unset" do
+    manifest("1-1")
+    rockspec("1-1", <<~LUA)
+      source = { url = 'https://example.org/demo.zip', tag = nil }
+      description = { summary = 'Demo', license = 'MIT' }
+      description.license = nil
+      dependencies = nil
+      external_dependencies = nil
+    LUA
+    metadata = @registry.sync_package("demo").versions.sole.metadata
+    assert_equal({ "url" => "https://example.org/demo.zip" }, metadata["source"])
+    assert_equal({ "summary" => "Demo" }, metadata["description"])
+    refute metadata.key?("external_dependencies")
+  end
+
   test "bounds declaration reads and string expansion" do
     invalid = [
       " " * (1.megabyte + 1), "package = 'a\0b'", "package = '\\000'", "package = '\\255'",
