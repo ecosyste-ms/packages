@@ -13,6 +13,9 @@ module Cleanup
 
     def repair_package(registry, package, _prepared)
       id = package.id
+      # a normal sync may have corrected the URL already, so the maintenance
+      # sync would see no URL change and leave the index metadata behind
+      package.update!(repo_metadata: {}, repo_metadata_updated_at: nil, issue_metadata: nil)
       package = registry.sync_package(package.name, force: true, maintenance: true)
       raise 'Conan sync did not return the existing package' unless package.is_a?(Package) && package.id == id
       {}
