@@ -268,7 +268,7 @@ module Ecosystem
           numbers << number
         end
       end
-      # A permanently unreadable release must not block refreshes of the rest.
+      # A release that stays unavailable must not block refreshes of the rest.
       numbers |= stored.keys if releases.empty?
       remaining = (numbers | attempts.keys).to_h { |number| [number, [attempts[number], entries[number]]] }
       known = stored.keys | releases.keys
@@ -289,10 +289,10 @@ module Ecosystem
       number.scan(/[a-zA-Z]+/).any? { |tag| DELTAS.key?(tag) }
     end
 
-    # Returns nil for a missing or unreadable rockspec, false if the server could not answer.
+    # Returns nil for a missing or unreadable rockspec, false for any other answer or none.
     def rockspec(name, number)
       response = request("#{@registry_url}/#{name}-#{number}.rockspec")
-      return if response.status == 404
+      return if [404, 410].include?(response.status)
       return false unless response.status == 200
 
       rock = Rockspec.new(response.body).parse

@@ -303,17 +303,19 @@ class LuarocksTest < ActiveSupport::TestCase
   end
 
   test "counts a missing rockspec but not an unavailable server as a failed attempt" do
-    manifest("1-1", "2-1", "3-1")
+    manifest("1-1", "2-1", "3-1", "4-1", "5-1")
     stub_request(:get, "#{@root}/demo-1-1.rockspec").to_return(status: 503)
     stub_request(:get, "#{@root}/demo-2-1.rockspec").to_timeout
     stub_request(:get, "#{@root}/demo-3-1.rockspec").to_return(status: 404)
+    stub_request(:get, "#{@root}/demo-4-1.rockspec").to_return(status: 410)
+    stub_request(:get, "#{@root}/demo-5-1.rockspec").to_return(status: 403)
     5.times { poll }
     assert_requested :get, "#{@root}/demo-3-1.rockspec", times: 3
+    assert_requested :get, "#{@root}/demo-4-1.rockspec", times: 3
 
-    rockspec("1-1", "")
-    rockspec("2-1", "")
+    %w[1-1 2-1 5-1].each { |number| rockspec(number, "") }
     poll
-    assert_equal %w[1-1 2-1], @registry.packages.sole.versions.active.pluck(:number).sort
+    assert_equal %w[1-1 2-1 5-1], @registry.packages.sole.versions.active.pluck(:number).sort
   end
 
   test "a rockspec that cannot be saved does not block the other releases" do
