@@ -6,6 +6,7 @@ module Ecosystem
     ROCKSPECS_PER_SYNC = 25
     ROCKSPEC_ATTEMPTS = 3
     MAX_INDEXED_BYTES = 1_000
+    MAX_DEPENDENCIES = 1_000
     DEPENDENCY_KINDS = { "dependencies" => "runtime", "build_dependencies" => "build", "test_dependencies" => "test" }.freeze
 
     # LuaRocks core/vers.lua orders the numeric revision separately from the upstream version.
@@ -301,7 +302,7 @@ module Ecosystem
       return if rock.key?("description") && !rock["description"].is_a?(Hash)
 
       rows = dependencies(rock)
-      return unless rows
+      return unless rows && rows.size <= MAX_DEPENDENCIES
 
       rock["description"] = rock["description"].to_h.slice("summary", "detailed", "license", "homepage", "labels", "issues_url")
       return unless rock["description"].except("labels").values.all?(String)

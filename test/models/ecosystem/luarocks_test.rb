@@ -352,6 +352,16 @@ class LuarocksTest < ActiveSupport::TestCase
     end
   end
 
+  test "a rockspec with more than a thousand dependencies counts as unreadable" do
+    manifest("1-1", "2-1")
+    dependencies = "dependencies = { 'lua', #{(1..500).map { |i| "'a#{i}'" }.join(",")} } build_dependencies = { #{(1..500).map { |i| "'b#{i}'" }.join(",")} }"
+    rockspec("1-1", dependencies)
+    rockspec("2-1", "#{dependencies} test_dependencies = { 'c' }")
+    5.times { poll }
+    assert_requested :get, "#{@root}/demo-2-1.rockspec", times: 3
+    assert_equal 1_000, @registry.packages.sole.versions.active.sole.dependencies.count
+  end
+
   test "a relisted version starts with a new set of attempts" do
     manifest("1-1", "2-1")
     rockspec("1-1", "")
