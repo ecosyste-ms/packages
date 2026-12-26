@@ -5,6 +5,7 @@ module Ecosystem
   class Luarocks < Base
     ROCKSPECS_PER_SYNC = 25
     ROCKSPEC_ATTEMPTS = 3
+    MAX_INDEXED_BYTES = 1_000
     DEPENDENCY_KINDS = { "dependencies" => "runtime", "build_dependencies" => "build", "test_dependencies" => "test" }.freeze
 
     # LuaRocks core/vers.lua orders the numeric revision separately from the upstream version.
@@ -299,12 +300,17 @@ module Ecosystem
       return unless rock["source"].is_a?(Hash) && rock["source"]["url"].is_a?(String)
       return if rock.key?("description") && !rock["description"].is_a?(Hash)
 
-      return unless dependencies(rock)
+      rows = dependencies(rock)
+      return unless rows
 
       rock["description"] = rock["description"].to_h.slice("summary", "detailed", "license", "homepage", "labels", "issues_url")
       return unless rock["description"].except("labels").values.all?(String)
       labels = rock["description"].fetch("labels", [])
       return unless labels.is_a?(Array) && labels.all?(String)
+
+      # PostgreSQL cannot save values that are too long for its indexes.
+      indexed = [rock["source"]["url"], rock["description"]["homepage"], *labels, *rows.pluck(:package_name)]
+      return if indexed.compact.any? { |value| value.bytesize > MAX_INDEXED_BYTES }
 
       rock["source"] = rock["source"].slice("url", "tag", "branch", "dir", "file", "md5", "platforms")
       rock

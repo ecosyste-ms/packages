@@ -186,7 +186,8 @@ class LuarocksTest < ActiveSupport::TestCase
     invalid = [
       " " * (1.megabyte + 1), "package = 'a\0b'", "package = '\\000'", "package = '\\255'",
       "source = [=[unclosed", "package = 'unclosed", "build = { ", "dependencies = { 'a' 'b' }",
-      "dependencies =" + "{" * 34 + "}" * 34, "local x = 'a';" + "x = x .. x;" * 24 + "package = x"
+      "dependencies =" + "{" * 34 + "}" * 34, "local x = 'a';" + "x = x .. x;" * 24 + "package = x",
+      "description = {} description.'summary' = 'a'"
     ]
     invalid.each { |input| assert_nil Ecosystem::Luarocks::Rockspec.new(input).parse }
   end
@@ -313,6 +314,25 @@ class LuarocksTest < ActiveSupport::TestCase
     rockspec("2-1", "")
     poll
     assert_equal %w[1-1 2-1], @registry.packages.sole.versions.active.pluck(:number).sort
+  end
+
+  test "a rockspec that cannot be saved does not block the other releases" do
+    long = SecureRandom.alphanumeric(6_000)
+    {
+      "dependency" => "build_dependencies = { '#{long}' }",
+      "label" => "description = { labels = { '#{long}' } }",
+      "source" => "source.url = 'https://github.com/#{long}/demo'",
+      "homepage" => "source.url = 'https://example.org/demo.zip' description = { homepage = 'https://github.com/#{long}/demo' }",
+      "key" => "source.platforms = { \xFF = 'linux' }".b
+    }.each_with_index do |(field, text), i|
+      number = "#{i + 2}-1"
+      manifest("1-1", number)
+      rockspec("1-1", "")
+      rockspec(number, text)
+      5.times { poll }
+      assert_requested :get, "#{@root}/demo-#{number}.rockspec", times: 3
+      assert_equal ["1-1"], @registry.packages.sole.versions.active.pluck(:number), field
+    end
   end
 
   test "a relisted version starts with a new set of attempts" do

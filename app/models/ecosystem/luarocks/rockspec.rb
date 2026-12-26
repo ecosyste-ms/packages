@@ -182,6 +182,7 @@ module Ecosystem
           expect("]")
         else
           key = advance
+          raise Invalid unless key.is_a?(String) && key.match?(/\A[a-zA-Z_]\w*\z/)
         end
         expect("=")
         key
