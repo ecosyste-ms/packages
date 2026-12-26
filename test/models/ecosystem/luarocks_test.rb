@@ -273,6 +273,68 @@ class LuarocksTest < ActiveSupport::TestCase
     assert_equal "corrected", package.versions.sole.dependencies.sole.package_name
   end
 
+  test "stops reading a rockspec after repeated failures while other releases still refresh" do
+    unreadable = { "2-1" => 'source.tag = "v" .. version:match("^(.-)-")', "3-1" => 'local number = version:gsub("^(.*)-.-$", "%1")' }
+    manifest("1-1", *unreadable.keys)
+    rockspec("1-1", "")
+    unreadable.each { |number, text| rockspec(number, text) }
+    6.times { poll }
+
+    unreadable.each_key { |number| assert_requested :get, "#{@root}/demo-#{number}.rockspec", times: 3 }
+    assert_equal ["1-1"], @registry.packages.sole.versions.active.pluck(:number)
+    rockspec("1-1", "description = { summary = 'refreshed' }")
+    2.times { poll }
+    assert_equal "refreshed", @registry.packages.sole.description
+  end
+
+  test "stops queueing a package without a readable rockspec until its manifest entry changes" do
+    manifest("1-1")
+    rockspec("1-1", "source.url = version:lower()")
+    assert_equal [["demo"], ["demo"], ["demo"], [], []], Array.new(5) { poll }
+    @registry.sync_package("demo")
+    assert_requested :get, "#{@root}/demo-1-1.rockspec", times: 3
+
+    stub_request(:get, "#{@root}/manifest.json").to_return(body: {
+      repository: { demo: { "1-1" => [{ arch: "rockspec" }, { arch: "src" }] } }
+    }.to_json)
+    assert_equal [["demo"], ["demo"], ["demo"], []], Array.new(4) { poll }
+    assert_requested :get, "#{@root}/demo-1-1.rockspec", times: 6
+  end
+
+  test "counts a missing rockspec but not an unavailable server as a failed attempt" do
+    manifest("1-1", "2-1", "3-1")
+    stub_request(:get, "#{@root}/demo-1-1.rockspec").to_return(status: 503)
+    stub_request(:get, "#{@root}/demo-2-1.rockspec").to_timeout
+    stub_request(:get, "#{@root}/demo-3-1.rockspec").to_return(status: 404)
+    5.times { poll }
+    assert_requested :get, "#{@root}/demo-3-1.rockspec", times: 3
+
+    rockspec("1-1", "")
+    rockspec("2-1", "")
+    poll
+    assert_equal %w[1-1 2-1], @registry.packages.sole.versions.active.pluck(:number).sort
+  end
+
+  test "a relisted version starts with a new set of attempts" do
+    manifest("1-1", "2-1")
+    rockspec("1-1", "")
+    rockspec("2-1", "source.url = version:lower()")
+    4.times { poll }
+    manifest("1-1")
+    poll
+    manifest("1-1", "2-1")
+    rockspec("2-1", "")
+    poll
+    assert_equal %w[1-1 2-1], @registry.packages.sole.versions.active.pluck(:number).sort
+  end
+
+  def poll
+    @registry.sync_recently_updated_packages_async
+    names = SyncPackageWorker.jobs.map { |job| job["args"][1] }
+    SyncPackageWorker.clear
+    names.each { |name| SyncPackageWorker.new.perform(@registry.id, name, true) }
+  end
+
   test "refreshes known releases when failures outnumber the read limit" do
     assert_refresh_after_failures(26) { { status: 503 } }
   end

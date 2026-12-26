@@ -4,6 +4,7 @@ module Ecosystem
   # Use only the root manifest. Uploader-specific and development manifests are separate.
   class Luarocks < Base
     ROCKSPECS_PER_SYNC = 25
+    ROCKSPEC_ATTEMPTS = 3
     DEPENDENCY_KINDS = { "dependencies" => "runtime", "build_dependencies" => "build", "test_dependencies" => "test" }.freeze
 
     # LuaRocks core/vers.lua orders the numeric revision separately from the upstream version.
@@ -142,9 +143,10 @@ module Ecosystem
 
         # Rotate independently of last_synced_at, which status checks also update.
         refresh = @registry.packages.active.where("name > ?", state["after"].to_s).order(:name).limit(3).pluck(:name)
-        unfinished = REDIS.hkeys(pending_versions_key)
-        delisted = unfinished - @index.keys
+        tracked = REDIS.hgetall(pending_versions_key)
+        delisted = tracked.keys - @index.keys
         REDIS.hdel(pending_versions_key, delisted) if delisted.any?
+        unfinished = tracked.select { |_, versions| JSON.parse(versions).any? { |_, (attempts)| attempts < ROCKSPEC_ATTEMPTS } }.keys
         names = changed | JSON.parse(REDIS.get(pending_names_key) || "[]") | unfinished | refresh
         REDIS.set(pending_names_key, enqueue(names, period).to_json)
         next_state = { "revision" => @revision, "after" => refresh.last }
@@ -176,8 +178,9 @@ module Ecosystem
       "luarocks:pending_versions:#{@registry.id}"
     end
 
+    # Failed attempts and manifest entry by version. Versions at the limit stay here until their entry changes.
     def pending_versions(name)
-      JSON.parse(REDIS.hget(pending_versions_key, name) || "[]")
+      JSON.parse(REDIS.hget(pending_versions_key, name) || "{}")
     end
 
     def with_index_lock
@@ -220,9 +223,9 @@ module Ecosystem
       @last_fetched_key = nil
     end
 
-    def record_remaining(name, numbers)
-      if numbers.any?
-        REDIS.hset(pending_versions_key, name, numbers.to_json)
+    def record_remaining(name, versions)
+      if versions.any?
+        REDIS.hset(pending_versions_key, name, versions.to_json)
       else
         REDIS.hdel(pending_versions_key, name)
       end
@@ -238,10 +241,13 @@ module Ecosystem
 
       package = @registry.packages.find_by(name: name)
       stored = package ? package.versions.active.pluck(:number, Arel.sql("metadata->'architectures'")).to_h.slice(*entries.keys) : {}
-      pending = pending_versions(name) & entries.keys
+      tracked = pending_versions(name).select { |number, (_, entry)| entry == entries[number] }
+      attempts = Hash.new(0).merge(tracked.transform_values(&:first))
+      failed, pending = attempts.keys.partition { |number| attempts[number] >= ROCKSPEC_ATTEMPTS }
       changes = entries.keys.select { |number| stored[number] != entries[number] }
-      numbers = (changes - pending).sort { |a, b| self.class.compare_versions(b, a) } + pending
-      numbers = entries.keys.sort { |a, b| self.class.compare_versions(b, a) } if numbers.empty?
+      numbers = (changes - attempts.keys).sort { |a, b| self.class.compare_versions(b, a) } + pending
+      # Refreshes still read saved versions that reached the limit.
+      numbers = (entries.keys - (failed - stored.keys)).sort { |a, b| self.class.compare_versions(b, a) } if numbers.empty?
       releases = {}
       deadline = 1.minute.from_now
       [ROCKSPECS_PER_SYNC, numbers.size].min.times do
@@ -251,16 +257,19 @@ module Ecosystem
         rock = rockspec(name, number)
         if rock
           releases[number] = rock.merge("architectures" => entries.fetch(number))
+          attempts.delete(number)
         else
+          attempts[number] += 1 if rock.nil?
           numbers << number
         end
       end
       # A permanently unreadable release must not block refreshes of the rest.
       numbers |= stored.keys if releases.empty?
+      remaining = (numbers | attempts.keys).to_h { |number| [number, [attempts[number], entries[number]]] }
       known = stored.keys | releases.keys
       if package.nil? && known.empty?
         with_index_lock do
-          record_remaining(name, numbers) unless @registry.packages.exists?(name: name)
+          record_remaining(name, remaining) unless @registry.packages.exists?(name: name)
         end
         return
       end
@@ -268,16 +277,18 @@ module Ecosystem
       stable = known.reject { |number| self.class.prerelease?(number) }
       latest = (stable.presence || known).max { |a, b| self.class.compare_versions(a, b) }
       metadata = releases[latest] || (latest && package.versions.find_by!(number: latest).metadata)
-      { name: name, latest: metadata, versions: { releases: releases, remaining: numbers, observed: package&.updated_at } }
+      { name: name, latest: metadata, versions: { releases: releases, remaining: remaining, observed: package&.updated_at } }
     end
 
     def self.prerelease?(number)
       number.scan(/[a-zA-Z]+/).any? { |tag| DELTAS.key?(tag) }
     end
 
+    # Returns nil for a missing or unreadable rockspec, false if the server could not answer.
     def rockspec(name, number)
       response = request("#{@registry_url}/#{name}-#{number}.rockspec")
-      return unless response.status == 200
+      return if response.status == 404
+      return false unless response.status == 200
 
       rock = Rockspec.new(response.body).parse
       return unless rock && rock["package"].to_s.casecmp?(name) && rock["version"].to_s.casecmp?(number)
@@ -294,7 +305,7 @@ module Ecosystem
       rock["source"] = rock["source"].slice("url", "tag", "branch", "dir", "file", "md5", "platforms")
       rock
     rescue Faraday::Error
-      nil
+      false
     end
 
     def map_package_metadata(data)
