@@ -1,6 +1,10 @@
 {
   "cron": [
     {
+      "command": "bundle exec bin/backfill-pypi-extras --mirror --apply",
+      "schedule": "20 6 * * 3"
+    },
+    {
       "command": "bundle exec bin/publish-daily-dependent-counts --apply",
       "schedule": "35 3 * * *"
     },

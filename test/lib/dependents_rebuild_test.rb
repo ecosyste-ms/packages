@@ -42,6 +42,43 @@ class DependentsRebuildTest < ActiveSupport::TestCase
     assert_equal ["2\t1", "4\t3", "5\t1"], rebuild_rows(setup_sql, query)
   end
 
+  test "PyPI extras resolve to the distribution once per dependent package" do
+    fixture = setup_sql + <<~SQL
+      INSERT INTO snapshot.packages (id,registry_id,name) VALUES (8,1,'uvicorn'),(9,1,'other-client');
+      INSERT INTO snapshot.versions VALUES (21,9,true,0),(22,8,true,0);
+      INSERT INTO snapshot.dependencies VALUES
+        (6,10,NULL,'uvicorn[standard]','pypi','runtime',0,0),
+        (7,10,NULL,'Uvicorn[standard,test]','PyPI','dev',0,0),
+        (8,21,NULL,'uvicorn[broken','pypi','runtime',0,0),
+        (12,22,NULL,'Uvicorn[all]','pypi','runtime',0,0),
+        (13,22,8,'uvicorn[test]','pypi','dev',0,0),
+        (11,21,NULL,'foo.bar[http2]','pypi','runtime',0,0);
+    SQL
+    query = <<~SQL
+      SELECT target, historical, current_count FROM rebuild_data
+      WHERE section = 'counts' AND target IN (2,8) ORDER BY target;
+      SELECT target, source, kind FROM rebuild_data
+      WHERE section = 'edges' AND target = 8 ORDER BY kind;
+    SQL
+    assert_equal ["2\t2\t2", "8\t1\t1", "8\t1\tdev", "8\t1\truntime"], rebuild_rows(fixture, query)
+  end
+
+  test "extras preserve exact PyPI spellings and do not relax other lookups" do
+    fixture = setup_sql + <<~SQL
+      INSERT INTO snapshot.packages (id,registry_id,name) VALUES (8,2,'tool');
+      INSERT INTO snapshot.dependencies VALUES
+        (6,10,NULL,'Other_A[test]','pypi','exact',0,0),
+        (7,10,NULL,'other-a[test]','pypi','ambiguous',0,0),
+        (8,20,NULL,'tool[test]','swiftpm','other',0,0),
+        (11,10,NULL,'Foo_Bar[test,]','pypi','malformed',0,0);
+    SQL
+    query = <<~SQL
+      SELECT target, kind FROM rebuild_data WHERE section = 'edges'
+      AND kind IN ('exact', 'ambiguous', 'other', 'malformed') ORDER BY target
+    SQL
+    assert_equal ["6\texact"], rebuild_rows(fixture, query)
+  end
+
   test "ranked rows carry the dependent package's dates and counts" do
     fixture = setup_sql + <<~SQL
       INSERT INTO snapshot.packages
@@ -85,7 +122,7 @@ class DependentsRebuildTest < ActiveSupport::TestCase
            directory.join("rebuild.sql").read, query].join("\n")
     output, errors, status = Dir.mktmpdir do |path|
       Open3.capture3(ENV.fetch("CLICKHOUSE_BIN"), "local", "--path=#{path}", "--multiquery",
-        "--param_snapshot=snapshot", "--param_low=1", "--param_high=11", stdin_data: sql)
+        "--param_snapshot=snapshot", "--param_low=1", "--param_high=13", stdin_data: sql)
     end
     assert status.success?, errors
     output.lines.map(&:chomp).grep(/\t/)
