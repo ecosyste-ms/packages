@@ -367,11 +367,11 @@ module Ecosystem
         version.assign_attributes(release)
         version.status = nil if version.status == "removed"
         version.save! if version.changed?
-        rows = dependencies(release[:metadata])
+        rows = dependencies(release[:metadata]).to_set
         version.dependencies.each do |dep|
-          dep.delete unless rows.delete(dep.attributes.symbolize_keys.slice(:package_name, :requirements, :kind, :ecosystem))
+          dep.delete unless rows.delete?(dep.attributes.symbolize_keys.slice(:package_name, :requirements, :kind, :ecosystem))
         end
-        version.dependencies.insert_all(rows) if rows.any?
+        version.dependencies.insert_all(rows.to_a) if rows.any?
       end
     end
   end
