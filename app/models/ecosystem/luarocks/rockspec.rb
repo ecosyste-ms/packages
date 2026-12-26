@@ -37,8 +37,9 @@ module Ecosystem
             raise Invalid unless target.is_a?(Hash)
 
             accept(".")
-            target[field_key] = value(1)
-            target.compact!
+            key = field_key
+            target[key] = value(1)
+            target.delete(key) if target[key].nil?
             check_expression
           elsif @token.is_a?(String) && @token.match?(/\A[a-zA-Z_]\w*\z/) && !CLOSERS.key?(@token)
             declaration(local)
