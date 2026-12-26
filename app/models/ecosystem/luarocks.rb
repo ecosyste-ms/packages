@@ -81,10 +81,10 @@ module Ecosystem
 
           versions[number] = artifacts.map { |a| a["arch"] }.uniq.sort
         end
-        index[name] = versions.select { |number, _| number.match?(/\A[a-zA-Z0-9@][\w.@-]{0,254}\z/) }.sort.to_h
+        index[name] = versions.select { |number, _| number.scrub.match?(/\A[a-zA-Z0-9@][\w.@-]{0,254}\z/) }.sort.to_h
       end
       # Skip unexpected names and versions so that the rest can still be imported.
-      index.select! { |name, versions| name.match?(/\A[a-zA-Z0-9][\w.-]{0,254}\z/) && versions.any? }
+      index.select! { |name, versions| name.scrub.match?(/\A[a-zA-Z0-9][\w.-]{0,254}\z/) && versions.any? }
       raise "Invalid LuaRocks manifest" if index.empty?
 
       revision = Digest::SHA256.hexdigest(JSON.generate(index.sort))

@@ -518,8 +518,11 @@ class LuarocksTest < ActiveSupport::TestCase
   test "skips entries with an unexpected name or version and imports the others" do
     release = [{ arch: "rockspec" }]
     stub_request(:get, "#{@root}/manifest.json").to_return(body: {
-      repository: { "_demo" => { "1-1" => release }, "demo" => { "1-1" => release, "_1-1" => release }, "other" => { "-1" => release } }
-    }.to_json)
+      repository: {
+        "_demo" => { "1-1" => release }, "byte" => { "1-1" => release },
+        "demo" => { "1-1" => release, "_1-1" => release, "byte-1" => release }, "other" => { "-1" => release }
+      }
+    }.to_json.gsub("byte", "byte\xFF"))
     @registry.sync_recently_updated_packages_async
     assert_equal ["demo"], SyncPackageWorker.jobs.map { |job| job["args"][1] }
     assert_equal ["1-1"], @registry.ecosystem_instance.package_index["demo"].keys
