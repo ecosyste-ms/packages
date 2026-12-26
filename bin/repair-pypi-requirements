@@ -1,0 +1,14 @@
+#!/usr/bin/env ruby
+# Pipe version IDs from lib/dependents/pypi_requirement_versions.sql.
+abort "usage: bin/repair-pypi-requirements [--apply] < versions.tsv" unless [[], ['--apply']].include?(ARGV) && !STDIN.tty?
+
+require_relative '../config/environment'
+
+STDOUT.sync = true
+apply = ARGV == ['--apply']
+STDIN.each_line do |line|
+  version_id = Integer(line.strip, 10)
+  result = Cleanup::PypiRequirements.run(version_id, apply: apply)
+  puts result.merge(version_id: version_id, apply: apply).to_json
+  sleep 0.2
+end
