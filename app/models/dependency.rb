@@ -22,7 +22,7 @@ class Dependency < ApplicationRecord
 
   def find_package_id
     registry_id, registry_ecosystem = Version.joins(package: :registry).where(id: version_id).pick('packages.registry_id', 'registries.ecosystem')
-    return unless registry_id && registry_ecosystem == ecosystem
+    return unless registry_id && registry_ecosystem&.casecmp?(ecosystem)
     Package.dependency_package_id(registry_id, ecosystem, package_name)
   end
 
@@ -40,7 +40,7 @@ class Dependency < ApplicationRecord
 
       dependencies.each do |dependency|
         registry_id = version_registry_ids[dependency.version_id]
-        next unless registry_id && registry_ecosystems[registry_id] == dependency.ecosystem
+        next unless registry_id && registry_ecosystems[registry_id]&.casecmp?(dependency.ecosystem)
 
         cache_key = [registry_id, dependency.package_name]
         package_id = processed_packages[cache_key] = processed_packages.fetch(cache_key) do

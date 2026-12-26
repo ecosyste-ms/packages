@@ -284,6 +284,9 @@ class Package < ApplicationRecord
   end
 
   def self.dependency_package_id(registry_id, ecosystem, name)
+    if ecosystem.casecmp?('pypi') && name&.include?('[')
+      return PypiExtraLinks.resolve(registry_id, [name])[name]
+    end
     packages = where(registry_id: registry_id)
     normalized_name = Ecosystem::Base.find(ecosystem)&.normalized_package_name(name)
     return packages.where(name: name).pick(:id) unless normalized_name

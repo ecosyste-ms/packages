@@ -1,0 +1,67 @@
+require 'test_helper'
+
+class PypiExtraLinksTest < ActionDispatch::IntegrationTest
+  setup do
+    @registry = Registry.create!(name: 'pypi.org', url: 'https://pypi.org', ecosystem: 'PyPI')
+    @target = @registry.packages.create!(name: 'uvicorn', ecosystem: 'pypi')
+  end
+
+  test 'registry sync links extras without changing API names or environment markers' do
+    stub_request(:get, 'https://pypi.org/pypi/client/json')
+      .to_return(body: { info: { name: 'client', license: 'MIT' }, releases: { '1.0' => [] } }.to_json)
+    stub_request(:get, 'https://pypistats.org/api/packages/client/recent')
+      .to_return(body: { data: { last_month: 100 } }.to_json)
+    requirements = [
+      'Uvicorn[standard, test]>=0.29; python_version >= "3.9"', 'uvicorn[standard]', 'other'
+    ]
+    stub_request(:get, 'https://pypi.org/pypi/client/1.0/json')
+      .to_return(body: { info: { requires_dist: requirements } }.to_json)
+    @registry.stubs(:sync_maintainers)
+    client = @registry.sync_package('client', force: true)
+    version = client.versions.find_by!(number: '1.0')
+    assert_equal [@target.id, @target.id, nil], version.dependencies.order(:id).pluck(:package_id)
+    assert_equal [client.id], @target.dependent_packages.pluck(:id)
+    assert_equal @target.id, version.dependencies.find_by!(package_name: 'uvicorn[standard]').find_package_id
+
+    get api_v1_dependencies_url(package_name: 'Uvicorn[standard,test]')
+    assert_response :success
+    row = response.parsed_body.sole
+    assert_equal 'Uvicorn[standard,test]', row.fetch('package_name')
+    assert_equal '>=0.29', row.fetch('requirements')
+    assert_equal 'python_version >= "3.9"', row.fetch('kind')
+    assert_equal true, row.fetch('optional')
+  end
+
+  test 'backfill previews, rechecks and applies only unlinked extras in the owning registry' do
+    other = Registry.create!(name: 'mirror', url: 'https://mirror.example', ecosystem: 'pypi')
+    version = @registry.packages.create!(name: 'client', ecosystem: 'pypi').versions.create!(number: '1')
+    mirror = other.packages.create!(name: 'client', ecosystem: 'pypi').versions.create!(number: '1')
+    rows = [
+      [version, 'PyPI', 'uvicorn[standard]'], [mirror, 'pypi', 'uvicorn[standard]'],
+      [version, 'npm', 'uvicorn[standard]'], [version, 'pypi', 'uvicorn[broken'],
+      [version, 'pypi', 'uvicorn[standard]==1'], [version, 'pypi', 'uvicorn'],
+      [version, 'pypi', 'uvicorn[other]']
+    ].map do |owner, ecosystem, name|
+      owner.dependencies.create!(ecosystem: ecosystem, package_name: name, requirements: '*')
+    end
+    ids = rows.map(&:id)
+    assert_equal({ matched: 2, updated: 0 }, PypiExtraLinks.backfill(ids))
+    assert_empty Dependency.where(id: ids).with_package
+    rows.last.update_column(:package_id, version.package_id)
+    assert_equal({ matched: 1, updated: 1 }, PypiExtraLinks.backfill(ids, apply: true))
+    assert_equal [@target.id, nil, nil, nil, nil, nil, version.package_id], rows.map { |row| row.reload.package_id }
+    assert_equal 'uvicorn[standard]', rows.first.package_name
+    assert_equal({ matched: 0, updated: 0 }, PypiExtraLinks.backfill(ids, apply: true))
+  end
+
+  test 'normalized matches must be unique unless the distribution spelling is exact' do
+    target = @registry.packages.create!(ecosystem: 'pypi', name: 'Foo_Bar', metadata: { normalized_name: 'foo-bar' })
+    version = @target.versions.create!(number: '1')
+    dep = version.dependencies.create!(ecosystem: 'pypi', package_name: 'Foo.Bar[http2]', requirements: '*')
+    assert_equal target.id, dep.find_package_id
+    @registry.packages.create!(ecosystem: 'pypi', name: 'Foo-Bar', metadata: { normalized_name: 'foo-bar' })
+    assert_nil dep.find_package_id
+    dep.update!(package_name: 'Foo_Bar[http2]')
+    assert_equal target.id, dep.find_package_id
+  end
+end

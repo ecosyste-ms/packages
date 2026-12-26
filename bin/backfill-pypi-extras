@@ -1,0 +1,18 @@
+#!/usr/bin/env ruby
+# Pipe the IDs from lib/dependents/pypi_extra_ids.sql into this command.
+abort "usage: bin/backfill-pypi-extras [--apply] < ids.tsv" unless [[], ["--apply"]].include?(ARGV) && !STDIN.tty?
+
+require_relative "../config/environment"
+
+STDOUT.sync = true
+apply = ARGV == ["--apply"]
+ids = STDIN.each_line.lazy.map { |line| Integer(line.strip, 10) }
+processed = matched = updated = 0
+ids.each_slice(500) do |batch|
+  result = PypiExtraLinks.backfill(batch, apply: apply)
+  processed += batch.size
+  matched += result.fetch(:matched)
+  updated += result.fetch(:updated)
+  puts({apply: apply, processed: processed, matched: matched, updated: updated, last_id: batch.last}.to_json)
+  sleep 0.1 if apply
+end

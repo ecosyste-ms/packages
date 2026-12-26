@@ -487,7 +487,9 @@ class Registry < ApplicationRecord
           end
         end
 
-        all_deps.flatten.each_slice(100) do |s|
+        all_deps.flatten!
+        PypiExtraLinks.assign(id, all_deps) if ecosystem_instance.is_a?(Ecosystem::Pypi)
+        all_deps.each_slice(100) do |s|
           # TODO upsert dependencies instead
           Dependency.insert_all(s)
         end
