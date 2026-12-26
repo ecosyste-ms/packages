@@ -627,6 +627,9 @@ class LuarocksTest < ActiveSupport::TestCase
     metadata = @registry.reload.metadata
     assert_equal ["luarocks"], metadata.keys
     assert_equal %w[after revision], metadata["luarocks"].keys.sort
+    other = Registry.create!(name: "rocks.example.org", url: "https://rocks.example.org", ecosystem: "luarocks").ecosystem_instance
+    assert_empty other.pending_versions("demo")
+    refute REDIS.exists?(other.pending_names_key)
   end
 
   test "a poll after Redis is emptied finds the missing versions again" do
