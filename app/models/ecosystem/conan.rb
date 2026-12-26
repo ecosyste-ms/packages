@@ -101,12 +101,23 @@ module Ecosystem
         homepage: parsed[:homepage],
         licenses: licenses,
         keywords_array: keywords,
-        repository_url: repo_fallback(parsed[:url], parsed[:homepage]),
+        repository_url: upstream_repository_url(parsed),
         versions: pkg_metadata["versions"],
         metadata: {
           folder: pkg_metadata["folder"]
         }.compact
       }
+    end
+
+    # The conanfile `url` is the recipe index, not the packaged project.
+    def upstream_repository_url(parsed)
+      url = parsed[:url] unless recipe_index_url?(parsed[:url])
+      homepage = parsed[:homepage] unless recipe_index_url?(parsed[:homepage])
+      repo_fallback(url, homepage)
+    end
+
+    def recipe_index_url?(url)
+      url.to_s.match?(%r{github\.com/conan-io/conan-center-index(?:\.git)?(?:[/?#]|\z)}i)
     end
 
     def versions_metadata(pkg_metadata, _existing_version_numbers = [])

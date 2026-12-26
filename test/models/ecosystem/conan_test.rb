@@ -81,9 +81,52 @@ class ConanTest < ActiveSupport::TestCase
     assert_equal package_metadata[:name], 'zlib'
     assert_equal package_metadata[:description], 'A Massively Spiffy Yet Delicately Unobtrusive Compression Library (Also Free, Not to Mention Unencumbered by Patents)'
     assert_equal package_metadata[:homepage], 'https://zlib.net'
+    assert_equal '', package_metadata[:repository_url]
     assert_equal package_metadata[:licenses], 'Zlib'
     assert_equal package_metadata[:versions], ['1.3.1']
     assert_includes package_metadata[:keywords_array], 'compression'
+  end
+
+  test 'repository_url ignores the recipe index and uses the homepage repository' do
+    conanfile = <<~PYTHON
+      class FmtConan(ConanFile):
+          name = "fmt"
+          url = "https://github.com/conan-io/conan-center-index"
+          homepage = "https://github.com/fmtlib/fmt"
+    PYTHON
+    metadata = @ecosystem.map_package_metadata(
+      { 'name' => 'fmt', 'versions' => ['11.0.2'], 'folder' => 'all', 'conanfile' => conanfile, 'api_info' => nil }
+    )
+
+    assert_equal 'https://github.com/fmtlib/fmt', metadata[:repository_url]
+  end
+
+  test 'repository_url keeps a non-central url and drops a central homepage' do
+    conanfile = <<~PYTHON
+      class ExampleConan(ConanFile):
+          name = "example"
+          url = "https://github.com/example/example"
+          homepage = "https://github.com/conan-io/conan-center-index/tree/master/recipes/example"
+    PYTHON
+    metadata = @ecosystem.map_package_metadata(
+      { 'name' => 'example', 'versions' => ['1.0.0'], 'folder' => 'all', 'conanfile' => conanfile, 'api_info' => nil }
+    )
+
+    assert_equal 'https://github.com/example/example', metadata[:repository_url]
+  end
+
+  test 'repository_url is empty when only the recipe index is linked' do
+    conanfile = <<~PYTHON
+      class ExampleConan(ConanFile):
+          name = "example"
+          url = "https://github.com/conan-io/conan-center-index.git"
+          homepage = "https://example.com"
+    PYTHON
+    metadata = @ecosystem.map_package_metadata(
+      { 'name' => 'example', 'versions' => ['1.0.0'], 'folder' => 'all', 'conanfile' => conanfile, 'api_info' => nil }
+    )
+
+    assert_equal '', metadata[:repository_url]
   end
 
   test 'worker sync persists array licenses and labels' do
