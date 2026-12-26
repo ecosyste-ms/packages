@@ -103,7 +103,9 @@ class VersionTest < ActiveSupport::TestCase
   test 'classifies stable versions using package ecosystem rules' do
     cases = [
       { ecosystem: 'pypi', stable: '1.0.post1', prerelease: '1.0rc1' },
-      { ecosystem: 'maven', stable: '1.0-sp1', prerelease: '1.0-rc1' }
+      { ecosystem: 'maven', stable: '1.0-sp1', prerelease: '1.0-rc1' },
+      { ecosystem: 'opam', stable: '1.0+10', prerelease: '2.0~snapshot' },
+      { ecosystem: 'luarocks', stable: '1.0-42', prerelease: '1.0rc1-1' }
     ]
 
     cases.each do |version_case|
@@ -114,6 +116,10 @@ class VersionTest < ActiveSupport::TestCase
       assert package.versions.build(number: version_case.fetch(:stable)).stable?, ecosystem
       refute package.versions.build(number: version_case.fetch(:prerelease)).stable?, ecosystem
     end
+
+    invalid = @package.versions.build(number: 'rolling')
+    refute invalid.prerelease?
+    refute invalid.stable?
   end
 
   test 'sorts Bazel module versions by Bazel precedence' do

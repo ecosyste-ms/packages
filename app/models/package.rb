@@ -558,6 +558,8 @@ class Package < ApplicationRecord
   end
 
   def update_versions
+    return registry.sync_package(name, force: true) if self.ecosystem == 'luarocks'
+
     ecosystem = registry.ecosystem_instance
     package_metadata = ecosystem.package_metadata(name)
     return ecosystem.handle_missing_package(name) unless package_metadata

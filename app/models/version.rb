@@ -182,6 +182,7 @@ class Version < ApplicationRecord
   end
 
   def <=>(other)
+    return Ecosystem::Luarocks.compare_versions(other.number, number) if package&.ecosystem == 'luarocks'
     if package&.ecosystem == 'opam'
       return Ecosystem::Opam.compare_versions(other.number, number)
     end
@@ -299,11 +300,13 @@ class Version < ApplicationRecord
   end
 
   def stable?
+    return !prerelease? if package&.ecosystem == 'luarocks'
     return !prerelease? if package&.ecosystem == 'opam'
     valid_number? && !prerelease?
   end
 
   def prerelease?
+    return Ecosystem::Luarocks.prerelease?(number) if package&.ecosystem == 'luarocks'
     return number.include?('~') if package&.ecosystem == 'opam'
     Vers.prerelease?(number, version_scheme)
   end
