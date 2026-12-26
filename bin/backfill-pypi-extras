@@ -2,13 +2,16 @@
 # Pipe the IDs from lib/dependents/pypi_extra_ids.sql into this command.
 mirror = ARGV.delete("--mirror")
 abort "usage: bin/backfill-pypi-extras [--mirror] [--apply]" unless [[], ["--apply"]].include?(ARGV) && (mirror || !STDIN.tty?)
+if mirror && ENV["PYPI_REPAIR_CLICKHOUSE_USER"].to_s.strip.empty?
+  puts "Skipping PyPI extras repair because PYPI_REPAIR_CLICKHOUSE_USER is unset"
+  exit 0
+end
 
 require_relative "../config/environment"
 
 STDOUT.sync = true
 apply = ARGV == ["--apply"]
-input = mirror ? PypiExtraLinks.mirror_ids : STDIN
-ids = input.each_line.lazy.map { |line| Integer(line.strip, 10) }
+ids = mirror ? PypiExtraLinks.mirror_ids : STDIN.each_line.lazy.map { |line| Integer(line.strip, 10) }
 processed = matched = updated = 0
 ids.each_slice(500) do |batch|
   result = PypiExtraLinks.backfill(batch, apply: apply)

@@ -1,4 +1,5 @@
 require 'test_helper'
+require 'open3'
 
 class PypiExtraLinksTest < ActionDispatch::IntegrationTest
   setup do
@@ -49,18 +50,55 @@ class PypiExtraLinksTest < ActionDispatch::IntegrationTest
     client = @registry.packages.create!(name: 'client', ecosystem: 'pypi')
     dep = client.versions.create!(number: '1').dependencies.create!(ecosystem: 'pypi', package_name: 'Foo.Bar[test]', requirements: '*')
     assert_nil dep.find_package_id
-    assert_equal 0, PypiExtraLinks.backfill([dep.id], apply: true)[:updated]
+    assert_no_queries_match(/FOR UPDATE/) do
+      assert_equal 0, PypiExtraLinks.backfill([dep.id], apply: true)[:updated]
+    end
 
     target = @registry.packages.create!(name: 'foo_bar', ecosystem: 'pypi', metadata: { normalized_name: 'foo-bar' })
     ENV.stubs(:fetch).with('CLICKHOUSE_URL').returns('http://mirror.test')
     ENV.stubs(:fetch).with('PYPI_REPAIR_CLICKHOUSE_USER').returns('reader')
     ENV.stubs(:fetch).with('PYPI_REPAIR_CLICKHOUSE_PASSWORD').returns('secret')
-    stub_request(:post, %r{http://mirror.test/}).with(body: /peerdb\.dependencies FINAL/, basic_auth: ['reader', 'secret'])
+    stub_request(:post, %r{http://mirror.test/}).with(body: /SELECT max\(id\)/).to_return(body: "260000003\n")
+    stub_request(:post, %r{http://mirror.test/}).with(body: /id BETWEEN 1 AND 260000000 ORDER BY id/, basic_auth: ['reader', 'secret'])
       .to_return(body: "#{dep.id}\n")
-    ids = PypiExtraLinks.mirror_ids.each_line.map(&:to_i)
+    stub_request(:post, %r{http://mirror.test/}).with(body: /id BETWEEN 260000001 AND 260000003 ORDER BY id/)
+      .to_return(body: "260000001\n260000003\n")
+    ids = PypiExtraLinks.mirror_ids.to_a
+    assert_equal [dep.id, 260000001, 260000003], ids
     assert_equal 1, PypiExtraLinks.backfill(ids, apply: true)[:updated]
     assert_equal target.id, dep.reload.package_id
     assert_equal 0, PypiExtraLinks.backfill(ids, apply: true)[:updated]
+  end
+
+  test 'the scheduled command skips an unconfigured mirror without a shell' do
+    command = JSON.parse(Rails.root.join('app.json').read).fetch('cron')
+                  .find { |job| job['command'].include?('bin/backfill-pypi-extras') }.fetch('command')
+    output, status = Open3.capture2e({ 'PYPI_REPAIR_CLICKHOUSE_USER' => nil }, *command.split)
+    assert status.success?, output
+    assert_includes output, 'Skipping PyPI extras repair'
+  end
+
+  test 'repair rejects invalid mirror IDs before applying a partial batch' do
+    PypiExtraLinks.stubs(:mirror_query).with('SELECT max(id) FROM peerdb.dependencies').returns(3)
+    PypiExtraLinks.stubs(:mirror_query).with(regexp_matches(/BETWEEN 1 AND 3/)).yields(StringIO.new("1\ninvalid\n3\n"))
+    assert_raises(ArgumentError) do
+      PypiExtraLinks.mirror_ids.each_slice(500) { flunk 'unexpected batch' }
+    end
+  end
+
+  test 'repair rechecks the declaration when locking a candidate' do
+    version = @registry.packages.create!(name: 'client', ecosystem: 'pypi').versions.create!(number: '1')
+    dep = version.dependencies.create!(ecosystem: 'pypi', package_name: 'uvicorn[standard]', requirements: '*')
+    change = lambda do |*args|
+      next unless args.last[:sql].match?(/SELECT .* FROM "packages"/)
+      dep.update_column(:package_name, 'missing[test]')
+    end
+    ActiveSupport::Notifications.subscribed(change, 'sql.active_record') do
+      assert_queries_match(/FOR UPDATE OF dependencies/, count: 1) do
+        assert_equal 0, PypiExtraLinks.backfill([dep.id], apply: true)[:updated]
+      end
+    end
+    assert_nil dep.reload.package_id
   end
 
   test 'backfill previews, rechecks and applies only unlinked extras in the owning registry' do

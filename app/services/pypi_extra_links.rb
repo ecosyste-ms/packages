@@ -42,41 +42,64 @@ class PypiExtraLinks
   end
 
   def self.mirror_ids
+    return enum_for(__method__) unless block_given?
+
+    high = mirror_query("SELECT max(id) FROM peerdb.dependencies") { |file| Integer(file.read.strip, 10) }
+    query = Rails.root.join("lib/dependents/pypi_extra_ids.sql").read
+    range_size = 260_000_000
+    1.step(high, range_size) do |first|
+      last = [first + range_size - 1, high].min
+      mirror_query("#{query} AND id BETWEEN #{first} AND #{last} ORDER BY id") do |file|
+        file.each_line { |line| yield Integer(line.strip, 10) }
+      end
+    end
+  end
+
+  def self.mirror_query(sql)
     uri = URI(ENV.fetch("CLICKHOUSE_URL"))
     uri.query = URI.encode_www_form(readonly: 1, wait_end_of_query: 1)
     request = Net::HTTP::Post.new(uri)
     request.basic_auth(ENV.fetch("PYPI_REPAIR_CLICKHOUSE_USER"), ENV.fetch("PYPI_REPAIR_CLICKHOUSE_PASSWORD"))
-    request.body = Rails.root.join("lib/dependents/pypi_extra_ids.sql").read
+    request.body = "#{sql} FORMAT TSV"
     # Finish the mirror read before throttling PostgreSQL writes.
-    ids = Tempfile.create("pypi-extra-ids", anonymous: true)
-    Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: 5, read_timeout: 600) do |http|
-      http.request(request) do |response|
-        response.value
-        response.read_body { |chunk| ids.write(chunk) }
+    Tempfile.create("pypi-extra-ids", anonymous: true) do |ids|
+      Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: 5, read_timeout: 600) do |http|
+        http.request(request) do |response|
+          response.value
+          response.read_body { |chunk| ids.write(chunk) }
+        end
       end
+      ids.rewind
+      yield ids
     end
-    ids.rewind
-    ids
   end
 
-  def self.backfill(ids, apply: false)
+  def self.matches(ids, lock: false)
     # The mirror supplies candidate IDs only. Recheck ownership and names in PostgreSQL.
     scope = Dependency.without_package.where(id: ids).joins(version: { package: :registry })
                       .where("lower(dependencies.ecosystem) = 'pypi' AND lower(registries.ecosystem) = 'pypi'")
                       .order('dependencies.id')
-    Dependency.transaction do
-      scope = scope.lock('FOR UPDATE OF dependencies') if apply
-      rows = scope.pluck('dependencies.id', 'dependencies.package_name', 'versions.package_id', 'packages.registry_id')
-      links = {}
-      rows.group_by(&:last).each do |registry_id, group|
-        targets = resolve(registry_id, group.map(&:second))
-        group.each do |id, name, source_id, _|
-          target = targets[name]
-          links[id] = target if target && target != source_id
-        end
+    scope = scope.lock('FOR UPDATE OF dependencies') if lock
+    rows = scope.pluck('dependencies.id', 'dependencies.package_name', 'versions.package_id', 'packages.registry_id')
+    links = {}
+    rows.group_by(&:last).each do |registry_id, group|
+      targets = resolve(registry_id, group.map(&:second))
+      group.each do |id, name, source_id, _|
+        target = targets[name]
+        links[id] = target if target && target != source_id
       end
+    end
+    links
+  end
+
+  def self.backfill(ids, apply: false)
+    candidates = matches(ids)
+    return { matched: candidates.size, updated: 0 } unless apply && candidates.any?
+
+    Dependency.transaction do
+      links = matches(candidates.keys, lock: true).select { |id, target| candidates[id] == target }
       updated = 0
-      if apply && links.any?
+      if links.any?
         cases = links.map { |id, target| "WHEN #{Integer(id)} THEN #{Integer(target)}" }.join(' ')
         updated = Dependency.without_package.where(id: links.keys).update_all("package_id = CASE id #{cases} END")
       end

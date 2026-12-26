@@ -1,7 +1,7 @@
 {
   "cron": [
     {
-      "command": "if [ -n \"$PYPI_REPAIR_CLICKHOUSE_USER\" ]; then bundle exec bin/backfill-pypi-extras --mirror --apply; fi",
+      "command": "bundle exec bin/backfill-pypi-extras --mirror --apply",
       "schedule": "20 6 * * 3"
     },
     {
