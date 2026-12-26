@@ -450,7 +450,8 @@ class LuarocksTest < ActiveSupport::TestCase
     valid = file_fixture("luarocks/manifest.json").read
     [
       [304, ""], [200, "{broken"], [200, "[]"], [200, " " * 8.megabytes + valid],
-      [206, valid], [200, '{"repository":{}}'],
+      [206, valid], [200, '{"repository":{}}'], [200, '{"repository":1}'], [200, '{"repository":{"demo":1}}'],
+      [200, '{"repository":{"demo":{},"other":{"1-1":[{"arch":"rockspec"}]}}}'],
       [200, '{"repository":{"../demo":{"1-1":[{"arch":"rockspec"}]}}}'],
       [200, '{"repository":{"demo":{"../1-1":[{"arch":"rockspec"}]}}}'],
       [200, '{"repository":{"demo":{"1-1":[{"arch":"rockspec"},{"arch":3}]}}}'],
@@ -465,6 +466,16 @@ class LuarocksTest < ActiveSupport::TestCase
     SyncPackageWorker.expects(:perform_bulk).returns([])
     assert_raises(RuntimeError) { @registry.sync_recently_updated_packages_async }
     assert_equal metadata, @registry.reload.metadata
+  end
+
+  test "skips entries with an unexpected name or version and imports the others" do
+    release = [{ arch: "rockspec" }]
+    stub_request(:get, "#{@root}/manifest.json").to_return(body: {
+      repository: { "_demo" => { "1-1" => release }, "demo" => { "1-1" => release, "_1-1" => release }, "other" => { "-1" => release } }
+    }.to_json)
+    @registry.sync_recently_updated_packages_async
+    assert_equal ["demo"], SyncPackageWorker.jobs.map { |job| job["args"][1] }
+    assert_equal ["1-1"], @registry.ecosystem_instance.package_index["demo"].keys
   end
 
   test "a cold poll compares saved architectures and preserves unchanged releases" do

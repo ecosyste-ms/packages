@@ -66,21 +66,25 @@ module Ecosystem
 
       document = JSON.parse(response.body)
       index = document["repository"] if document.is_a?(Hash)
-      raise "Invalid LuaRocks manifest" unless index.is_a?(Hash) && index.any?
+      raise "Invalid LuaRocks manifest" unless index.is_a?(Hash)
 
       index.each do |name, versions|
-        raise "Invalid LuaRocks package" unless name.match?(/\A[a-zA-Z0-9][\w.-]{0,254}\z/) && versions.is_a?(Hash) && versions.any?
+        raise "Invalid LuaRocks package" unless versions.is_a?(Hash) && versions.any?
 
         versions.each do |number, artifacts|
-          valid = number.match?(/\A[a-zA-Z0-9@][\w.@-]{0,254}\z/) && artifacts.is_a?(Array) && artifacts.all? do |artifact|
+          valid = artifacts.is_a?(Array) && artifacts.all? do |artifact|
             artifact.is_a?(Hash) && artifact["arch"].is_a?(String) && artifact["arch"].match?(/\A[\w.-]+\z/)
           end
           raise "Invalid LuaRocks release" unless valid && artifacts.any? { |a| a["arch"] == "rockspec" }
 
           versions[number] = artifacts.map { |a| a["arch"] }.uniq.sort
         end
-        index[name] = versions.sort.to_h
+        index[name] = versions.select { |number, _| number.match?(/\A[a-zA-Z0-9@][\w.@-]{0,254}\z/) }.sort.to_h
       end
+      # Skip unexpected names and versions so that the rest can still be imported.
+      index.select! { |name, versions| name.match?(/\A[a-zA-Z0-9][\w.-]{0,254}\z/) && versions.any? }
+      raise "Invalid LuaRocks manifest" if index.empty?
+
       revision = Digest::SHA256.hexdigest(JSON.generate(index.sort))
       data = { index: index, revision: revision, modified: response.headers["Last-Modified"] }
       Rails.cache.write("luarocks/#{revision}", data, expires_in: 1.day)
