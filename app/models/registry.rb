@@ -171,6 +171,10 @@ class Registry < ApplicationRecord
     name
   end
 
+  def homepage_group
+    [ecosystem, metadata&.dig('distro').presence || github.presence || id]
+  end
+
   def to_s
     return name if %w[deb rpm].include?(ecosystem)
     if version.present?
