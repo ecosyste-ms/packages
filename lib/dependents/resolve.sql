@@ -1,9 +1,14 @@
 INSERT INTO rebuild_ranges
-WITH candidates AS (
-    SELECT d.package_id AS linked, d.package_name AS requested, d.kind AS dep_kind,
+WITH '[a-zA-Z0-9]([a-zA-Z0-9._-]*[a-zA-Z0-9])?' AS py_identifier,
+     concat('^', py_identifier, '[[]', py_identifier, '(,', py_identifier, ')*[]]$') AS py_with_extras,
+candidates AS (
+    SELECT d.package_id AS linked, d.kind AS dep_kind,
            s.id AS src, s.registry_id AS registry, ifNull(v.latest, false) AS active,
            lowerUTF8(d.ecosystem) = s.eco AS same_ecosystem,
-           multiIf(s.eco = 'pypi', replaceRegexpAll(lowerUTF8(d.package_name), '[-_.]+', '-'),
+           -- PyPI extras select features of the same distribution.
+           if(s.eco = 'pypi' AND match(d.package_name, py_with_extras),
+              substringIndex(d.package_name, '[', 1), d.package_name) AS requested,
+           multiIf(s.eco = 'pypi', replaceRegexpAll(lowerUTF8(requested), '[-_.]+', '-'),
                    s.eco = 'cocoapods', arrayElement(splitByChar('/', ifNull(d.package_name, '')), 1),
                    s.eco = 'swiftpm' AND match(d.package_name, '(?i)^github[.]com/[^/]+/[^/]+$'), lowerUTF8(d.package_name),
                    '') AS canonical
