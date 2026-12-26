@@ -114,9 +114,11 @@ module Ecosystem
       data = snapshot(previous)
       @index = data[:index]
       @revision = data[:revision]
-      return [] if @cursor["revision"] == @revision
+      # Every poll saves the pending names. If they are gone, compare with the saved versions to find lost work.
+      intact = REDIS.exists?(pending_names_key)
+      return [] if intact && @cursor["revision"] == @revision
 
-      before = previous ? previous[:index] : stored_index
+      before = intact && previous ? previous[:index] : stored_index
       (before.keys | @index.keys).select { |name| before[name] != @index[name] }
     end
 
@@ -140,10 +142,13 @@ module Ecosystem
 
         # Rotate independently of last_synced_at, which status checks also update.
         refresh = @registry.packages.active.where("name > ?", state["after"].to_s).order(:name).limit(3).pluck(:name)
-        remaining = unfinished.slice(*@index.keys)
-        names = changed | Array(state["pending"]) | remaining.keys | refresh
-        next_state = { "revision" => @revision, "after" => refresh.last, "pending" => enqueue(names, period) }
-        @registry.update!(metadata: @registry.metadata.to_h.merge("luarocks" => next_state, "luarocks_pending" => remaining))
+        unfinished = REDIS.hkeys(pending_versions_key)
+        delisted = unfinished - @index.keys
+        REDIS.hdel(pending_versions_key, delisted) if delisted.any?
+        names = changed | JSON.parse(REDIS.get(pending_names_key) || "[]") | unfinished | refresh
+        REDIS.set(pending_names_key, enqueue(names, period).to_json)
+        next_state = { "revision" => @revision, "after" => refresh.last }
+        @registry.update!(metadata: @registry.metadata.to_h.merge("luarocks" => next_state))
       end
     end
 
@@ -163,8 +168,16 @@ module Ecosystem
       names.zip(ids).filter_map { |name, id| name unless id }
     end
 
-    def unfinished
-      @registry.metadata.to_h.fetch("luarocks_pending", {})
+    def pending_names_key
+      "luarocks:pending_names:#{@registry.id}"
+    end
+
+    def pending_versions_key
+      "luarocks:pending_versions:#{@registry.id}"
+    end
+
+    def pending_versions(name)
+      JSON.parse(REDIS.hget(pending_versions_key, name) || "[]")
     end
 
     def with_index_lock
@@ -208,11 +221,11 @@ module Ecosystem
     end
 
     def record_remaining(name, numbers)
-      return if unfinished[name] == numbers.presence
-
-      pending = unfinished.except(name)
-      pending[name] = numbers if numbers.any?
-      @registry.update!(metadata: @registry.metadata.to_h.merge("luarocks_pending" => pending))
+      if numbers.any?
+        REDIS.hset(pending_versions_key, name, numbers.to_json)
+      else
+        REDIS.hdel(pending_versions_key, name)
+      end
     end
 
     def after_package_sync(&block)
@@ -225,7 +238,7 @@ module Ecosystem
 
       package = @registry.packages.find_by(name: name)
       stored = package ? package.versions.active.pluck(:number, Arel.sql("metadata->'architectures'")).to_h.slice(*entries.keys) : {}
-      pending = Array(unfinished[name]) & entries.keys
+      pending = pending_versions(name) & entries.keys
       changes = entries.keys.select { |number| stored[number] != entries[number] }
       numbers = (changes - pending).sort { |a, b| self.class.compare_versions(b, a) } + pending
       numbers = entries.keys.sort { |a, b| self.class.compare_versions(b, a) } if numbers.empty?

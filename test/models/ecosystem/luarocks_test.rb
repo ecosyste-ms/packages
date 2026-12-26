@@ -10,6 +10,8 @@ class LuarocksTest < ActiveSupport::TestCase
     SyncPackageWorker.clear
   end
 
+  teardown { REDIS.del(@ecosystem.pending_names_key, @ecosystem.pending_versions_key) }
+
   def manifest(*versions)
     entries = versions.index_with { [{ arch: "rockspec" }] }
     stub_request(:get, "#{@root}/manifest.json").to_return(body: { repository: { "demo" => entries } }.to_json)
@@ -37,7 +39,6 @@ class LuarocksTest < ActiveSupport::TestCase
     assert_equal "https://github.com/lunarmodules/luasocket", package.repository_url
     assert_equal package.repository_url, package.homepage
     assert_nil package.downloads
-    refute @registry.reload.metadata.to_h.key?("luarocks_pending")
     assert_equal "#{@root}/search?q=luasocket", package.registry_url
     assert_equal "luarocks install luasocket", package.install_command
     version = package.versions.sole
@@ -476,21 +477,59 @@ class LuarocksTest < ActiveSupport::TestCase
     assert_equal 2, package.versions.active.count
   end
 
-  test "a concurrent poll cannot erase pending work even when the manifest is unchanged" do
+  test "a concurrent poll cannot erase pending work when the manifest is unchanged" do
     manifest("1-1")
-    SyncPackageWorker.expects(:perform_bulk).twice.returns([nil], ["accepted"])
+    SyncPackageWorker.expects(:perform_bulk).with([[@registry.id, "demo", true]]).times(3).returns([nil], [nil], ["accepted"])
     @registry.sync_recently_updated_packages_async
-    stale = Registry.find(@registry.id)
-    poll = -> { @registry.sync_recently_updated_packages_async }
-    stale.define_singleton_method(:with_lock) do |*args, &block|
-      callback, poll = poll, nil
-      callback&.call
-      super(*args, &block)
+    during_next_lock(stale = Registry.find(@registry.id)) { @registry.sync_recently_updated_packages_async }
+    stale.sync_recently_updated_packages_async
+    @registry.sync_recently_updated_packages_async
+  end
+
+  test "a concurrent poll cannot restore an older manifest" do
+    manifest("1-1")
+    during_next_lock(stale = Registry.find(@registry.id)) do
+      manifest("2-1")
+      @registry.sync_recently_updated_packages_async
     end
 
     assert_raises(Registry::ConcurrentPackageSync) { stale.sync_recently_updated_packages_async }
-    assert_nil poll
+    assert_equal ["2-1"], Registry.find(@registry.id).ecosystem_instance.package_index["demo"].keys
+  end
+
+  def during_next_lock(registry, &callback)
+    registry.define_singleton_method(:with_lock) do |*args, &block|
+      pending, callback = callback, nil
+      pending&.call
+      super(*args, &block)
+    end
+  end
+
+  test "keeps pending work out of the public registry metadata" do
+    manifest("1-1", "2-1")
+    rockspec("2-1", "")
+    stub_request(:get, "#{@root}/demo-1-1.rockspec").to_return(status: 503)
+    SyncPackageWorker.stubs(:perform_bulk).returns([nil])
     @registry.sync_recently_updated_packages_async
+    @registry.sync_package("demo")
+    @registry.sync_recently_updated_packages_async
+
+    metadata = @registry.reload.metadata
+    assert_equal ["luarocks"], metadata.keys
+    assert_equal %w[after revision], metadata["luarocks"].keys.sort
+  end
+
+  test "a poll after Redis is emptied finds the missing versions again" do
+    manifest("1-1", "2-1")
+    rockspec("2-1", "")
+    stub_request(:get, "#{@root}/demo-1-1.rockspec").to_return(status: 503)
+    @registry.sync_recently_updated_packages_async
+    @registry.sync_package("demo")
+    REDIS.del(@ecosystem.pending_names_key, @ecosystem.pending_versions_key)
+
+    assert_equal ["demo"], @ecosystem.recently_updated_package_names
+    @registry.sync_recently_updated_packages_async
+    assert_empty @ecosystem.recently_updated_package_names
   end
 
   test "respects rates lower than one job per period" do
@@ -518,7 +557,7 @@ class LuarocksTest < ActiveSupport::TestCase
     assert_equal [@registry.id, "demo", true], SyncPackageWorker.jobs.sole["args"]
     rockspec("1-1", "test_dependencies = { 'busted' }")
     assert_equal "test", @registry.sync_package("demo").versions.sole.dependencies.sole.kind
-    assert_empty @registry.reload.metadata.fetch("luarocks_pending")
+    assert_empty @ecosystem.pending_versions("demo")
   end
 
   test "a failed first read cannot requeue work another worker has completed" do
@@ -533,7 +572,7 @@ class LuarocksTest < ActiveSupport::TestCase
     end
     refute stale.sync_package("demo")
     assert_equal 1, @registry.packages.sole.versions.active.count
-    assert_empty @registry.reload.metadata.fetch("luarocks_pending")
+    assert_empty @ecosystem.pending_versions("demo")
   end
 
   test "a failed import is no longer retried when the package leaves the root" do
