@@ -259,7 +259,7 @@ module Ecosystem
     end
 
     def self.prerelease?(number)
-      number.scan(/[a-zA-Z]+/).any? { |tag| DELTAS.fetch(tag, 0).negative? }
+      number.scan(/[a-zA-Z]+/).any? { |tag| DELTAS.key?(tag) }
     end
 
     def rockspec(name, number)

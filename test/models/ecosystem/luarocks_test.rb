@@ -60,7 +60,7 @@ class LuarocksTest < ActiveSupport::TestCase
   end
 
   test "uses numeric version components, prerelease suffixes and rockspec revisions" do
-    numbers = %w[2.1.0.9-1 2.1.0.10-1 2.1.0.10-10 2.1.0.10-2 2.1.0.10rc1-1 2.1.0.10alpha2-1 3.0rc1-1]
+    numbers = %w[1.0-1 2.1.0.9-1 2.1.0.10-1 2.1.0.10-10 2.1.0.10-2 2.1.0.10rc1-1 2.1.0.10alpha2-1 3.0rc1-1 cvs-1 scm-1 dev-1]
     manifest(*numbers)
     numbers.each { |number| rockspec(number, "description = { summary = '#{number}' }") }
     package = @registry.sync_package("demo")
@@ -68,12 +68,21 @@ class LuarocksTest < ActiveSupport::TestCase
     assert_equal "2.1.0.10-10", package.description
     assert_equal package.description, package.latest_release_number
     assert_equal package.description, package.latest_version_from(package.versions.reverse).number
-    assert_equal %w[3.0rc1-1 2.1.0.10-10 2.1.0.10-2 2.1.0.10-1 2.1.0.10rc1-1 2.1.0.10alpha2-1 2.1.0.9-1], package.versions.sort.map(&:number)
+    assert_equal %w[dev-1 scm-1 cvs-1 3.0rc1-1 2.1.0.10-10 2.1.0.10-2 2.1.0.10-1 2.1.0.10rc1-1 2.1.0.10alpha2-1 2.1.0.9-1 1.0-1], package.versions.sort.map(&:number)
     assert package.latest_version.stable?
     assert package.versions.find_by!(number: "2.1.0.10rc1-1").prerelease?
     assert_operator Ecosystem::Luarocks.compare_versions("1.0rc-1", "1.0-1"), :<, 0
     assert_operator Ecosystem::Luarocks.compare_versions("1.0rc1.2-1", "1.0rc1-1"), :>, 0
     assert_operator Ecosystem::Luarocks.compare_versions("1.0.0-1", "1.0-1"), :>, 0
+  end
+
+  test "falls back to a development version when nothing else is published" do
+    manifest("scm-1", "dev-1")
+    %w[scm-1 dev-1].each { |number| rockspec(number, "description = { summary = '#{number}' }") }
+    package = @registry.sync_package("demo")
+
+    assert_equal "dev-1", package.description
+    assert_equal "dev-1", package.latest_release_number
   end
 
   test "keeps root spelling and does not promote placeholders over a published version" do
