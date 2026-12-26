@@ -8,7 +8,7 @@ module LicenseNormalization
 
   # Common registry license names that Spdx.find fuzzy matches to the wrong license (e.g. "ASF 2.0" to MulanPSL-2.0)
   LICENSE_NAME_PATTERNS = {
-    /\A(asf|asl|al)[\s-]?v?2(\.0)?\z/ => "Apache-2.0",
+    /\A(apache|asf|asl|al)[\s-]?v?2(\.0)?\z/ => "Apache-2.0",
     /\A(eclipse distribution license|edl)\b.*(?<![\d.])1\.0\z/ => "BSD-3-Clause",
     /\Agpl ?v?2 with cpe\z/ => "GPL-2.0-with-classpath-exception"
   }.freeze
@@ -135,10 +135,13 @@ module LicenseNormalization
     end
 
     def find_spdx_license(name)
-      LICENSE_NAME_PATTERNS.each { |pattern, id| return Spdx.find(id) if name.match?(pattern) }
+      # The word "license" keeps "Apache 2.0 License" and "BSD 3-Clause License" from matching their ids below
+      short_name = name.sub(/\s+licen[sc]e\z/, "")
+
+      LICENSE_NAME_PATTERNS.each { |pattern, id| return Spdx.find(id) if short_name.match?(pattern) }
 
       # "EPL 2.0" or "Apache 2.0" are exact SPDX ids once the space is a hyphen, so skip the fuzzy match
-      hyphenated = name.sub(/\s+v?(?=\d)/, "-")
+      hyphenated = short_name.sub(/\s+v?(?=\d)/, "-")
       (hyphenated != name && Spdx.lookup(hyphenated)) || Spdx.find(name)
     end
 

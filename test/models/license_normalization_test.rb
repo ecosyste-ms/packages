@@ -18,6 +18,21 @@ class LicenseNormalizationTest < ActiveSupport::TestCase
     assert_equal ['Apache-2.0'], LicenseNormalization.normalize('ASF 2.0')
   end
 
+  test 'normalize keeps the version of a name that ends in license' do
+    {
+      'Apache 2.0 License' => 'Apache-2.0',
+      'Apache 2.0 Licence' => 'Apache-2.0',
+      'Apache2.0' => 'Apache-2.0',
+      'ASF 2.0 License' => 'Apache-2.0',
+      'BSD 3-Clause License' => 'BSD-3-Clause',
+      'BSD 2-Clause License' => 'BSD-2-Clause',
+      'MIT License' => 'MIT'
+    }.each do |licenses, id|
+      assert_equal [id], LicenseNormalization.normalize(licenses), licenses
+      assert_equal id, LicenseNormalization.expression(licenses), licenses
+    end
+  end
+
   test 'normalize returns a copy that callers can change' do
     first = LicenseNormalization.normalize('MIT')
     first << 'Apache-2.0'
