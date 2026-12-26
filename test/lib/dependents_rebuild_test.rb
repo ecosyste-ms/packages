@@ -45,11 +45,13 @@ class DependentsRebuildTest < ActiveSupport::TestCase
   test "PyPI extras resolve to the distribution once per dependent package" do
     fixture = setup_sql + <<~SQL
       INSERT INTO snapshot.packages (id,registry_id,name) VALUES (8,1,'uvicorn'),(9,1,'other-client');
-      INSERT INTO snapshot.versions VALUES (21,9,true,0);
+      INSERT INTO snapshot.versions VALUES (21,9,true,0),(22,8,true,0);
       INSERT INTO snapshot.dependencies VALUES
         (6,10,NULL,'uvicorn[standard]','pypi','runtime',0,0),
         (7,10,NULL,'Uvicorn[standard,test]','PyPI','dev',0,0),
         (8,21,NULL,'uvicorn[broken','pypi','runtime',0,0),
+        (12,22,NULL,'Uvicorn[all]','pypi','runtime',0,0),
+        (13,22,8,'uvicorn[test]','pypi','dev',0,0),
         (11,21,NULL,'foo.bar[http2]','pypi','runtime',0,0);
     SQL
     query = <<~SQL
@@ -120,7 +122,7 @@ class DependentsRebuildTest < ActiveSupport::TestCase
            directory.join("rebuild.sql").read, query].join("\n")
     output, errors, status = Dir.mktmpdir do |path|
       Open3.capture3(ENV.fetch("CLICKHOUSE_BIN"), "local", "--path=#{path}", "--multiquery",
-        "--param_snapshot=snapshot", "--param_low=1", "--param_high=11", stdin_data: sql)
+        "--param_snapshot=snapshot", "--param_low=1", "--param_high=13", stdin_data: sql)
     end
     assert status.success?, errors
     output.lines.map(&:chomp).grep(/\t/)

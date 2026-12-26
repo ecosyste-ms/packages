@@ -12,14 +12,15 @@ class PypiExtraLinksTest < ActionDispatch::IntegrationTest
     stub_request(:get, 'https://pypistats.org/api/packages/client/recent')
       .to_return(body: { data: { last_month: 100 } }.to_json)
     requirements = [
-      'Uvicorn[standard, test]>=0.29; python_version >= "3.9"', 'uvicorn[standard]', 'other'
+      'Uvicorn[standard, test]>=0.29; python_version >= "3.9"', 'uvicorn[standard]', 'other', 'Client[all]'
     ]
     stub_request(:get, 'https://pypi.org/pypi/client/1.0/json')
       .to_return(body: { info: { requires_dist: requirements } }.to_json)
     @registry.stubs(:sync_maintainers)
     client = @registry.sync_package('client', force: true)
     version = client.versions.find_by!(number: '1.0')
-    assert_equal [@target.id, @target.id, nil], version.dependencies.order(:id).pluck(:package_id)
+    assert_equal [@target.id, @target.id, nil, nil], version.dependencies.order(:id).pluck(:package_id)
+    assert_empty client.dependent_packages
     assert_equal [client.id], @target.dependent_packages.pluck(:id)
     assert_equal @target.id, version.dependencies.find_by!(package_name: 'uvicorn[standard]').find_package_id
 
@@ -30,6 +31,36 @@ class PypiExtraLinksTest < ActionDispatch::IntegrationTest
     assert_equal '>=0.29', row.fetch('requirements')
     assert_equal 'python_version >= "3.9"', row.fetch('kind')
     assert_equal true, row.fetch('optional')
+  end
+
+  test 'repairs skip self references without skipping the same extras on another package' do
+    client = @registry.packages.create!(name: 'client', ecosystem: 'pypi')
+    dependency, self_reference = [client, @target].map do |source|
+      source.versions.create!(number: '1').dependencies.create!(ecosystem: 'pypi', package_name: 'Uvicorn[all]', requirements: '*')
+    end
+    assert_nil self_reference.find_package_id
+    assert_equal({ matched: 0, updated: 0 }, PypiExtraLinks.backfill([self_reference.id], apply: true))
+    Dependency.update_missing_package_ids(batch_size: 1)
+    assert_nil self_reference.reload.package_id
+    assert_equal @target.id, dependency.reload.package_id
+  end
+
+  test 'periodic repair retries extras when the distribution arrives after its client' do
+    client = @registry.packages.create!(name: 'client', ecosystem: 'pypi')
+    dep = client.versions.create!(number: '1').dependencies.create!(ecosystem: 'pypi', package_name: 'Foo.Bar[test]', requirements: '*')
+    assert_nil dep.find_package_id
+    assert_equal 0, PypiExtraLinks.backfill([dep.id], apply: true)[:updated]
+
+    target = @registry.packages.create!(name: 'foo_bar', ecosystem: 'pypi', metadata: { normalized_name: 'foo-bar' })
+    ENV.stubs(:fetch).with('CLICKHOUSE_URL').returns('http://mirror.test')
+    ENV.stubs(:fetch).with('PYPI_REPAIR_CLICKHOUSE_USER').returns('reader')
+    ENV.stubs(:fetch).with('PYPI_REPAIR_CLICKHOUSE_PASSWORD').returns('secret')
+    stub_request(:post, %r{http://mirror.test/}).with(body: /peerdb\.dependencies FINAL/, basic_auth: ['reader', 'secret'])
+      .to_return(body: "#{dep.id}\n")
+    ids = PypiExtraLinks.mirror_ids.each_line.map(&:to_i)
+    assert_equal 1, PypiExtraLinks.backfill(ids, apply: true)[:updated]
+    assert_equal target.id, dep.reload.package_id
+    assert_equal 0, PypiExtraLinks.backfill(ids, apply: true)[:updated]
   end
 
   test 'backfill previews, rechecks and applies only unlinked extras in the owning registry' do

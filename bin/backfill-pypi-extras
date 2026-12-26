@@ -1,12 +1,14 @@
 #!/usr/bin/env ruby
 # Pipe the IDs from lib/dependents/pypi_extra_ids.sql into this command.
-abort "usage: bin/backfill-pypi-extras [--apply] < ids.tsv" unless [[], ["--apply"]].include?(ARGV) && !STDIN.tty?
+mirror = ARGV.delete("--mirror")
+abort "usage: bin/backfill-pypi-extras [--mirror] [--apply]" unless [[], ["--apply"]].include?(ARGV) && (mirror || !STDIN.tty?)
 
 require_relative "../config/environment"
 
 STDOUT.sync = true
 apply = ARGV == ["--apply"]
-ids = STDIN.each_line.lazy.map { |line| Integer(line.strip, 10) }
+input = mirror ? PypiExtraLinks.mirror_ids : STDIN
+ids = input.each_line.lazy.map { |line| Integer(line.strip, 10) }
 processed = matched = updated = 0
 ids.each_slice(500) do |batch|
   result = PypiExtraLinks.backfill(batch, apply: apply)

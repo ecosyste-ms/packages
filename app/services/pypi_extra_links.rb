@@ -32,12 +32,31 @@ class PypiExtraLinks
     links
   end
 
-  def self.assign(registry_id, rows)
-    links = resolve(registry_id, rows.pluck(:package_name))
+  def self.assign(package, rows)
+    links = resolve(package.registry_id, rows.pluck(:package_name))
+    links.delete_if { |_, id| id == package.id }
     return if links.empty?
 
     # insert_all requires the same keys even for declarations without extras.
     rows.each { |row| row[:package_id] ||= links[row[:package_name]] }
+  end
+
+  def self.mirror_ids
+    uri = URI(ENV.fetch("CLICKHOUSE_URL"))
+    uri.query = URI.encode_www_form(readonly: 1, wait_end_of_query: 1)
+    request = Net::HTTP::Post.new(uri)
+    request.basic_auth(ENV.fetch("PYPI_REPAIR_CLICKHOUSE_USER"), ENV.fetch("PYPI_REPAIR_CLICKHOUSE_PASSWORD"))
+    request.body = Rails.root.join("lib/dependents/pypi_extra_ids.sql").read
+    # Finish the mirror read before throttling PostgreSQL writes.
+    ids = Tempfile.create("pypi-extra-ids", anonymous: true)
+    Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: 5, read_timeout: 600) do |http|
+      http.request(request) do |response|
+        response.value
+        response.read_body { |chunk| ids.write(chunk) }
+      end
+    end
+    ids.rewind
+    ids
   end
 
   def self.backfill(ids, apply: false)
@@ -47,11 +66,14 @@ class PypiExtraLinks
                       .order('dependencies.id')
     Dependency.transaction do
       scope = scope.lock('FOR UPDATE OF dependencies') if apply
-      rows = scope.pluck('dependencies.id', 'dependencies.package_name', 'packages.registry_id')
+      rows = scope.pluck('dependencies.id', 'dependencies.package_name', 'versions.package_id', 'packages.registry_id')
       links = {}
       rows.group_by(&:last).each do |registry_id, group|
         targets = resolve(registry_id, group.map(&:second))
-        group.each { |id, name, _| links[id] = targets[name] if targets.key?(name) }
+        group.each do |id, name, source_id, _|
+          target = targets[name]
+          links[id] = target if target && target != source_id
+        end
       end
       updated = 0
       if apply && links.any?
