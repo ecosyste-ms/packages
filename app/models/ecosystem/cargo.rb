@@ -72,8 +72,9 @@ module Ecosystem
       query = "?per_page=100&sort=date"
       loop do
         sleep 1
-        json = get("#{@registry_url}/api/v1/crates/#{name}/versions#{query}")
-        raise VersionsUnavailable, "#{name}#{query}" unless json.is_a?(Hash) && json["versions"].is_a?(Array)
+        response = request("#{@registry_url}/api/v1/crates/#{name}/versions#{query}")
+        json = Oj.load(response.body)
+        raise VersionsUnavailable, "#{name}#{query} returned HTTP #{response.status}" unless json.is_a?(Hash) && json["versions"].is_a?(Array)
         versions += json["versions"]
         query = json.dig("meta", "next_page")
         break if query.blank?
