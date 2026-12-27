@@ -39,7 +39,7 @@ module Ecosystem
       meta = fetch_package_metadata(package.name)
       return nil if meta.is_a?(Hash) && meta[:name].present?
       return "removed" if meta == false
-      nil
+      false
     end
 
     def install_command(package, version = nil)
@@ -240,16 +240,26 @@ module Ecosystem
 
     def fetch_package_metadata_uncached(name)
       package = fetch_package_metadata_from_pkgsite(name)
-      return package if package
-
-      resp = request("#{proxy_url}/#{encode_for_proxy(name)}/@v/list")
-      if resp.success? && resp.body.length > 0
-        { name: name, repository_url: UrlParser.try_all(name) }
+      if package
+        path = package[:module_path] || name
+        version = package[:version] || package.dig(:module, 'version')
       else
-        false
+        resp = request("#{proxy_url}/#{encode_for_proxy(name)}/@latest")
+        if [400, 404, 410].include?(resp.status)
+          list = request("#{proxy_url}/#{encode_for_proxy(name)}/@v/list")
+          return false if [400, 404, 410].include?(list.status) || (list.success? && list.body.blank?)
+        end
+        return nil unless resp.success?
+
+        path = name
+        version = Oj.load(resp.body)['Version']
+        package = { name: name, version: version, repository_url: UrlParser.try_all(name) }
       end
-    rescue
-      false
+      return nil if version.blank? || !valid_module_version?(path, version)
+
+      package
+    rescue StandardError
+      nil
     end
 
     def fetch_package_metadata_from_pkgsite(name)
@@ -261,7 +271,7 @@ module Ecosystem
 
       package = fetch_pkgsite_package(name)
       module_path = package&.fetch('modulePath', nil)
-      return nil if module_path.blank? || module_path == name
+      return nil if module_path.blank? || !name.start_with?("#{module_path}/")
 
       resp = request("#{PKGSITE_API}/module/#{module_path}?licenses=true")
       return nil unless resp.success?
@@ -278,6 +288,15 @@ module Ecosystem
     end
 
     def fetch_package_metadata_for_version(name, version)
+      return false unless valid_module_version?(name, version)
+
+      package = fetch_package_metadata_from_pkgsite(name)
+      package = nil if package&.dig(:module_path)
+      package ||= { name: name, repository_url: UrlParser.try_all(name) }
+      package.merge(version: version)
+    end
+
+    def valid_module_version?(name, version)
       resp = request("#{proxy_url}/#{encode_for_proxy(name)}/@v/#{encode_for_proxy(version)}.mod")
       return false if [400, 404, 410].include?(resp.status)
       raise "Go proxy returned #{resp.status} for #{name}@#{version}.mod" unless resp.success?
@@ -294,9 +313,7 @@ module Ecosystem
 
       # Dependency extraction can reuse the manifest just validated for this exact version.
       @indexed_mod = { [name, version] => resp.body }
-      package = fetch_package_metadata_from_pkgsite(name)
-      package ||= { name: name, repository_url: UrlParser.try_all(name) }
-      package.merge(version: version)
+      true
     end
 
     def module_path_from_go_mod(contents)
@@ -339,7 +356,7 @@ module Ecosystem
                  end
       if package[:module_path].present? && package[:module_path] != package[:name]
         metadata[:metadata] = { 'module_path' => package[:module_path] }
-      elsif package[:module]
+      elsif package[:module] || package[:version]
         metadata[:metadata] = nil
       end
       metadata[:version] = package[:version] if package[:version].present?
@@ -448,6 +465,7 @@ module Ecosystem
         return [] unless resp.status == 200
 
         go_mod_file = resp.body
+        return [] unless module_path_from_go_mod(go_mod_file) == name
       end
 
       # Consumers of a module ignore its replace directives.
