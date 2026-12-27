@@ -11,7 +11,7 @@ done
 
 echo "db available"
 
-bundle exec rake db:create db:migrate
+bundle exec rake db:create db:migrate_and_reconnect
 rm -rf tmp/pids
 
 echo "starting rails server"
