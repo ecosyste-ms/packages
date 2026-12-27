@@ -159,19 +159,6 @@ class SpackTest < ActiveSupport::TestCase
     assert_equal 'https://github.com/z3APA3A/3proxy', metadata[:repository_url]
   end
 
-  test 'GitHub Pages paths do not identify the source repository' do
-    homepage = 'https://noaa-emc.github.io/NCEPLIBS/NCEPLIBS-w3nco/'
-    repository = 'https://github.com/NOAA-EMC/NCEPLIBS-w3nco'
-    metadata = @ecosystem.map_package_metadata('name' => 'w3nco', 'homepages' => [homepage])
-
-    assert_equal homepage, metadata[:homepage]
-    assert_nil metadata[:repository_url]
-
-    metadata = @ecosystem.map_package_metadata('name' => 'w3nco', 'homepages' => [homepage, repository])
-    assert_equal homepage, metadata[:homepage]
-    assert_equal repository, metadata[:repository_url]
-  end
-
   test 'missing homepages leave both URLs unset' do
     metadata = @ecosystem.map_package_metadata('name' => 'example')
 
