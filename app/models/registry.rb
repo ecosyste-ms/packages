@@ -595,10 +595,7 @@ class Registry < ApplicationRecord
 
         all_deps.flatten!
         PypiExtraLinks.assign(package, all_deps) if ecosystem_instance.is_a?(Ecosystem::Pypi)
-        all_deps.each_slice(100) do |s|
-          # TODO upsert dependencies instead
-          Dependency.insert_all(s)
-        end
+        insert_missing_dependencies(package, all_deps)
       end
 
       package.status = 'active' if restoring
@@ -623,6 +620,20 @@ class Registry < ApplicationRecord
 
     # package.update_integrities_async
     return package
+  end
+
+  def insert_missing_dependencies(package, rows)
+    by_version = rows.group_by { |row| row.fetch(:version_id) }
+    by_version.keys.sort.each_slice(100) do |ids|
+      Version.transaction do
+        locked = package.versions.where(id: ids).reorder(:id).lock.pluck(:id)
+        # A concurrent sync may have committed while we waited for the version locks.
+        filled = Dependency.uncached { Dependency.where(version_id: locked).distinct.pluck(:version_id) }
+        (locked - filled).flat_map { |id| by_version.fetch(id) }.each_slice(100) do |batch|
+          Dependency.insert_all!(batch)
+        end
+      end
+    end
   end
 
   # Existing packages keep syncing whatever their name.
