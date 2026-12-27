@@ -42,6 +42,32 @@ class SidekiqThrottledTest < ActiveSupport::TestCase
     assert_equal 5, Registry.rate_limit_for(@npm.id)
   end
 
+  test 'changing download limits updates the throttle and cursor after cache expiry' do
+    worker = UpdateDownloadCountsWorker
+    strategy = Sidekiq::Throttled::Registry.get(worker.name)
+    assert_equal 250, worker.cursor_budget(@npm.id)
+    refute strategy.throttled?('one', @npm.id, ['first'])
+    assert strategy.throttled?('two', @npm.id, ['second'])
+
+    @npm.update!(downloads_rate_limit: 3)
+    assert_equal 250, worker.cursor_budget(@npm.id)
+    Process.stubs(:clock_gettime).returns(Registry.instance_variable_get(:@throttle_cache_expires_at) + 1)
+    assert_equal 1500, worker.cursor_budget(@npm.id)
+    refute strategy.throttled?('three', @npm.id, ['third'])
+    refute strategy.throttled?('four', @npm.id, ['fourth'])
+    assert strategy.throttled?('five', @npm.id, ['fifth'])
+    assert_equal 2, Registry.rate_limit_for(@npm.id)
+  end
+
+  test 'downloads rate must be positive and clearing it restores the default' do
+    [0, -1, '3'].each { |rate| refute @npm.update(downloads_rate_limit: rate) }
+    @npm.update!(downloads_rate_limit: 0.25)
+    assert_equal 0.25, @npm.reload.metadata['downloads_rate_limit']
+    @npm.update!(downloads_rate_limit: nil)
+    assert_equal({ 'rate_limit' => 2 }, @npm.reload.metadata)
+    assert_equal 0.5, Registry.downloads_rate_limit_for(@npm.id)
+  end
+
   test "rate_limit is stored in metadata and must be positive when set" do
     refute @npm.update(rate_limit: 0)
     refute @npm.update(rate_limit: -1)

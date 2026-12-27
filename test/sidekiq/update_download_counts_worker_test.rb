@@ -8,11 +8,13 @@ class UpdateDownloadCountsWorkerTest < ActiveSupport::TestCase
     @base = 'https://api.npmjs.org/downloads/point/last-month'
     @keys = %w[api.npmjs.org registry.npmjs.org].map { |host| "packages:test:npm:#{host}:cooldown" }
     REDIS.del(*@keys)
+    Registry.reset_throttle_cache
     UpdateDownloadCountsWorker.clear
   end
 
   teardown do
     REDIS.del(*@keys)
+    Registry.reset_throttle_cache
     UpdateDownloadCountsWorker.clear
   end
 
@@ -60,9 +62,17 @@ class UpdateDownloadCountsWorkerTest < ActiveSupport::TestCase
     UpdateDownloadCountsWorker.enqueue_batches(@registry.id, names)
     jobs = UpdateDownloadCountsWorker.jobs
     assert_equal [names.first(128), ['pkg129']], jobs.map { |job| job['args'].last }
-    assert_in_delta 1.0 / 3, jobs.last.fetch('at') - jobs.first.fetch('at'), 0.01
+    assert_in_delta 2, jobs.last.fetch('at') - jobs.first.fetch('at'), 0.01
     refute_same Sidekiq::Throttled::Registry.get(:registry_host),
                 Sidekiq::Throttled::Registry.get('UpdateDownloadCountsWorker')
+  end
+
+  test 'the top refresh spaces jobs using the configured downloads rate' do
+    @registry.update!(rate_limit: 10, downloads_rate_limit: 0.25)
+    %w[@one/a @two/b].each { |name| package(name, downloads: 50) }
+    Rake::Task['packages:update_top_download_counts'].execute
+    jobs = UpdateDownloadCountsWorker.jobs
+    assert_in_delta 4, jobs.last.fetch('at') - jobs.first.fetch('at'), 0.01
   end
 
   test 'a transient failure preserves the old count and leaves the package due' do
@@ -104,17 +114,15 @@ class UpdateDownloadCountsWorkerTest < ActiveSupport::TestCase
   test 'cursor stops at its request budget and resumes after the last scheduled name' do
     %w[@a/one @b/two @c/three @d/four].each { |name| package(name) }
     ordered = @registry.packages.order(:name).pluck(:name)
-    stub_const(UpdateDownloadCountsWorker, :CURSOR_REQUESTS, 2) do
-      2.times { Rake::Task['packages:update_download_counts'].execute }
-    end
+    @registry.update!(downloads_rate_limit: 0.004)
+    2.times { Rake::Task['packages:update_download_counts'].execute }
     assert_equal ordered, UpdateDownloadCountsWorker.jobs.flat_map { |job| job['args'].last }
   end
 
   test 'one request covers several unscoped packages' do
     %w[first second third].each { |name| package(name) }
-    stub_const(UpdateDownloadCountsWorker, :CURSOR_REQUESTS, 1) do
-      Rake::Task['packages:update_download_counts'].execute
-    end
+    @registry.update!(downloads_rate_limit: 0.002)
+    Rake::Task['packages:update_download_counts'].execute
     assert_equal %w[first second third], UpdateDownloadCountsWorker.jobs.sole['args'].last
   end
 

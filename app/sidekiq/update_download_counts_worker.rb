@@ -3,12 +3,28 @@ class UpdateDownloadCountsWorker
   include Sidekiq::Throttled::Job
   include NpmRateLimitRetry
 
-  REQUESTS_PER_SECOND = 3
-  # Reserve 300 requests per ten minutes for new packages, top refreshes and retries.
-  CURSOR_REQUESTS = REQUESTS_PER_SECOND * 600 - 300
-
   sidekiq_options queue: :low, retry: 3, lock: :until_executed, lock_ttl: 1.day.to_i
-  sidekiq_throttle threshold: { limit: REQUESTS_PER_SECOND, period: 1.second }
+  sidekiq_throttle threshold: {
+    limit: ->(registry_id, *) { request_limit(registry_id) },
+    period: ->(registry_id, *) { request_period(registry_id) }
+  }
+
+  def self.request_limit(registry_id)
+    [Registry.downloads_rate_limit_for(registry_id).floor, 1].max
+  end
+
+  def self.request_period(registry_id)
+    (1.0 / Registry.downloads_rate_limit_for(registry_id)).ceil
+  end
+
+  def self.request_interval(registry_id)
+    request_period(registry_id).fdiv(request_limit(registry_id))
+  end
+
+  def self.cursor_budget(registry_id)
+    # Reserve one sixth of each ten-minute window for new packages, top refreshes and retries.
+    [(500 / request_interval(registry_id)).floor, 1].max
+  end
 
   def self.enqueue_batches(registry_id, names)
     scoped, unscoped = names.partition { |name| name.start_with?('@') }
@@ -17,7 +33,8 @@ class UpdateDownloadCountsWorker
     return if batches.empty?
 
     start = Time.now.to_f
-    times = batches.each_index.map { |i| start + i.fdiv(REQUESTS_PER_SECOND) }
+    interval = request_interval(registry_id)
+    times = batches.each_index.map { |i| start + i * interval }
     perform_bulk(batches.map { |batch| [registry_id, batch] }, at: times)
   end
 
