@@ -386,7 +386,7 @@ module Ecosystem
     # instead of marking the version as checked
     def fetch_packaging_file(package, version, path)
       packaging_file_urls(package, version, path).each do |url|
-        response = request(url)
+        response = url.start_with?('https://salsa.debian.org/') ? request_salsa(url) : request(url)
         return response.body if response.success? && response.body.present?
         raise PackagingFileForbidden, "#{url} returned HTTP 403" if response.status == 403
         raise PackagingFileError, "#{url} returned HTTP #{response.status}" unless response.success? || response.status == 404
@@ -396,6 +396,32 @@ module Ecosystem
 
     class PackagingFileError < StandardError; end
     class PackagingFileForbidden < PackagingFileError; end
+    class SalsaRateLimited < PackagingFileError; end
+
+    SALSA_COOLDOWN = "packages:#{Rails.env}:salsa.debian.org:cooldown".freeze
+
+    def request_salsa(url)
+      raise SalsaRateLimited, 'Salsa cooldown active' if REDIS.exists?(SALSA_COOLDOWN)
+
+      response = request(url)
+      return response unless response.status == 429
+
+      delay = salsa_retry_delay(response.headers['retry-after'].to_s)
+      # Concurrent 429s must not shorten a longer cooldown.
+      REDIS.eval(<<~LUA, keys: [SALSA_COOLDOWN], argv: [delay])
+        if redis.call('pttl', KEYS[1]) < tonumber(ARGV[1]) * 1000 then
+          redis.call('set', KEYS[1], '1', 'EX', ARGV[1])
+        end
+      LUA
+      raise SalsaRateLimited, "#{url} returned HTTP 429"
+    end
+
+    def salsa_retry_delay(value)
+      seconds = value.match?(/\A\d+\z/) ? value.to_i : (Time.httpdate(value) - Time.current).ceil
+      seconds.positive? ? seconds : 15.minutes.to_i
+    rescue ArgumentError
+      15.minutes.to_i
+    end
 
     # salsa.debian.org packaging repositories serve raw files at their default branch. Projects can sit in nested
     # groups (python-team/packages/foo) and Vcs-Browser sometimes points at a page inside the project (/-/tree/...)
