@@ -28,6 +28,44 @@ class DebUpstreamRepositoryTest < ActiveSupport::TestCase
     @salsa = 'https://salsa.debian.org/ruby-team/ruby-rack/-/raw/HEAD'
   end
 
+  test 'a Salsa 429 defers other packages without blocking Debian Sources' do
+    stub_request(:get, %r{https://sources\.debian\.org/}).to_return(status: 404)
+    salsa = stub_request(:get, "#{@salsa}/debian/upstream/metadata")
+      .to_return(status: 429, headers: { 'Retry-After' => '1800' }).then.to_return(body: UPSTREAM_METADATA)
+    worker = UpdateUpstreamRepositoryWorker.new
+    error = assert_raises(Ecosystem::Deb::SalsaRateLimited) { worker.perform(@package.id) }
+    assert_in_delta 1800, REDIS.ttl(Ecosystem::Deb::SALSA_COOLDOWN), 2
+    assert_operator worker.sidekiq_retry_in_block.call(0, error, {}), :>=, 1798
+
+    other = @registry.packages.create!(name: 'other', ecosystem: 'debian', latest_release_number: '1.0',
+                                       repository_url: 'https://salsa.debian.org/team/other')
+    assert_raises(Ecosystem::Deb::SalsaRateLimited) { UpdateUpstreamRepositoryWorker.new.perform(other.id) }
+    assert_nil other.reload.metadata.to_h['upstream_repository_checked']
+    stub_request(:get, %r{https://sources\.debian\.org/data/main/o/other/}).to_return(body: UPSTREAM_METADATA)
+    worker.perform(other.id)
+    assert_equal '1.0', other.reload.metadata['upstream_repository_checked']
+
+    REDIS.del(Ecosystem::Deb::SALSA_COOLDOWN)
+    worker.perform(@package.id)
+    assert_requested salsa, times: 2
+    assert_equal @package.latest_release_number, @package.reload.metadata['upstream_repository_checked']
+  ensure
+    REDIS.del(Ecosystem::Deb::SALSA_COOLDOWN)
+  end
+
+  test 'Salsa accepts an HTTP date and backs off without a valid Retry-After' do
+    stub_request(:get, %r{https://sources\.debian\.org/}).to_return(status: 404)
+    stub_request(:get, "#{@salsa}/debian/upstream/metadata")
+      .to_return(status: 429, headers: { 'Retry-After' => 1.hour.from_now.httpdate }).then.to_return(status: 429)
+    [3600, 900].each do |seconds|
+      assert_raises(Ecosystem::Deb::SalsaRateLimited) { UpdateUpstreamRepositoryWorker.new.perform(@package.id) }
+      assert_in_delta seconds, REDIS.ttl(Ecosystem::Deb::SALSA_COOLDOWN), 2
+      REDIS.del(Ecosystem::Deb::SALSA_COOLDOWN)
+    end
+  ensure
+    REDIS.del(Ecosystem::Deb::SALSA_COOLDOWN)
+  end
+
   test 'map_package_metadata adds a homepage that is a repository' do
     result = @ecosystem.map_package_metadata(name: 'ruby-rack', homepage: 'https://github.com/rack/rack', repository_url: 'https://salsa.debian.org/ruby-team/ruby-rack',
                                              metadata: { component: 'main' })
