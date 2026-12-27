@@ -464,8 +464,8 @@ class Registry < ApplicationRecord
           Version.upsert_all(s, unique_by: [:package_id, :number], update_only: s.first.keys.map(&:to_s) - %w[package_id number created_at])
         end
 
+        new_numbers = new_versions.map { |v| v.with_indifferent_access[:number].to_s } - existing_version_numbers
         if !maintenance && LiveEvent.enabled?
-          new_numbers = new_versions.map { |v| v.with_indifferent_access[:number].to_s } - existing_version_numbers
           ecosystem_instance.after_package_sync do
             package.emit_new_version_events(package.versions.where(number: new_numbers).to_a) if new_numbers.any?
           end
@@ -473,10 +473,11 @@ class Registry < ApplicationRecord
 
         all_deps = []
         all_versions = package.versions
+        if version.present? && ecosystem_instance.is_a?(Ecosystem::Go)
+          all_versions = all_versions.where(number: new_numbers)
+        end
 
-        # Find versions without dependencies using a single efficient LEFT JOIN query
-        # This avoids both N+1 queries and large IN clauses on the dependencies table
-        version_ids_without_dependencies = package.versions
+        version_ids_without_dependencies = all_versions
           .left_joins(:dependencies)
           .where(dependencies: { id: nil })
           .pluck(:id)
