@@ -6,6 +6,7 @@ class Registry < ApplicationRecord
   validates_uniqueness_of :name, :url
 
   validate :rate_limit_must_be_positive
+  validates :downloads_rate_limit, numericality: { greater_than: 0, only_numeric: true }, allow_nil: true
 
   has_many :packages
   has_many :versions
@@ -16,6 +17,7 @@ class Registry < ApplicationRecord
   scope :frequently_synced, -> { where.not(ecosystem: ['docker', 'cocoapods', 'bower', 'deno']) }
 
   THROTTLE_CACHE_TTL = 60
+  DEFAULT_DOWNLOADS_RATE_LIMIT = 0.5
 
   # Merges seeded metadata so values computed at runtime, like funded_packages_count, survive a re-seed.
   def self.seed(data)
@@ -32,7 +34,8 @@ class Registry < ApplicationRecord
     if @throttle_cache.nil? || Process.clock_gettime(Process::CLOCK_MONOTONIC) > @throttle_cache_expires_at
       @throttle_cache = pluck(:id, :url, :metadata).each_with_object({}) do |(id, url, meta), h|
         limit = meta.is_a?(Hash) ? meta['rate_limit'] : nil
-        h[id] = { host: extract_host(url), rate_limit: (limit.to_f if limit) }
+        downloads = meta['downloads_rate_limit'] if meta.is_a?(Hash)
+        h[id] = { host: extract_host(url), rate_limit: (limit.to_f if limit), downloads_rate_limit: downloads }
       end
       @throttle_cache_expires_at = Process.clock_gettime(Process::CLOCK_MONOTONIC) + THROTTLE_CACHE_TTL
     end
@@ -58,6 +61,11 @@ class Registry < ApplicationRecord
     throttle_cache.dig(id, :rate_limit)
   end
 
+  def self.downloads_rate_limit_for(id)
+    rate = throttle_cache.dig(id, :downloads_rate_limit)
+    rate.is_a?(Numeric) && rate.positive? ? rate.to_f : DEFAULT_DOWNLOADS_RATE_LIMIT
+  end
+
   def self.throttle_limit_for(id)
     rl = rate_limit_for(id)
     return nil if rl.nil?
@@ -76,6 +84,14 @@ class Registry < ApplicationRecord
 
   def rate_limit
     metadata && metadata['rate_limit']
+  end
+
+  def downloads_rate_limit
+    metadata && metadata['downloads_rate_limit']
+  end
+
+  def downloads_rate_limit=(value)
+    self.metadata = metadata.to_h.merge('downloads_rate_limit' => value).compact
   end
 
   def sync_budget(period)
@@ -132,7 +148,7 @@ class Registry < ApplicationRecord
   end
 
   def download_cursor_names(scope, cursor)
-    remaining = UpdateDownloadCountsWorker::CURSOR_REQUESTS
+    remaining = UpdateDownloadCountsWorker.cursor_budget(id)
     names = []
     unscoped = 0
     loop do

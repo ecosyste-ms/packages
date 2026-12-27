@@ -23,7 +23,7 @@ The workers that share `:registry_host` all take `registry_id` as their first ar
 
 The unit is job starts per second, so a registry with `rate_limit: 5` whose sync jobs each make three requests to the registry host produces roughly 15 requests per second at that host. Ecosystems that make many requests per job (Go's per-version `.mod` and `.info` fetches, Helm's version pagination) produce higher request rates than the limit alone suggests. Requests to secondary hosts such as PyPI's `pypistats.org` also count toward the traffic a job generates.
 
-The npm registry limit defaults to ten sync jobs per second. The low-priority `UpdateDownloadCountsWorker` has a separate limit of three requests per second to `api.npmjs.org`. A request covers up to 128 unscoped packages or one scoped package. After a 429, workers share the affected host's cooldown in Redis and reschedule waiting jobs without spending a retry.
+The npm registry limit defaults to ten sync jobs per second. The low-priority `UpdateDownloadCountsWorker` defaults to one request every two seconds to `api.npmjs.org`. A request covers up to 128 unscoped packages or one scoped package. After a 429, workers share the affected host's cooldown in Redis and reschedule waiting jobs without spending a retry.
 
 Rake tasks that call `Registry#sync_packages` directly (the non-async path used by `sync_in_batches?` ecosystems such as nixpkgs and julia) run in the cron container and are not throttled. Neither are requests made outside sync jobs, such as `all_package_names` calls that happen inside a rake task before any workers are enqueued.
 
@@ -38,6 +38,16 @@ Registry.find_by_name!('npmjs.org').update!(rate_limit: 10)
 ```ruby
 Registry.find_by_name!('npmjs.org').update!(rate_limit: nil)
 ```
+
+To change the downloads limit independently, set `downloads_rate_limit` in requests per second. For example, this spaces requests four seconds apart without changing the registry sync rate.
+
+```ruby
+Registry.find_by_name!('npmjs.org').update!(downloads_rate_limit: 0.25)
+```
+
+Workers pick up changes within 60 seconds. Below one request per second, the interval rounds up to whole seconds. At higher rates, the limit rounds down to whole requests per second. Set `downloads_rate_limit` to `nil` to restore the default of `0.5`.
+
+Every ten minutes the cursor uses two thirds of the available requests, leaving room for new packages, top refreshes and retries. At the default rate that gives the cursor 200 requests per run.
 
 ## Enqueue budget
 
