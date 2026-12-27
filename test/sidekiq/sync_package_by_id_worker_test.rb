@@ -6,6 +6,16 @@ class SyncPackageByIdWorkerTest < ActiveSupport::TestCase
     @package = @registry.packages.create!(name: 'foo', ecosystem: 'rubygems')
   end
 
+  test "queued Deno jobs finish without contacting the registry or changing status" do
+    registry = Registry.create!(name: "deno.land", url: "https://deno.land", ecosystem: "deno")
+    package = registry.packages.create!(name: "oak", ecosystem: "deno", status: "removed")
+    Registry.any_instance.expects(:sync_package).never
+    SyncPackageByIdWorker.new.perform(registry.id, package.id)
+    SyncPackageWorker.new.perform(registry.id, package.name)
+    assert_equal "removed", package.reload.status
+    assert_nil package.last_synced_at
+  end
+
   test "perform calls Package#sync" do
     Package.any_instance.expects(:sync)
     SyncPackageByIdWorker.new.perform(@registry.id, @package.id)

@@ -70,7 +70,7 @@ class DenoTest < ActiveSupport::TestCase
 
   test 'check_status_url' do
     check_status_url = @ecosystem.check_status_url(@package)
-    assert_equal check_status_url,  "https://apiland.deno.dev/v2/modules/deno_es"
+    assert_equal check_status_url,  "https://cdn.deno.land/deno_es/meta/versions.json"
   end
 
   test 'purl' do
@@ -85,27 +85,12 @@ class DenoTest < ActiveSupport::TestCase
     assert Purl.parse(purl)
   end
 
-  test 'all_package_names' do
-    stub_request(:get, "https://apiland.deno.dev/v2/modules?page=1&limit=100")
-      .to_return({ status: 200, body: file_fixture('deno/modules?page=1&limit=100') })
-    stub_request(:get, "https://apiland.deno.dev/v2/modules?page=2&limit=100")
-      .to_return({ status: 200, body: file_fixture('deno/modules?page=2&limit=100') })
-    all_package_names = @ecosystem.all_package_names
-    assert_equal all_package_names.length, 100
-    assert_equal all_package_names.last, 'xhr'
-  end
-
-  test 'recently_updated_package_names' do
-    stub_request(:get, "https://apiland.deno.dev/v2/modules")
-      .to_return({ status: 200, body: file_fixture('deno/modules') })
-    recently_updated_package_names = @ecosystem.recently_updated_package_names
-    assert_equal recently_updated_package_names.length, 300
-    assert_equal recently_updated_package_names.first, 'jose'
+  test 'the archive has no discovery feed' do
+    assert_empty @ecosystem.all_package_names
+    assert_empty @ecosystem.recently_updated_package_names
   end
 
   test 'package_metadata' do
-    stub_request(:get, "https://apiland.deno.dev/v2/modules/deno_es")
-      .to_return({ status: 200, body: file_fixture('deno/deno_es') })
     stub_request(:get, "https://cdn.deno.land/deno_es/meta/versions.json")
       .to_return({ status: 200, body: file_fixture('deno/versions.json') })
     stub_request(:get, "https://cdn.deno.land/deno_es/versions/v0.4.3/meta/meta.json")
@@ -113,7 +98,9 @@ class DenoTest < ActiveSupport::TestCase
     package_metadata = @ecosystem.package_metadata('deno_es')
     
     assert_equal package_metadata[:name], "deno_es"
-    assert_equal package_metadata[:description], "deno elasticsearch"
+    assert_equal %w[v0.4.3 v0.4.2 v0.4.1], package_metadata[:versions]
+    assert_not package_metadata.key?(:description)
+    assert_not package_metadata.key?(:keywords)
     assert_nil package_metadata[:homepage]
     assert_nil package_metadata[:licenses]
     assert_equal package_metadata[:repository_url], "https://github.com/jiawei397/deno_es"
@@ -121,11 +108,9 @@ class DenoTest < ActiveSupport::TestCase
   end
 
   test 'versions_metadata' do
-    stub_request(:get, "https://apiland.deno.dev/v2/modules/deno_es")
-      .to_return({ status: 200, body: file_fixture('deno/deno_es') })
     stub_request(:get, "https://cdn.deno.land/deno_es/meta/versions.json")
       .to_return({ status: 200, body: file_fixture('deno/versions.json') })
-      stub_request(:get, "https://cdn.deno.land/deno_es/versions/v0.4.3/meta/meta.json")
+    stub_request(:get, "https://cdn.deno.land/deno_es/versions/v0.4.3/meta/meta.json")
       .to_return({ status: 200, body: file_fixture('deno/meta.json.2') })
     stub_request(:get, "https://cdn.deno.land/deno_es/versions/v0.4.2/meta/meta.json")
       .to_return({ status: 200, body: file_fixture('deno/meta.json') })
@@ -142,20 +127,43 @@ class DenoTest < ActiveSupport::TestCase
   end
 
   test 'check_status reuses memoized metadata without extra HTTP request' do
-    stub_request(:get, "https://apiland.deno.dev/v2/modules/deno_es")
-      .to_return({ status: 200, body: file_fixture('deno/deno_es') })
     stub_request(:get, "https://cdn.deno.land/deno_es/versions/v0.4.3/meta/meta.json")
       .to_return({ status: 200, body: file_fixture('deno/meta.json.2') })
 
-    # Fetch metadata first to populate the cache
+    stub_request(:get, "https://cdn.deno.land/deno_es/meta/versions.json")
+      .to_return(status: 200, body: file_fixture('deno/versions.json'))
     @ecosystem.package_metadata('deno_es')
 
     # check_status should reuse cached data
     status = @ecosystem.check_status(@package)
     assert_nil status
 
-    # The apiland endpoint should only have been called once (for the initial fetch)
-    assert_requested(:get, "https://apiland.deno.dev/v2/modules/deno_es", times: 1)
+    assert_requested(:get, "https://cdn.deno.land/deno_es/meta/versions.json", times: 1)
+  end
+
+  test 'failed CDN requests do not imply removal or availability' do
+    [404, 429, 503, 200].each do |status|
+      stub_request(:get, @ecosystem.check_status_url(@package)).to_return(status: status, body: '{}')
+      assert_equal false, Ecosystem::Deno.new(@registry).check_status(@package)
+    end
+  end
+
+  test 'a DNS failure leaves the stored package status unchanged' do
+    @registry.save!
+    package = @registry.packages.create!(name: 'deno_es', ecosystem: 'deno', status: 'removed')
+    stub_request(:get, @ecosystem.check_status_url(package)).to_raise(Faraday::ConnectionFailed)
+    package.check_status
+    assert_equal 'removed', package.reload.status
+  end
+
+  test 'missing release details do not discard a valid version list or overwrite the repository' do
+    stub_request(:get, @ecosystem.check_status_url(@package))
+      .to_return(status: 200, body: file_fixture('deno/versions.json'))
+    stub_request(:get, "https://cdn.deno.land/deno_es/versions/v0.4.3/meta/meta.json")
+      .to_return(status: 404, body: "Not Found")
+    metadata = @ecosystem.package_metadata(@package.name)
+    assert_equal 3, metadata[:versions].size
+    assert_not metadata.key?(:repository_url)
   end
 
   test 'dependencies_metadata' do

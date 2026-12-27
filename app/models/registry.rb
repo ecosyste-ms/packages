@@ -630,7 +630,12 @@ class Registry < ApplicationRecord
     name.to_s.match?(pattern) && !packages.exists?(name: name.to_s)
   end
 
+  def deno_archive?
+    ecosystem.casecmp?('deno')
+  end
+
   def sync_package_async(name)
+    return if deno_archive?
     return if ecosystem_class && sync_in_batches?
 
     SyncPackageWorker.perform_async(id, name)

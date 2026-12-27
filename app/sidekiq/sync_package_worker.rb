@@ -7,7 +7,7 @@ class SyncPackageWorker
 
   def perform(registry_id, name, force = false)
     registry = Registry.find_by_id(registry_id)
-    return if registry.nil? || registry.sync_in_batches?
+    return if registry.nil? || registry.deno_archive? || registry.sync_in_batches?
 
     registry.sync_package(name, force: force)
   end

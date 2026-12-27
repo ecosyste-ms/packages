@@ -1169,6 +1169,21 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_equal actual_response['message'], 'pong'
   end
 
+  test 'Deno pings refresh repository metadata without scheduling package syncs' do
+    registry = Registry.create!(name: 'deno.land', url: 'https://deno.land', ecosystem: 'deno')
+    registry.packages.create!(name: 'oak', ecosystem: 'deno', status: 'removed')
+    SyncPackageByIdWorker.expects(:perform_async).never
+    SyncPackageWorker.expects(:perform_async).never
+    Package.any_instance.expects(:update_repo_metadata_async).once
+
+    %w[oak missing].each do |name|
+      get ping_api_v1_registry_package_path(registry_id: registry.name, id: name),
+          headers: { 'User-Agent' => 'repos.ecosyste.ms/1.0' }
+      assert_response :success
+      assert_equal 'pong', response.parsed_body['message']
+    end
+  end
+
   test 'ping package with repos.ecosyste.ms user agent' do
     # Mock the async methods to verify they're called
     Package.any_instance.expects(:sync_async).once
