@@ -315,7 +315,7 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
 
     if @package
       @package.sync_async
-      @package.update_repo_metadata_async if request.user_agent&.include?('repos.ecosyste.ms')
+      @package.refresh_repo_metadata_if_stale if request.user_agent&.include?('repos.ecosyste.ms')
       @package.update_advisories_async if request.user_agent&.include?('advisories.ecosyste.ms')
     else
       @registry.sync_package_async(sync_name)
@@ -328,7 +328,7 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
       packages = Package.repository_url(params[:repository_url]).for_ping.limit(1000)
       packages.each do |package|
         package.sync_async
-        package.update_repo_metadata_async if request.user_agent&.include?('repos.ecosyste.ms')
+        package.refresh_repo_metadata_if_stale if request.user_agent&.include?('repos.ecosyste.ms')
         package.update_advisories_async if request.user_agent&.include?('advisories.ecosyste.ms')
       end
     end
