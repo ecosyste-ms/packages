@@ -109,7 +109,8 @@ class CargoTest < ActiveSupport::TestCase
     stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib/versions?per_page=100&sort=date&seek=abc")
       .to_return({ status: 429, body: { errors: [{ detail: 'Too many requests' }] }.to_json })
 
-    assert_raises(Ecosystem::Cargo::VersionsUnavailable) { @ecosystem.package_metadata('parameters_lib') }
+    error = assert_raises(Ecosystem::Cargo::VersionsUnavailable) { @ecosystem.package_metadata('parameters_lib') }
+    assert_equal 'parameters_lib?per_page=100&sort=date&seek=abc returned HTTP 429', error.message
   end
 
   test 'package_metadata is false for a missing crate' do
