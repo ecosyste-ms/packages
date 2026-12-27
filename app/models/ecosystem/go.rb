@@ -450,14 +450,13 @@ module Ecosystem
         go_mod_file = resp.body
       end
 
-      result = Bibliothecary::Parsers::Go.parse_go_mod(go_mod_file)
-      dependencies = result.is_a?(Bibliothecary::ParserResult) ? result.dependencies : result
-      dependencies.map do |dep|
-        dep_hash = dep.is_a?(Bibliothecary::Dependency) ? dep.to_h : dep
+      # Consumers of a module ignore its replace directives.
+      directives = Bibliothecary::Parsers::Go.parse_go_mod_categorized_deps(go_mod_file, 'go.mod')
+      directives.fetch('require').map do |dep|
         {
-          package_name: dep_hash[:name],
-          requirements: dep_hash[:requirement].try(:delete, "\u0000"),
-          kind: dep_hash[:type],
+          package_name: dep.name,
+          requirements: dep.requirement&.delete("\u0000"),
+          kind: dep.type,
           ecosystem: self.class.name.demodulize.downcase,
         }
       end
