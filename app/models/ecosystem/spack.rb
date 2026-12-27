@@ -56,12 +56,14 @@ module Ecosystem
     def map_package_metadata(package)
       return false unless package["name"].present?
       homepages = Array(package["homepages"])
+      # A GitHub Pages path can name a documentation section instead of the source repository.
+      repository_candidates = homepages.grep_v(%r{\A(?:https?://)?[^/]+\.github\.io(?:[/:?#]|\z)}i)
       {
         name: package["name"],
         description: package["summary"],
         homepage: homepages.first,
         licenses: [],
-        repository_url: find_repository_url(homepages),
+        repository_url: find_repository_url(repository_candidates),
         versions: package["version"],
         dependencies: package['dependencies']
       }
