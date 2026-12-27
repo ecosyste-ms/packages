@@ -9,6 +9,10 @@ class PypiExtraLinks
       base = name[DECLARATION, 1]
       bases[name] = base if base
     end
+    resolve_bases(registry_id, bases)
+  end
+
+  def self.resolve_bases(registry_id, bases)
     return {} if bases.empty?
 
     normalized = bases.transform_values { |base| base.downcase.gsub(/[-_.]+/, '-') }

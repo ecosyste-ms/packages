@@ -232,17 +232,18 @@ module Ecosystem
       requires_dist = fetch_version(name, version).dig("info", "requires_dist")
       return [] if requires_dist.nil?
 
-      requires_dist.flat_map do |dep|
-        name, version, environment_markers = parse_pep_508_dep_spec(dep)
+      requires_dist.map { |dep| dependency_metadata(dep) }
+    end
 
-        {
-          package_name: name,
-          requirements: version.presence || "*",
-          kind: environment_markers.presence || "runtime",
-          optional: environment_markers.present?,
-          ecosystem: self.class.name.demodulize.downcase,
-        }
-      end
+    def dependency_metadata(dep)
+      name, version, environment_markers = parse_pep_508_dep_spec(dep)
+      {
+        package_name: name,
+        requirements: version.presence || "*",
+        kind: environment_markers.presence || "runtime",
+        optional: environment_markers.present?,
+        ecosystem: self.class.name.demodulize.downcase,
+      }
     end
 
     def downloads(package)
