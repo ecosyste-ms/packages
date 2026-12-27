@@ -406,6 +406,32 @@ class GoTest < ActiveSupport::TestCase
     assert_requested(:get, url, times: 1)
   end
 
+  test 'indexed imports fetch manifests for all new versions and leave historical repairs to full syncs' do
+    @registry.save!
+    name = @package.name
+    package = @registry.packages.create!(name: name, ecosystem: 'Go')
+    old = package.versions.create!(number: 'v1.0.0', registry_id: @registry.id)
+    proxy = "https://proxy.golang.org/cached-only/#{name}/@v"
+    historical = stub_request(:get, "#{proxy}/v1.0.0.mod").to_return(body: file_fixture('go/v1.9.0.mod'))
+    %w[v1.1.0 v1.2.0 v1.3.0].each do |number|
+      stub_request(:get, "#{proxy}/#{number}.mod").to_return(body: file_fixture('go/v1.9.0.mod'))
+    end
+    Ecosystem::Go.any_instance.stubs(:fetch_package_metadata_from_pkgsite).returns(nil)
+    Package.any_instance.stubs(:check_status)
+    versions = %w[v1.1.0 v1.2.0].map { |v| { 'modulePath' => name, 'version' => v } }
+    Ecosystem::Go.any_instance.stubs(:fetch_all_versions).returns(versions)
+
+    SyncPackageVersionWorker.new.perform(@registry.id, name, 'v1.2.0')
+
+    assert_not_requested historical
+    assert_equal %w[v1.1.0 v1.2.0], package.versions.joins(:dependencies).order(:number).pluck(:number)
+
+    versions << { 'modulePath' => name, 'version' => 'v1.3.0' }
+    stub_request(:get, "#{proxy}/list").to_return(body: "v1.3.0\n")
+    @registry.sync_package(name, force: true)
+    assert_equal ['github.com/google/go-cmp'], old.dependencies.pluck(:package_name)
+  end
+
   test 'the indexed manifest is scoped to both the module path and version' do
     name = @package.name
     stub_request(:get, "https://proxy.golang.org/cached-only/#{name}/@v/v1.9.0.mod")
