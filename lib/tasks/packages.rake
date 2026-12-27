@@ -210,6 +210,24 @@ namespace :packages do
     end
   end
 
+  desc 'walk npm packages by name cursor and refresh download counts'
+  task update_download_counts: :environment do
+    with_rake_lock('packages:update_download_counts') do
+      Registry.where(ecosystem: 'npm').find_each do |r|
+        r.enqueue_download_counts
+      end
+    end
+  end
+
+  desc 'refresh download counts for the top-download npm packages'
+  task update_top_download_counts: :environment do
+    with_rake_lock('packages:update_top_download_counts') do
+      Registry.where(ecosystem: 'npm').find_each do |r|
+        r.enqueue_download_counts(top: true)
+      end
+    end
+  end
+
   desc 'update_extra_counts'
   task update_extra_counts: :environment do
     with_rake_lock('packages:update_extra_counts') do

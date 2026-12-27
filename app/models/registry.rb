@@ -107,6 +107,79 @@ class Registry < ApplicationRecord
     all.each(&:update_extra_counts)
   end
 
+  def merge_metadata_key(key, value)
+    Registry.where(id: id).update_all([
+      "metadata = (COALESCE(metadata, '{}')::jsonb || jsonb_build_object(?::text, ?::jsonb))::json",
+      key.to_s, value.to_json
+    ])
+    reload
+  end
+
+  def enqueue_download_counts(top: false)
+    scope = packages.where("status IS NULL OR status <> ?", 'removed')
+    today = Time.current.utc.beginning_of_day
+    if top
+      rows = scope.order(Arel.sql('downloads DESC NULLS LAST')).limit(10_000).pluck(:name, :downloads_updated_at)
+      names = rows.filter_map { |name, updated| name if !updated || updated < today }
+      return UpdateDownloadCountsWorker.enqueue_batches(id, names)
+    end
+
+    cursor = metadata.to_h['download_counts_cursor'].to_s
+    scope = scope.where('downloads_updated_at IS NULL OR downloads_updated_at < ?', today)
+    names = download_cursor_names(scope, cursor)
+    UpdateDownloadCountsWorker.enqueue_batches(id, names)
+    merge_metadata_key('download_counts_cursor', names.last.to_s)
+  end
+
+  def download_cursor_names(scope, cursor)
+    remaining = UpdateDownloadCountsWorker::CURSOR_REQUESTS
+    names = []
+    unscoped = 0
+    loop do
+      page = scope.where('name > ?', cursor).order(:name).limit(2000).pluck(:name)
+      page.each do |name|
+        if name.start_with?('@')
+          remaining -= 1
+        else
+          remaining -= 1 if unscoped % Ecosystem::Npm::BULK_DOWNLOADS_LIMIT == 0
+          unscoped += 1
+        end
+        return names if remaining.negative?
+        names << name
+      end
+      break if page.size < 2000
+      cursor = page.last
+    end
+    names
+  end
+
+  def update_download_counts(names)
+    batch = packages.where(name: names).where("status IS NULL OR status <> ?", 'removed')
+                    .where('downloads_updated_at IS NULL OR downloads_updated_at < ?', Time.current.utc.beginning_of_day)
+                    .pluck(:name, :id, :downloads).index_by(&:first)
+    return if batch.empty?
+
+    counts = ecosystem_instance.fetch_download_counts(names.select { |name| batch.key?(name) })
+    return if counts.empty?
+
+    changed_ids = []
+    values = counts.map do |name, count|
+      _, package_id, previous = batch.fetch(name)
+      changed_ids << package_id if previous != count
+      "(#{Integer(package_id)},#{Integer(count)})"
+    end
+
+    Package.transaction do
+      Package.connection.exec_update(<<~SQL)
+        UPDATE packages SET downloads = v.downloads, downloads_updated_at = CURRENT_TIMESTAMP,
+          updated_at = CASE WHEN packages.downloads IS DISTINCT FROM v.downloads THEN CURRENT_TIMESTAMP ELSE packages.updated_at END
+        FROM (VALUES #{values.join(',')}) AS v(id, downloads)
+        WHERE packages.id = v.id
+      SQL
+      Maintainer.refresh_download_totals(changed_ids) if changed_ids.any?
+    end
+  end
+
   def self.sync_all_recently_updated_packages_async
     frequently_synced.each do |registry|
       registry.sync_recently_updated_packages_async
@@ -446,7 +519,10 @@ class Registry < ApplicationRecord
       end
 
       ecosystem_instance.after_package_sync do
-        package.emit_new_package_event if new_package && !maintenance
+        if new_package && !maintenance
+          package.emit_new_package_event
+          UpdateDownloadCountsWorker.perform_async(id, [package.name]) if ecosystem_instance.is_a?(Ecosystem::Npm)
+        end
         package.update_repo_metadata_async if update_repo_metadata_after_save && !maintenance
       end
 

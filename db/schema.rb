@@ -104,6 +104,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_141000) do
     t.bigint "docker_downloads_count"
     t.bigint "downloads"
     t.string "downloads_period"
+    t.datetime "downloads_updated_at"
     t.string "ecosystem"
     t.datetime "first_release_published_at"
     t.string "homepage"

@@ -39,7 +39,7 @@ module Ecosystem
       if json.blank? || json["versions"].blank?
         # Fall back to a direct request if not cached or missing versions
         url = check_status_url(package)
-        response = Faraday.get(url)
+        response = npm_request(url)
         return "removed" if [400, 404, 410].include?(response.status)
         json = Oj.load(response.body)
       end
@@ -78,8 +78,8 @@ module Ecosystem
     end
 
     def fetch_package_metadata_uncached(name)
-      get_json("#{@registry_url}/#{name.gsub('/', '%2F')}")
-    rescue
+      Oj.load(npm_request("#{@registry_url}/#{name.gsub('/', '%2F')}").body)
+    rescue Faraday::Error, Oj::ParseError
       {}
     end
 
@@ -115,9 +115,6 @@ module Ecosystem
           "repository" => repository(package, latest_version)
         }
       }
-
-      downloads = downloads(package)
-      h[:downloads] = downloads if downloads.present?
 
       h
     end
@@ -170,10 +167,75 @@ module Ecosystem
       package["_id"].split("/").first.gsub('@', '')
     end
 
-    def downloads(package)
-      get_json("https://api.npmjs.org/downloads/point/last-month/#{package["_id"]}")['downloads']
-    rescue
-      nil
+    BULK_DOWNLOADS_LIMIT = 128
+    DOWNLOADS_HOST = 'api.npmjs.org'
+
+    class RateLimited < StandardError
+      attr_reader :delay
+
+      def initialize(host, delay)
+        @delay = delay
+        super("npm requests to #{host} paused for #{delay} seconds")
+      end
+    end
+
+    class Deferred < RateLimited; end
+    class InvalidBatch < StandardError; end
+
+    class Cooldown < Faraday::Middleware
+      def self.key(host)
+        "packages:#{Rails.env}:npm:#{host}:cooldown"
+      end
+
+      def on_request(env)
+        ttl = REDIS.pttl(self.class.key(env.url.host))
+        raise Deferred.new(env.url.host, (ttl / 1000.0).ceil) if ttl.positive?
+      end
+    end
+
+    def npm_request(url)
+      response = request(url, headers: { 'Accept' => 'application/json' }) do |builder|
+        builder.use Cooldown
+      end
+      return response unless response.status == 429
+
+      host = response.env.url.host
+      key = Cooldown.key(host)
+      delay = retry_delay(response.headers['retry-after'].to_s)
+      ttl = REDIS.eval(<<~LUA, keys: [key], argv: [delay])
+        local remaining = redis.call('pttl', KEYS[1])
+        if remaining >= tonumber(ARGV[1]) * 1000 then return remaining end
+        redis.call('set', KEYS[1], '1', 'EX', ARGV[1])
+        return tonumber(ARGV[1]) * 1000
+      LUA
+      raise RateLimited.new(host, (ttl / 1000.0).ceil)
+    end
+
+    def retry_delay(value)
+      seconds = value.match?(/\A\d+\z/) ? value.to_i : (Time.httpdate(value) - Time.current).ceil
+      seconds.positive? ? [seconds, 1.day.to_i].min : 60
+    rescue ArgumentError
+      60
+    end
+
+    def fetch_download_counts(names)
+      path = names.map { |name| name.split('/').map { |part| ERB::Util.url_encode(part) }.join('/') }.join(',')
+      response = npm_request("https://#{DOWNLOADS_HOST}/downloads/point/last-month/#{path}")
+      if [400, 404, 414, 422].include?(response.status)
+        return {} if names.one?
+        raise InvalidBatch
+      end
+      raise Faraday::ServerError, "npm downloads returned #{response.status}" unless response.success?
+
+      data = Oj.load(response.body)
+      return {} unless data.is_a?(Hash)
+      data = { names.first => data } if names.one?
+      names.each_with_object({}) do |name, counts|
+        entry = data[name]
+        next unless entry.is_a?(Hash)
+        count = entry['downloads']
+        counts[name] = count if count.is_a?(Integer) && count >= 0
+      end
     end
 
     def licenses(latest_version)
