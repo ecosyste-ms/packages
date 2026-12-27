@@ -307,6 +307,8 @@ module Ecosystem
     end
 
     def fetch_package_enrichment(name)
+      raise PackageNotFound, "#{name.inspect} is not a valid Packagist name" unless name.ascii_only?
+
       Rails.cache.fetch(['packagist', 'enrichment', name], expires_in: 12.hours) do
         @enrichment_fetched = true
         response = request("https://packagist.org/packages/#{name}.json")

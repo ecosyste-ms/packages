@@ -294,6 +294,13 @@ class PackagistTest < ActiveSupport::TestCase
     assert_not_requested(:get, 'https://repo.packagist.org/p2/psr/log.json')
   end
 
+  test 'a name with non-ASCII characters is treated as not found without a request' do
+    registry = packagist_sync_registry
+
+    assert_equal false, registry.ecosystem_instance.fetch_package_metadata_uncached('Rubén')
+    assert_not_requested(:get, /packagist\.org/)
+  end
+
   test 'sync worker preserves development-only packages with no tagged releases' do
     registry = packagist_sync_registry
     data = JSON.parse(file_fixture('packagist/log.json.1').read)
