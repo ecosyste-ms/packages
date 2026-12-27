@@ -179,15 +179,28 @@ module Ecosystem
       end
     end
 
-    def npm_request(url)
-      host = URI.parse(url).host
-      key = "packages:#{Rails.env}:npm:#{host}:cooldown"
-      ttl = REDIS.pttl(key)
-      raise RateLimited.new(host, (ttl / 1000.0).ceil) if ttl.positive?
+    class Deferred < RateLimited; end
+    class InvalidBatch < StandardError; end
 
-      response = request(url, headers: { 'Accept' => 'application/json' })
+    class Cooldown < Faraday::Middleware
+      def self.key(host)
+        "packages:#{Rails.env}:npm:#{host}:cooldown"
+      end
+
+      def on_request(env)
+        ttl = REDIS.pttl(self.class.key(env.url.host))
+        raise Deferred.new(env.url.host, (ttl / 1000.0).ceil) if ttl.positive?
+      end
+    end
+
+    def npm_request(url)
+      response = request(url, headers: { 'Accept' => 'application/json' }) do |builder|
+        builder.use Cooldown
+      end
       return response unless response.status == 429
 
+      host = response.env.url.host
+      key = Cooldown.key(host)
       delay = retry_delay(response.headers['retry-after'].to_s)
       ttl = REDIS.eval(<<~LUA, keys: [key], argv: [delay])
         local remaining = redis.call('pttl', KEYS[1])
@@ -208,7 +221,10 @@ module Ecosystem
     def fetch_download_counts(names)
       path = names.map { |name| name.split('/').map { |part| ERB::Util.url_encode(part) }.join('/') }.join(',')
       response = npm_request("https://#{DOWNLOADS_HOST}/downloads/point/last-month/#{path}")
-      return {} if response.status == 404
+      if [400, 404, 414, 422].include?(response.status)
+        return {} if names.one?
+        raise InvalidBatch
+      end
       raise Faraday::ServerError, "npm downloads returned #{response.status}" unless response.success?
 
       data = Oj.load(response.body)

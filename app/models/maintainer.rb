@@ -48,6 +48,21 @@ class Maintainer < ApplicationRecord
     update_column(:total_downloads, packages.sum(:downloads))
   end
 
+  def self.refresh_download_totals(package_ids)
+    affected = Maintainership.where(package_id: package_ids).select(:maintainer_id)
+    # Serialize overlapping batches before reading the sums under READ COMMITTED.
+    ids = visible.where(id: affected).order(:id).lock.pluck(:id)
+    return if ids.empty?
+
+    where(id: ids).update_all(<<~SQL)
+      total_downloads = (
+        SELECT COALESCE(SUM(packages.downloads), 0)
+        FROM maintainerships JOIN packages ON packages.id = maintainerships.package_id
+        WHERE maintainerships.maintainer_id = maintainers.id
+      )
+    SQL
+  end
+
   def hide!
     self.class.transaction do
       update!(packages_count: TOMBSTONE_PACKAGES_COUNT, total_downloads: 0, email: nil, name: nil, url: nil, organization: nil)

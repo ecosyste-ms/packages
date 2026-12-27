@@ -21,14 +21,16 @@ The workers that share `:registry_host` all take `registry_id` as their first ar
 
 ## Scope
 
-The unit is job starts per second, so a registry with `rate_limit: 5` whose sync jobs each make three requests to the registry host produces roughly 15 requests per second at that host. Ecosystems that make many requests per job (Go's per-version `.mod` and `.info` fetches, Helm's version pagination) produce higher request rates than the limit alone suggests. Secondary hosts a job touches (npm's `api.npmjs.org` for download counts, PyPI's `pypistats.org`) scale with the job rate too, so capping npm sync jobs also caps `api.npmjs.org` traffic.
+The unit is job starts per second, so a registry with `rate_limit: 5` whose sync jobs each make three requests to the registry host produces roughly 15 requests per second at that host. Ecosystems that make many requests per job (Go's per-version `.mod` and `.info` fetches, Helm's version pagination) produce higher request rates than the limit alone suggests. Requests to secondary hosts such as PyPI's `pypistats.org` also count toward the traffic a job generates.
+
+The npm registry limit defaults to ten sync jobs per second. The low-priority `UpdateDownloadCountsWorker` has a separate limit of three requests per second to `api.npmjs.org`. A request covers up to 128 unscoped packages or one scoped package. After a 429, workers share the affected host's cooldown in Redis and reschedule waiting jobs without spending a retry.
 
 Rake tasks that call `Registry#sync_packages` directly (the non-async path used by `sync_in_batches?` ecosystems such as nixpkgs and julia) run in the cron container and are not throttled. Neither are requests made outside sync jobs, such as `all_package_names` calls that happen inside a rake task before any workers are enqueued.
 
 ## Setting a limit
 
 ```ruby
-Registry.find_by_name!('npmjs.org').update!(rate_limit: 3)
+Registry.find_by_name!('npmjs.org').update!(rate_limit: 10)
 ```
 
 `rate_limit` is stored in the registry's `metadata` json and validated as a positive number (integer or float), since sidekiq-throttled treats zero or negative as permanently throttled. A float below 1 gives fewer than one job per second, useful for hosts that 429 even at one job per second. Default limits for registries that have throttled us are set in [`db/seeds.rb`](../db/seeds.rb); production values are tuned via the console and may differ. Setting the value back to nil removes the cap:

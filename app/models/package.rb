@@ -241,7 +241,7 @@ class Package < ApplicationRecord
     return if Sidekiq::Queue.new('default').size > 20_000
     Package.active.frequently_synced
             .where(downloads: nil)
-            .where(ecosystem: ['cargo','clojars','conda','hackage','hex','homebrew','julia','npm','nuget','packagist','puppet','rubygems','pypi'])
+            .where(ecosystem: ['cargo','clojars','conda','hackage','hex','homebrew','julia','nuget','packagist','puppet','rubygems','pypi'])
             .limit(1000).select('packages.id, packages.last_synced_at, packages.registry_id, packages.rankings').each(&:sync_async)
   end
 
