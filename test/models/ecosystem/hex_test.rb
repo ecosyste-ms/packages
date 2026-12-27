@@ -143,6 +143,19 @@ class HexTest < ActiveSupport::TestCase
     ]
   end
 
+  test 'versions_metadata skips a release the registry no longer returns' do
+    stub_request(:get, "https://hex.pm/api/packages/phoenix_copy")
+      .to_return({ status: 200, body: file_fixture('hex/phoenix_copy') })
+    stub_request(:get, %r{https://hex.pm/api/packages/phoenix_copy/releases/0.1.0})
+      .to_return({ status: 404, body: { message: 'Page not found', status: 404 }.to_json })
+    stub_request(:get, "https://hex.pm/api/packages/phoenix_copy/releases/0.1.1")
+      .to_return({ status: 200, body: file_fixture('hex/0.1.1') })
+
+    versions_metadata = @ecosystem.versions_metadata(@ecosystem.package_metadata('phoenix_copy'))
+
+    assert_equal ['0.1.1'], versions_metadata.map { |version| version[:number] }
+  end
+
   test 'dependencies_metadata' do
     stub_request(:get, "https://hex.pm/api/packages/phoenix_copy/releases/0.1.0")
       .to_return({ status: 200, body: file_fixture('hex/0.1.0') })

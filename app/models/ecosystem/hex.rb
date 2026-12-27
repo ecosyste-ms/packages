@@ -82,6 +82,8 @@ module Ecosystem
       pkg_metadata[:releases].reject{|v| existing_version_numbers.include?(v['version'])}.sort_by{|v| v['version'] }.reverse.first(50).map do |version|
         vers = get("#{@registry_url}/api/packages/#{pkg_metadata[:name]}/releases/#{version["version"]}")
         return nil if vers.blank?
+        # a missing release comes back as a JSON error body
+        next if vers['checksum'].blank?
 
         retirement = vers['retirement']
         status = retirement.present? ? 'retired' : nil
