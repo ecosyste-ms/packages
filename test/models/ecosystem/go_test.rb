@@ -421,6 +421,30 @@ class GoTest < ActiveSupport::TestCase
     assert_requested(:get, url, times: 1)
   end
 
+  test 'indexed import skips a version filled by another sync during the manifest fetch' do
+    @registry.save!
+    name = @package.name
+    package = @registry.packages.create!(name: name, ecosystem: 'Go')
+    versions = %w[v1.1.0 v1.2.0].map { |v| { 'modulePath' => name, 'version' => v } }
+    Ecosystem::Go.any_instance.stubs(:fetch_all_versions).returns(versions)
+    Ecosystem::Go.any_instance.stubs(:fetch_package_metadata_from_pkgsite).returns(nil)
+    Package.any_instance.stubs(:check_status)
+    proxy = "https://proxy.golang.org/cached-only/#{name}/@v"
+    stub_request(:get, "#{proxy}/v1.1.0.mod").to_return do
+      version = package.versions.find_by!(number: 'v1.1.0')
+      version.dependencies.create!(package_name: 'example.org/shared', requirements: 'v1.0.0', kind: 'runtime', ecosystem: 'go')
+      { body: "module #{name}\nrequire example.org/shared v1.0.0\n" }
+    end
+    names = Array.new(101) { |i| "example.org/module#{i}" }
+    manifest = names.map { |dep| "require #{dep} v1.0.0" }.join("\n")
+    stub_request(:get, "#{proxy}/v1.2.0.mod").to_return(body: "module #{name}\n#{manifest}\n")
+
+    SyncPackageVersionWorker.new.perform(@registry.id, name, 'v1.2.0')
+
+    assert_equal ['example.org/shared'], package.versions.find_by!(number: 'v1.1.0').dependencies.pluck(:package_name)
+    assert_equal names.sort, package.versions.find_by!(number: 'v1.2.0').dependencies.order(:package_name).pluck(:package_name)
+  end
+
   test 'indexed imports fetch manifests for all new versions and leave historical repairs to full syncs' do
     @registry.save!
     name = @package.name
