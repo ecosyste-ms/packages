@@ -114,14 +114,14 @@ class UpdateDownloadCountsWorkerTest < ActiveSupport::TestCase
   test 'cursor stops at its request budget and resumes after the last scheduled name' do
     %w[@a/one @b/two @c/three @d/four].each { |name| package(name) }
     ordered = @registry.packages.order(:name).pluck(:name)
-    @registry.update!(downloads_rate_limit: 0.004)
+    @registry.update!(downloads_rate_limit: 0.005)
     2.times { Rake::Task['packages:update_download_counts'].execute }
     assert_equal ordered, UpdateDownloadCountsWorker.jobs.flat_map { |job| job['args'].last }
   end
 
   test 'one request covers several unscoped packages' do
     %w[first second third].each { |name| package(name) }
-    @registry.update!(downloads_rate_limit: 0.002)
+    @registry.update!(downloads_rate_limit: 0.0025)
     Rake::Task['packages:update_download_counts'].execute
     assert_equal %w[first second third], UpdateDownloadCountsWorker.jobs.sole['args'].last
   end

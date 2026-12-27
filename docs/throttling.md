@@ -47,7 +47,7 @@ Registry.find_by_name!('npmjs.org').update!(downloads_rate_limit: 0.25)
 
 Workers pick up changes within 60 seconds. Below one request per second, the interval rounds up to whole seconds. At higher rates, the limit rounds down to whole requests per second. Set `downloads_rate_limit` to `nil` to restore the default of `0.5`.
 
-Every ten minutes the cursor uses five sixths of the available requests, leaving room for new packages, top refreshes and retries. At the default rate that gives the cursor 250 requests per run.
+Every ten minutes the cursor uses two thirds of the available requests, leaving room for new packages, top refreshes and retries. At the default rate that gives the cursor 200 requests per run.
 
 ## Enqueue budget
 

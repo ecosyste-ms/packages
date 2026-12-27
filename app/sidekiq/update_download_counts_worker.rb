@@ -22,8 +22,8 @@ class UpdateDownloadCountsWorker
   end
 
   def self.cursor_budget(registry_id)
-    # Reserve one sixth of each ten-minute window for new packages, top refreshes and retries.
-    [(500 / request_interval(registry_id)).floor, 1].max
+    # Reserve one third of each ten-minute window for new packages, top refreshes and retries.
+    [400 * request_limit(registry_id) / request_period(registry_id), 1].max
   end
 
   def self.enqueue_batches(registry_id, names)
