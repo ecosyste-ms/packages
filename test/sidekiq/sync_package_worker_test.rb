@@ -25,6 +25,31 @@ class SyncPackageWorkerTest < ActiveSupport::TestCase
     assert_equal [[competing.id, 'MIT']], registry.packages.pluck(:id, :licenses)
   end
 
+  test 'a package committed by another sync before validation raises the same ignored error' do
+    registry = Registry.create!(name: 'Rubygems.org', url: 'https://rubygems.org', ecosystem: 'rubygems')
+    stub_request(:get, 'https://rubygems.org/api/v1/gems/graphql-client.json')
+      .to_return(status: 200, body: { name: 'graphql-client', licenses: ['MIT'] }.to_json)
+    other_sync = lambda do |package|
+      Package.insert_all!([package.attributes.slice('registry_id', 'name', 'ecosystem').merge(created_at: Time.current, updated_at: Time.current)])
+    end
+
+    Package.set_callback(:validation, :before, other_sync)
+    begin
+      assert_raises(Registry::ConcurrentPackageSync) { SyncPackageWorker.new.perform(registry.id, 'graphql-client') }
+    ensure
+      Package.skip_callback(:validation, :before, other_sync)
+    end
+  end
+
+  test 'an invalid new package still raises the validation error' do
+    registry = Registry.create!(name: 'Rubygems.org', url: 'https://rubygems.org', ecosystem: 'rubygems')
+    stub_request(:get, 'https://rubygems.org/api/v1/gems/graphql-client.json')
+      .to_return(status: 200, body: { name: 'graphql-client' }.to_json)
+    Package.any_instance.stubs(:save!).raises(ActiveRecord::RecordInvalid.new(Package.new))
+
+    assert_raises(ActiveRecord::RecordInvalid) { SyncPackageWorker.new.perform(registry.id, 'graphql-client') }
+  end
+
   {
     'empty error response' => { status: 402, body: '' },
     'null response' => { status: 200, body: 'null' },
