@@ -1,9 +1,9 @@
 class SyncPackageVersionWorker
   include Sidekiq::Worker
   include Sidekiq::Throttled::Job
-  sidekiq_options queue: :low,
+  sidekiq_options queue: :versions,
                   lock: :until_executed,
-                  lock_expiration: 1.hour.to_i
+                  lock_ttl: 1.day.to_i
   sidekiq_throttle_as :registry_host
 
   def perform(registry_id, name, version)

@@ -32,6 +32,16 @@ class UnseenControllerTest < ActionDispatch::IntegrationTest
     )
   end
 
+  test 'homebrew defaults to formulae and allows the cask registry by name' do
+    casks = Registry.create!(name: 'homebrew-cask', url: 'https://formulae.brew.sh/cask/', ecosystem: 'homebrew', metadata: { 'kind' => 'cask' })
+    formulae = Registry.create!(name: 'formulae.brew.sh', url: 'https://formulae.brew.sh', ecosystem: 'homebrew', default: true)
+
+    get unseen_ecosystem_path(ecosystem: 'homebrew')
+    assert_redirected_to unseen_path(registry: formulae.name)
+    get unseen_ecosystem_path(ecosystem: casks.name)
+    assert_redirected_to unseen_path(registry: casks.name)
+  end
+
   test 'should get index' do
     get unseen_path
     assert_response :success

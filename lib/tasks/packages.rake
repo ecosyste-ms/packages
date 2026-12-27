@@ -1,18 +1,87 @@
-def with_rake_lock(task_name, ttl: 3600)
+def with_rake_lock(task_name, ttl: 3600, renew: false)
   lock_key = "rake:lock:#{task_name}"
-  acquired = REDIS.set(lock_key, Process.pid, nx: true, ex: ttl)
+  token = SecureRandom.uuid
+  acquired = REDIS.set(lock_key, token, nx: true, ex: ttl)
   unless acquired
-    puts "Skipping #{task_name}: already running (lock held by pid #{REDIS.get(lock_key)})"
+    puts "Skipping #{task_name}: already running"
     return
   end
   begin
-    yield
+    if renew
+      timer = Concurrent::TimerTask.execute(execution_interval: ttl / 3.0) do
+        REDIS.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) end return 0",
+          keys: [lock_key], argv: [token, ttl])
+      end
+    end
+    yield -> { REDIS.get(lock_key) == token }
   ensure
-    REDIS.del(lock_key)
+    timer&.shutdown
+    REDIS.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0",
+      keys: [lock_key], argv: [token])
   end
 end
 
 namespace :packages do
+  desc 'Copy stored Debian or Ubuntu upstream IDs into the mirrored column (REGISTRY)'
+  task backfill_upstream_repository_ids: :environment do
+    registry = Registry.find_by!('lower(name) = ?', ENV.fetch('REGISTRY').downcase)
+    raise ArgumentError, 'Expected a Debian or Ubuntu registry' unless registry.ecosystem_instance.is_a?(Ecosystem::Deb)
+
+    updated = 0
+    scope = registry.packages.where(clickhouse_upstream_repository_id: nil).where("metadata->>'upstream_repository_id' IS NOT NULL")
+    scope.in_batches(of: 500, cursor: [:registry_id, :name]) do |batch|
+      updated += RepositoryIdBackfill.with_lock_retries("#{registry.name} upstream IDs") do
+        RepositoryIdBackfill.link_upstreams(batch)
+      end
+    end
+    puts "Updated #{updated} upstream repository IDs for #{registry.name}"
+  end
+
+  desc 'Recheck missing and homepage-only Debian or Ubuntu upstreams (REGISTRY, optional AFTER package name)'
+  task recheck_deb_upstreams: :environment do
+    registry = Registry.find_by!('lower(name) = ?', ENV.fetch('REGISTRY').downcase)
+    raise ArgumentError, 'Expected a Debian or Ubuntu registry' unless registry.ecosystem_instance.is_a?(Ecosystem::Deb)
+
+    batch = registry.packages.active.where('name > ?', ENV.fetch('AFTER', ''))
+      .where("metadata->>'upstream_repository_checked' = latest_release_number")
+      .where("coalesce(metadata->>'upstream_repository_url', '') = '' OR metadata->>'upstream_repository_source' = 'homepage'")
+      .order(:name).limit(100).pluck(:id, :name)
+    batch.each { |id, _| UpdateUpstreamRepositoryWorker.perform_async(id) }
+    puts "Selected #{batch.size} packages for #{registry.name}"
+    puts "Resume with AFTER=#{batch.last.last}" if batch.any?
+  end
+
+  desc 'Populate indexed names for Hugging Face packages with stored model IDs'
+  task backfill_huggingface_normalized_names: :environment do
+    Registry.where("lower(ecosystem) = ?", "huggingface").find_each do |registry|
+      count = registry.ecosystem_instance.backfill_normalized_names
+      puts "#{registry.name}: updated #{count} packages"
+    end
+  end
+
+  desc 'sync Packagist malware flags'
+  task sync_packagist_malware: :environment do
+    with_rake_lock('packages:sync_packagist_malware') do
+      Registry.where('lower(ecosystem) = ?', 'packagist').find_each do |registry|
+        registry.ecosystem_instance.sync_malware_async
+      end
+    end
+  end
+
+  desc 'queue dependencies that packages declare against each registry but are missing from the ecosystem'
+  task sync_declared_dependencies: :environment do
+    ecosystems = Ecosystem::Base.list.select(&:declared_repositories_key).map(&:lowercase_name)
+    Registry.where(ecosystem: ecosystems).find_each do |registry|
+      names = registry.sync_declared_dependency_packages
+      puts "#{registry.name}: #{names.size}"
+    end
+  end
+
+  desc 'print repositories declared by packages with counts of dependencies no registry in the ecosystem has'
+  task :declared_repositories, [:ecosystem, :limit] => :environment do |_t, args|
+    Registry.print_declared_repositories(args[:ecosystem], limit: (args[:limit] || 50).to_i)
+  end
+
   desc 'sync recently updated packages'
   task sync_recent: :environment do
     with_rake_lock('packages:sync_recent') do
@@ -44,6 +113,15 @@ namespace :packages do
 
       packages.in_batches(of: 1_000) do |batch|
         SyncPackageWorker.perform_bulk(batch.pluck(:name).map { |name| [registry.id, name, true] })
+      end
+    end
+  end
+
+  desc 'backfill latest_published_release_number'
+  task backfill_latest_published_release_number: :environment do
+    with_rake_lock('packages:backfill_latest_published_release_number', ttl: 24.hours.to_i) do
+      Package.where(latest_release_number: nil).where("versions_count > 0").in_batches(of: 1_000).each_with_index do |batch, i|
+        UpdateDetailsWorker.set(wait: i.minutes).perform_bulk(batch.pluck(:id).map { |id| [id] })
       end
     end
   end
@@ -136,7 +214,7 @@ namespace :packages do
   task update_download_counts: :environment do
     with_rake_lock('packages:update_download_counts') do
       Registry.where(ecosystem: 'npm').find_each do |r|
-        UpdateDownloadCountsWorker.perform_async(r.id, false)
+        r.enqueue_download_counts
       end
     end
   end
@@ -145,7 +223,7 @@ namespace :packages do
   task update_top_download_counts: :environment do
     with_rake_lock('packages:update_top_download_counts') do
       Registry.where(ecosystem: 'npm').find_each do |r|
-        UpdateDownloadCountsWorker.perform_async(r.id, true)
+        r.enqueue_download_counts(top: true)
       end
     end
   end
@@ -168,6 +246,13 @@ namespace :packages do
   task update_rankings: :environment do
     with_rake_lock('packages:update_rankings') do
       Package.update_rankings_async
+    end
+  end
+
+  desc 'recompute rankings for every registry'
+  task update_registry_rankings: :environment do
+    with_rake_lock('packages:update_registry_rankings') do
+      Registry.find_each(&:update_rankings_async)
     end
   end
 
@@ -218,8 +303,8 @@ namespace :packages do
 
   desc 'sync batch registries outdated'
   task sync_batch_registries_outdated: :environment do
-    with_rake_lock('packages:sync_batch_registries_outdated') do
-      Registry.sync_in_batches_outdated
+    with_rake_lock('packages:sync_batch_registries_outdated', renew: true) do |lock_owned|
+      Registry.sync_in_batches_outdated(&lock_owned)
     end
   end
 
@@ -234,14 +319,6 @@ namespace :packages do
   task update_critical: :environment do
     Registry.all.find_each do |registry|
       registry.find_critical_packages
-    end
-  end
-
-  desc 'clean up sidekiq unique jobs'
-  task clean_up_sidekiq_unique_jobs: :environment do
-    with_rake_lock('packages:clean_up_sidekiq_unique_jobs') do
-      SidekiqUniqueJobs::Digests.new.delete_by_pattern("*", count: 10_000)
-      SidekiqUniqueJobs::ExpiringDigests.new.delete_by_pattern("*", count: 10_000)
     end
   end
 

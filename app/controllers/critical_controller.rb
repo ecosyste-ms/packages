@@ -1,6 +1,9 @@
 require 'matrix'
 
 class CriticalController < ApplicationController
+  include ClickhouseReads
+  prepend_around_action :scatter_headers, only: :scatter
+
   def index
     scope = Package.critical.includes(:registry)
 
@@ -19,32 +22,43 @@ class CriticalController < ApplicationController
     @registries = Package.critical.group(:registry).count.sort_by{|r, c| c}
   end
 
+  def scatter_headers(&block)
+    with_clickhouse_headers(clickhouse_enabled?("CLICKHOUSE_SCATTER_REGISTRIES", params[:registry] || "global"), &block)
+  end
+
   def scatter
-    excluded_ecosystems = ['puppet', 'homebrew', 'nuget', 'docker']
-    excluded_registry_ids = Registry.where(ecosystem: excluded_ecosystems).pluck(:id)
-    scope = Package.critical.where.not(registry_id: excluded_registry_ids).where('packages.downloads > 0').includes(:registry).select('registry_id, packages.downloads, packages.dependent_repos_count, packages.dependent_packages_count, packages.docker_downloads_count, packages.docker_dependents_count, packages.repo_metadata')
-
     @registry = Registry.find_by_name!(params[:registry]) if params[:registry]
-
-    scope = scope.where(registry_id: @registry.id) if params[:registry]
-
-    if params[:sort].present? || params[:order].present?
-      scope = scope.order(package_sort_order(default: 'downloads'))
-    else
-      scope = scope.order('packages.downloads DESC nulls last')
-    end
-
-    @packages = scope.limit(9000)
-    
     @comparison_field = params[:comparison_field].presence || 'dependent_repos_count'
-    @valid_fields = ['dependent_repos_count', 'stargazers_count', 'forks_count', 'dependent_packages_count', 'docker_downloads_count', 'docker_dependents_count']
-    
+    @valid_fields = ClickhouseDiscovery::FIELDS.keys
     unless @valid_fields.include?(@comparison_field)
       return render json: { error: 'Invalid comparison field' }, status: :bad_request
     end
 
-    values = @packages.map { |pkg| [pkg.downloads, pkg.send(@comparison_field)] }.reject { |x, y| x.nil? || y.nil? || x == 0 || y == 0 }
+    excluded = Registry.where(ecosystem: %w[puppet homebrew nuget docker]).pluck(:id)
+    result = clickhouse_result do
+      ClickhouseDiscovery.scatter(@registry, excluded, @comparison_field) if params[:sort].blank? && params[:order].blank?
+    end
+    if result
+      @points, counts = result
+      @registries = Registry.where(id: counts.keys).map { |r| [r, counts.fetch(r.id)] }
+    else
+      scope = Package.critical.where.not(registry_id: excluded).where('packages.downloads > 0')
+      @registries = scope.group(:registry).count.to_a
+      scope = scope.where(registry_id: @registry.id) if @registry
+      packages = scope.order(package_sort_order(default: 'downloads')).limit(9000)
+      @points = packages.select(:downloads, :dependent_repos_count, :dependent_packages_count, :docker_downloads_count,
+                               :docker_dependents_count, :repo_metadata).filter_map do |pkg|
+        value = case @comparison_field
+                when "stargazers_count" then pkg.stargazers_count
+                when "forks_count" then pkg.forks_count
+                else pkg[@comparison_field]
+                end
+        [pkg.downloads, value] unless value.nil?
+      end
+    end
+    @registries.sort_by! { |_, count| count }
 
+    values = @points.reject { |_, y| y == 0 }
     if values.size >= 2
       x_values, y_values = values.transpose
       mean_x = x_values.sum / x_values.size
@@ -58,8 +72,6 @@ class CriticalController < ApplicationController
     else
       @correlation_coefficient = nil
     end
-
-    @registries = Package.where.not(registry_id: excluded_registry_ids).critical.where('packages.downloads > 0').group(:registry).count.sort_by{|r, c| c}
   end
 
   def sole_maintainers

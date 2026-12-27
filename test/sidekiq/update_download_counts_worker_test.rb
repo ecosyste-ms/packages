@@ -1,79 +1,101 @@
 require "test_helper"
+require 'rake'
 
 class UpdateDownloadCountsWorkerTest < ActiveSupport::TestCase
   setup do
+    Rails.application.load_tasks unless Rake::Task.task_defined?('packages:update_download_counts')
     @registry = Registry.create!(name: 'npmjs.org', url: 'https://registry.npmjs.org', ecosystem: 'npm')
-    @a = @registry.packages.create!(name: 'aaa', ecosystem: 'npm')
-    @b = @registry.packages.create!(name: 'bbb', ecosystem: 'npm', downloads_updated_at: 1.day.ago)
-    @removed = @registry.packages.create!(name: 'gone', ecosystem: 'npm', status: 'removed')
+    @base = 'https://api.npmjs.org/downloads/point/last-month'
+    @keys = %w[api.npmjs.org registry.npmjs.org].map { |host| "packages:test:npm:#{host}:cooldown" }
+    REDIS.del(*@keys)
+    UpdateDownloadCountsWorker.clear
   end
 
-  test "perform delegates to Registry#update_download_counts" do
-    Registry.any_instance.expects(:update_download_counts).with(top: false, limit: 1000)
-    UpdateDownloadCountsWorker.new.perform(@registry.id)
+  teardown do
+    REDIS.del(*@keys)
+    UpdateDownloadCountsWorker.clear
   end
 
-  test "perform refreshes the top 10,000 packages" do
-    Registry.any_instance.expects(:update_download_counts).with(top: true, limit: 10_000)
-    UpdateDownloadCountsWorker.new.perform(@registry.id, true)
+  def package(name, **attrs)
+    @registry.packages.create!(name: name, ecosystem: 'npm', **attrs)
   end
 
-  test "shares the registry_host throttle strategy" do
-    assert_same Sidekiq::Throttled::Registry.get(:registry_host),
-                Sidekiq::Throttled::Registry.get('UpdateDownloadCountsWorker')
-  end
-
-  test "update_download_counts walks by name, stamps timestamps and skips removed" do
-    @registry.ecosystem_instance.expects(:fetch_download_counts).with(['aaa', 'bbb']).returns('aaa' => 42)
-    processed = @registry.update_download_counts(limit: 10)
-    assert_equal 2, processed
-    assert_equal 42, @a.reload.downloads
-    assert_not_nil @a.downloads_updated_at
-    assert_nil @b.reload.downloads
-    assert @b.downloads_updated_at > 1.hour.ago
-    assert_nil @removed.reload.downloads_updated_at
-    assert_equal 'bbb', @registry.reload.metadata['download_counts_cursor']
-  end
-
-  test "update_download_counts advances cursor and wraps at end" do
-    @registry.ecosystem_instance.expects(:fetch_download_counts).with(['aaa']).returns({})
-    @registry.update_download_counts(limit: 1)
-    assert_equal 'aaa', @registry.reload.metadata['download_counts_cursor']
-
-    @registry.ecosystem_instance.expects(:fetch_download_counts).with(['bbb']).returns({})
-    @registry.update_download_counts(limit: 1)
-    assert_equal 'bbb', @registry.reload.metadata['download_counts_cursor']
-
-    assert_equal 0, @registry.update_download_counts(limit: 1)
+  test 'cursor refresh separates scoped packages, skips fresh and removed names and wraps' do
+    a = package('aaa', downloads: 42)
+    b = package('bbb', downloads: 50)
+    scoped = package('@scope/pkg')
+    package('fresh', downloads_updated_at: Time.current)
+    package('gone', status: 'removed')
+    stub_request(:get, "#{@base}/aaa,bbb").to_return(body: '{"aaa":{"downloads":0},"bbb":null}')
+    stub_request(:get, "#{@base}/%40scope/pkg").to_return(body: '{"downloads":7}')
+    task = Rake::Task['packages:update_download_counts']
+    task.execute
+    assert_equal 2, UpdateDownloadCountsWorker.jobs.size
+    UpdateDownloadCountsWorker.drain
+    assert_equal 0, a.reload.downloads
+    assert_not_nil a.downloads_updated_at
+    assert_equal 50, b.reload.downloads
+    assert_nil b.downloads_updated_at
+    assert_equal 7, scoped.reload.downloads
+    assert_equal 'fresh', @registry.reload.metadata['download_counts_cursor']
+    task.execute
     assert_equal '', @registry.reload.metadata['download_counts_cursor']
   end
 
-  test "update_download_counts writes a zero count" do
-    @a.update_column(:downloads, 999)
-    @registry.ecosystem_instance.expects(:fetch_download_counts).with(['aaa', 'bbb']).returns('aaa' => 0)
-    @registry.update_download_counts(limit: 10)
-    assert_equal 0, @a.reload.downloads
+  test 'top refresh rechecks freshness at execution and leaves the cursor alone' do
+    a = package('aaa', downloads: 50)
+    b = package('bbb', downloads: 30)
+    Rake::Task['packages:update_top_download_counts'].execute
+    a.update_column(:downloads_updated_at, Time.current)
+    stub_request(:get, "#{@base}/bbb").to_return(body: '{"downloads":100}')
+    UpdateDownloadCountsWorker.drain
+    assert_equal 100, b.reload.downloads
+    assert_nil @registry.reload.metadata.to_h['download_counts_cursor']
   end
 
-  test "top mode picks highest-download packages and does not touch the cursor" do
-    @a.update_column(:downloads, 100)
-    @b.update_column(:downloads, 50)
-    @registry.ecosystem_instance.expects(:fetch_download_counts).with(['aaa', 'bbb']).returns('aaa' => 110, 'bbb' => 55)
-    @registry.update_download_counts(limit: 10, top: true)
-    assert_equal 110, @a.reload.downloads
-    assert_equal 55, @b.reload.downloads
-    assert_nil @registry.reload.metadata['download_counts_cursor']
+  test 'schedules at most 128 names per request with a separate download throttle' do
+    names = (1..129).map { |i| "pkg#{i}" }
+    UpdateDownloadCountsWorker.enqueue_batches(@registry.id, names)
+    jobs = UpdateDownloadCountsWorker.jobs
+    assert_equal [names.first(128), ['pkg129']], jobs.map { |job| job['args'].last }
+    assert_in_delta 1.0 / 3, jobs.last.fetch('at') - jobs.first.fetch('at'), 0.01
+    refute_same Sidekiq::Throttled::Registry.get(:registry_host),
+                Sidekiq::Throttled::Registry.get('UpdateDownloadCountsWorker')
   end
 
-  test "cursor write goes through merge_metadata_key" do
-    @registry.expects(:merge_metadata_key).with('download_counts_cursor', 'bbb')
-    @registry.ecosystem_instance.expects(:fetch_download_counts).with(['aaa', 'bbb']).returns({})
-    @registry.update_download_counts(limit: 10)
+  test 'a transient failure preserves the old count and leaves the package due' do
+    a = package('aaa', downloads: 42)
+    stub_request(:get, "#{@base}/aaa").to_return(status: 503)
+    assert_raises(Faraday::ServerError) { UpdateDownloadCountsWorker.new.perform(@registry.id, [a.name]) }
+    assert_equal 42, a.reload.downloads
+    assert_nil a.downloads_updated_at
   end
 
-  test "update_download_counts is a no-op when ecosystem has no fetch_download_counts" do
-    r = Registry.create!(name: 'crates.io', url: 'https://crates.io', ecosystem: 'cargo')
-    r.packages.create!(name: 'x', ecosystem: 'cargo')
-    assert_equal 0, r.update_download_counts
+  test 'a download cooldown is shared across workers without blocking registry sync' do
+    a = package('aaa', downloads: 42)
+    stub_request(:get, "#{@base}/aaa").to_return(status: 429, headers: { 'Retry-After' => '120' })
+    2.times do
+      error = assert_raises(Ecosystem::Npm::RateLimited) { UpdateDownloadCountsWorker.new.perform(@registry.id, ['aaa']) }
+      assert_in_delta 120, error.delay, 2
+    end
+    assert_requested :get, "#{@base}/aaa", times: 1
+    assert_nil a.reload.downloads_updated_at
+    assert_equal 42, a.downloads
+    stub_request(:get, 'https://registry.npmjs.org/base62').to_return(body: file_fixture('npm/base62'))
+    assert_equal 'base62', @registry.ecosystem_instance.package_metadata('base62')[:name]
+  end
+
+  test 'registry 429 pauses both sync workers without updating package status' do
+    a = package('aaa')
+    stub_request(:get, 'https://registry.npmjs.org/aaa').to_return(status: 429, headers: { 'Retry-After' => 2.minutes.from_now.httpdate })
+    error = assert_raises(Ecosystem::Npm::RateLimited) { SyncPackageWorker.new.perform(@registry.id, a.name) }
+    assert_in_delta 120, error.delay, 2
+    assert_raises(Ecosystem::Npm::RateLimited) { SyncPackageByIdWorker.new.perform(@registry.id, a.id) }
+    assert_requested :get, 'https://registry.npmjs.org/aaa', times: 1
+    assert_operator SyncPackageWorker.sidekiq_retry_in_block.call(0, error), :>=, error.delay
+    assert_nil a.reload.last_synced_at
+    stub_request(:get, "#{@base}/aaa").to_return(body: '{"downloads":8}')
+    UpdateDownloadCountsWorker.new.perform(@registry.id, [a.name])
+    assert_equal 8, a.reload.downloads
   end
 end

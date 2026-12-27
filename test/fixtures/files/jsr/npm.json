@@ -1,0 +1,11 @@
+{
+  "versions": {
+    "1.0.14": {
+      "dist": {
+        "tarball": "https://npm.jsr.io/~/11/@jsr/std__assert/1.0.14.tgz",
+        "shasum": "FB6523859FDF960BBCC5300CE2A2F7F2D6EAEB35",
+        "integrity": "sha512-BcjBimpxuy7mXjWo7sZ3TtPitx91w3UqssyY92RmJIuoMGYywZRGxaxqK9/oybljbZbZpPOSrkgQI9wKpgZ9vQ=="
+      }
+    }
+  }
+}

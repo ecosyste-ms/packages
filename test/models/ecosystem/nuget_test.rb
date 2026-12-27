@@ -125,6 +125,192 @@ class NugetTest < ActiveSupport::TestCase
     assert_equal({}, @ecosystem.verified_metadata({ "data" => [{ "totalDownloads" => 0 }] }))
   end
 
+  test 'sync ignores NuGet search results for other package IDs' do
+    registry = Registry.create!(name: 'NuGet.org', url: 'https://www.nuget.org', ecosystem: 'nuget')
+
+    %w[not or].each do |name|
+      stub_nuget_search_import(name, [
+        { id: 'Newtonsoft.Json', totalDownloads: 9_325_394_018, verified: true,
+          owners: %w[dotnetfoundation jamesnk newtonsoft], versions: [{ version: '1.0.0', downloads: 1234 }] },
+        { id: "#{name}.Extensions", totalDownloads: 200, verified: true,
+          owners: ['other-owner'], versions: [{ version: '1.0.0', downloads: 200 }] }
+      ])
+
+      package = registry.sync_package(name).reload
+      SyncMaintainersWorker.new.perform(package.id)
+
+      assert_nil package.downloads
+      assert_not package.metadata.key?('verified')
+      assert_nil package.versions.find_by!(number: '1.0.0').metadata['downloads']
+      assert_empty package.maintainers.reload
+    end
+  end
+
+  test 'sync uses a case-insensitive exact NuGet search match after unrelated results' do
+    registry = Registry.create!(name: 'NuGet.org', url: 'https://www.nuget.org', ecosystem: 'nuget')
+    stub_nuget_search_import('not', [
+      { id: 'Not.Extensions', totalDownloads: 5000, verified: true,
+        owners: ['other-owner'], versions: [{ version: '1.0.0', downloads: 5000 }] },
+      { id: 'Not', totalDownloads: 855, verified: false,
+        owners: ['UthmanRahimi'], versions: [{ version: '1.0.0', downloads: 855 }] }
+    ])
+
+    package = registry.sync_package('not').reload
+    SyncMaintainersWorker.new.perform(package.id)
+
+    assert_equal 855, package.downloads
+    assert_equal false, package.metadata['verified']
+    assert_equal 855, package.versions.find_by!(number: '1.0.0').metadata['downloads']
+    assert_equal ['UthmanRahimi'], package.maintainers.reload.pluck(:login)
+  end
+
+  test 'sync handles an empty NuGet search response' do
+    registry = Registry.create!(name: 'NuGet.org', url: 'https://www.nuget.org', ecosystem: 'nuget')
+    stub_nuget_search_import('not', [])
+
+    package = registry.sync_package('not').reload
+    SyncMaintainersWorker.new.perform(package.id)
+
+    assert_nil package.downloads
+    assert_not package.metadata.key?('verified')
+    assert_nil package.versions.find_by!(number: '1.0.0').metadata['downloads']
+    assert_empty package.maintainers.reload
+  end
+
+  test 'sync takes repository metadata from the last listed release and keeps unlisted versions' do
+    registry = Registry.create!(name: 'NuGet.org', url: 'https://www.nuget.org', ecosystem: 'nuget')
+    entries = [
+      { id: 'ApacheThrift', version: '0.25.0', listed: true, published: '2026-09-30T23:21:22.987Z' },
+      { id: 'ApacheThrift', version: '1.0.0-dev', listed: false, published: '1900-01-01T00:00:00Z', deprecation: { reasons: ['Other'] } }
+    ]
+    registration = { items: [{ items: entries.map { |entry| { catalogEntry: entry } } }] }
+    stub_request(:get, 'https://api.nuget.org/v3/registration5-gz-semver2/apachethrift/index.json')
+      .to_return(body: registration.to_json)
+    stub_request(:get, 'https://azuresearch-usnc.nuget.org/query?q=packageid:apachethrift')
+      .to_return(body: { data: [] }.to_json)
+    base = 'https://api.nuget.org/v3-flatcontainer/apachethrift'
+    stub_request(:get, "#{base}/index.json").to_return(body: { versions: entries.pluck(:version) }.to_json)
+    stub_request(:get, "#{base}/0.25.0/apachethrift.nuspec")
+      .to_return(body: '<package><metadata><repository type="git" url="https://github.com/apache/thrift"/></metadata></package>')
+    stub_request(:get, "#{base}/1.0.0-dev/apachethrift.nuspec").to_return(body: '<package><metadata/></package>')
+    stub_request(:get, 'https://www.nuget.org/packages/apachethrift/').to_return(status: 200)
+
+    package = registry.sync_package('apachethrift').reload
+
+    assert_equal 'https://github.com/apache/thrift', package.repository_url
+    assert_equal false, package.versions.find_by!(number: '1.0.0-dev').metadata['listed']
+  end
+
+  test 'package metadata treats a missing listed flag as listed' do
+    stub_nuget_search_import('example', [], entries: [
+      { version: '1.0.0', listed: true, description: 'Older' },
+      { version: '2.0.0', description: 'Implicitly listed' },
+      { version: '3.0.0', listed: false, description: 'Unlisted' }
+    ])
+
+    assert_equal 'Implicitly listed', @ecosystem.package_metadata('example')[:description]
+  end
+
+  test 'package metadata falls back to the last release when all versions are unlisted' do
+    stub_nuget_search_import('example', [], entries: [
+      { version: '1.0.0', listed: false, description: 'First' },
+      { version: '2.0.0', listed: false, description: 'Last' }
+    ])
+
+    assert_equal 'Last', @ecosystem.package_metadata('example')[:description]
+  end
+
+  test 'package metadata uses an explicit GitHub SHA from a previous listed release' do
+    marker = 'GitHub SHA: https://github.com/dotnet/corefx/tree/eede273a4dfabcea608621f5e1bbf8ad00584cfb'
+    metadata = metadata_with_descriptions(
+      { description: "TFS ID: 1599443, #{marker}" },
+      { description: marker.upcase },
+      { description: 'Regular expression engine', projectUrl: 'https://dot.net/' }
+    )
+
+    assert_equal 'https://github.com/dotnet/corefx', metadata[:repository_url]
+    assert_equal 'Regular expression engine', metadata[:description]
+  end
+
+  test 'package metadata ignores ambiguous commit links within a description or across releases' do
+    first = "GitHub SHA: https://github.com/example/one/tree/#{'a' * 40}"
+    second = "GitHub SHA: https://github.com/example/two/tree/#{'b' * 40}"
+
+    assert_empty metadata_with_descriptions({ description: "#{first} #{second}" })[:repository_url]
+    assert_empty metadata_with_descriptions({ description: "#{first} (#{second})" })[:repository_url]
+    assert_equal 'https://github.com/example/one', metadata_with_descriptions({ description: "(#{first})" })[:repository_url]
+    assert_empty metadata_with_descriptions({ description: "(#{first}a)" })[:repository_url]
+    assert_empty metadata_with_descriptions({ description: first }, { description: second })[:repository_url]
+  end
+
+  test 'package metadata skips unlisted releases, ordinary links and incomplete GitHub SHAs' do
+    link = "https://github.com/example/one/tree/#{'a' * 40}"
+    metadata = metadata_with_descriptions(
+      { description: "GitHub SHA: #{link}", listed: false },
+      { description: "See #{link}" },
+      { description: 'GitHub SHA: https://github.com/example/one/tree/abc123' }
+    )
+
+    assert_empty metadata[:repository_url]
+  end
+
+  test 'a nuspec repository takes precedence over a description link' do
+    @ecosystem.stubs(:parse_nuspec_metadata).returns(repository: { url: 'https://github.com/example/current' })
+    metadata = metadata_with_descriptions({ description: "GitHub SHA: https://github.com/example/old/tree/#{'a' * 40}" })
+
+    assert_equal 'https://github.com/example/current', metadata[:repository_url]
+  end
+
+  test 'sync preserves an existing repository when the nuspec request fails' do
+    registry = Registry.create!(name: 'NuGet.org', url: 'https://www.nuget.org', ecosystem: 'nuget')
+    package = registry.packages.create!(name: 'example', ecosystem: 'nuget', repository_url: 'https://github.com/example/current')
+    stub_nuget_search_import('example', [], entries: [
+      { version: '1.0.0', listed: true, description: "GitHub SHA: https://github.com/example/old/tree/#{'a' * 40}" },
+      { version: '2.0.0', listed: true, description: 'Current', projectUrl: 'https://dot.net/' }
+    ])
+    stub_request(:get, 'https://api.nuget.org/v3-flatcontainer/example/2.0.0/example.nuspec').to_return(status: 503)
+
+    registry.sync_package('example', force: true)
+
+    assert_equal 'Current', package.reload.description
+    assert_equal 'https://github.com/example/current', package.repository_url
+  end
+
+  test 'an unrecognized nuspec repository stays nil without a description match' do
+    @ecosystem.stubs(:parse_nuspec_metadata).returns(repository: { url: 'https://example.org/project' })
+
+    assert_nil metadata_with_descriptions({ description: 'Example' })[:repository_url]
+  end
+
+  def metadata_with_descriptions(*entries)
+    releases = entries.each_with_index.map do |entry, index|
+      { 'catalogEntry' => { 'listed' => true, 'version' => "1.0.#{index}" }.merge(entry.stringify_keys) }
+    end
+    @ecosystem.stubs(:fetch_package_metadata).returns(name: 'example', releases: releases, download_stats: {})
+    stub_request(:get, %r{https://api\.nuget\.org/v3-flatcontainer/example/}).to_return(status: 404)
+    @ecosystem.package_metadata('example')
+  end
+
+  def stub_nuget_search_import(name, results, entries: nil)
+    entries ||= [{
+      id: name, version: '1.0.0', description: "#{name} package",
+      published: '2018-12-17T13:00:31Z', listed: true, dependencyGroups: []
+    }]
+    registration = { items: [{ items: entries.map { |entry| { catalogEntry: entry } } }] }
+    stub_request(:get, "https://api.nuget.org/v3/registration5-gz-semver2/#{name}/index.json")
+      .to_return(status: 200, body: registration.to_json)
+    stub_request(:get, "https://azuresearch-usnc.nuget.org/query?q=packageid:#{name}")
+      .to_return(status: 200, body: { data: results }.to_json)
+    entries.each do |entry|
+      stub_request(:get, "https://api.nuget.org/v3-flatcontainer/#{name}/#{entry[:version]}/#{name}.nuspec")
+        .to_return(status: 404)
+    end
+    stub_request(:get, "https://api.nuget.org/v3-flatcontainer/#{name}/index.json")
+      .to_return(status: 200, body: { versions: entries.pluck(:version) }.to_json)
+    stub_request(:get, "https://www.nuget.org/packages/#{name}/")
+      .to_return(status: 200)
+  end
+
   test 'versions_metadata' do
     stub_request(:get, "https://api.nuget.org/v3/registration5-gz-semver2/ogcapi.net.sqlserver/index.json")
       .to_return({ status: 200, body: file_fixture('nuget/ogcapi.net.sqlserver') })

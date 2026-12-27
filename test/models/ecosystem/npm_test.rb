@@ -7,7 +7,6 @@ class NpmTest < ActiveSupport::TestCase
     @package = Package.new(ecosystem: 'npm', name: 'base62')
     @version = @package.versions.build(number: '2.0.1')
     @maintainer = @registry.maintainers.build(login: 'foo')
-    @ecosystem.stubs(:sleep)
   end
 
   test 'registry_url' do
@@ -108,7 +107,7 @@ class NpmTest < ActiveSupport::TestCase
     assert_equal package_metadata[:downloads_period], "last-month"
     assert_not_requested :get, "https://api.npmjs.org/downloads/point/last-month/base62"
     assert_nil package_metadata[:namespace]
-    assert_equal package_metadata[:metadata], {"funding"=>nil, "dist-tags"=>{"latest"=>"2.0.1"}, "contentPolicy"=>nil}
+    assert_equal package_metadata[:metadata], {"funding"=>nil, "dist-tags"=>{"latest"=>"2.0.1"}, "contentPolicy"=>nil, "repository"=>{"type"=>"git", "url"=>"git+https://github.com/base62/base62.js.git"}}
   end
 
   test 'versions_metadata' do
@@ -129,6 +128,7 @@ class NpmTest < ActiveSupport::TestCase
     assert_equal first_version[:metadata]["engines"], {"node"=>"*"}
     assert_nil first_version[:metadata]["exports"]
     assert_nil first_version[:metadata]["browserify"]
+    assert_equal({"type"=>"git", "url"=>"git://github.com/andrew/base62.js.git"}, first_version[:metadata]["repository"])
   
   end
 
@@ -152,67 +152,6 @@ class NpmTest < ActiveSupport::TestCase
       .to_return(status: 200, body: '{"base62":{"downloads":10},"express":{"downloads":20}}', headers: { 'Content-Type' => 'application/json' })
     counts = @ecosystem.fetch_download_counts(['base62', 'express'])
     assert_equal({ 'base62' => 10, 'express' => 20 }, counts)
-  end
-
-  test 'fetch_download_counts fetches scoped names individually' do
-    stub_request(:get, "https://api.npmjs.org/downloads/point/last-month/lodash,express")
-      .to_return(status: 200, body: '{"lodash":{"downloads":5},"express":{"downloads":6}}', headers: { 'Content-Type' => 'application/json' })
-    stub_request(:get, "https://api.npmjs.org/downloads/point/last-month/@scope/pkg")
-      .to_return(status: 200, body: '{"downloads":7,"package":"@scope/pkg"}', headers: { 'Content-Type' => 'application/json' })
-    counts = @ecosystem.fetch_download_counts(['@scope/pkg', 'lodash', 'express'])
-    assert_equal 5, counts['lodash']
-    assert_equal 6, counts['express']
-    assert_equal 7, counts['@scope/pkg']
-  end
-
-  test 'fetch_download_counts paces requests' do
-    stub_request(:get, "https://api.npmjs.org/downloads/point/last-month/lodash,express")
-      .to_return(status: 200, body: '{}', headers: { 'Content-Type' => 'application/json' })
-    stub_request(:get, "https://api.npmjs.org/downloads/point/last-month/@scope/pkg")
-      .to_return(status: 200, body: '{"downloads":7}', headers: { 'Content-Type' => 'application/json' })
-    @ecosystem.expects(:sleep).with(Ecosystem::Npm::DOWNLOADS_REQUEST_INTERVAL).once
-
-    @ecosystem.fetch_download_counts(['@scope/pkg', 'lodash', 'express'])
-  end
-
-  test 'fetch_download_counts slices unscoped names into batches of 128' do
-    names = (1..130).map { |i| "pkg#{i}" }
-    stub_request(:get, %r{https://api\.npmjs\.org/downloads/point/last-month/pkg1,.*,pkg128$})
-      .to_return(status: 200, body: '{}', headers: { 'Content-Type' => 'application/json' })
-    stub_request(:get, "https://api.npmjs.org/downloads/point/last-month/pkg129,pkg130")
-      .to_return(status: 200, body: '{"pkg129":{"downloads":1}}', headers: { 'Content-Type' => 'application/json' })
-    counts = @ecosystem.fetch_download_counts(names)
-    assert_equal 1, counts['pkg129']
-  end
-
-  test 'fetch_download_counts routes a lone unscoped name through the single-package path' do
-    stub_request(:get, "https://api.npmjs.org/downloads/point/last-month/lodash")
-      .to_return(status: 200, body: '{"downloads":9,"package":"lodash"}', headers: { 'Content-Type' => 'application/json' })
-    assert_equal({ 'lodash' => 9 }, @ecosystem.fetch_download_counts(['lodash']))
-  end
-
-  test 'fetch_download_counts routes a single-name trailing slice through the single-package path' do
-    names = (1..129).map { |i| "pkg#{i}" }
-    stub_request(:get, %r{https://api\.npmjs\.org/downloads/point/last-month/pkg1,.*,pkg128$})
-      .to_return(status: 200, body: '{}', headers: { 'Content-Type' => 'application/json' })
-    stub_request(:get, "https://api.npmjs.org/downloads/point/last-month/pkg129")
-      .to_return(status: 200, body: '{"downloads":3,"package":"pkg129"}', headers: { 'Content-Type' => 'application/json' })
-    assert_equal 3, @ecosystem.fetch_download_counts(names)['pkg129']
-  end
-
-  test 'fetch_download_counts ignores non-hash bulk response' do
-    stub_request(:get, "https://api.npmjs.org/downloads/point/last-month/a,b")
-      .to_return(status: 500, body: 'null', headers: { 'Content-Type' => 'application/json' })
-    assert_equal({}, @ecosystem.fetch_download_counts(['a', 'b']))
-  end
-
-  test 'fetch_download_counts continues after a bulk request errors' do
-    names = (1..130).map { |i| "pkg#{i}" }
-    stub_request(:get, %r{https://api\.npmjs\.org/downloads/point/last-month/pkg1,.*,pkg128$})
-      .to_return(status: 500, body: 'not json', headers: { 'Content-Type' => 'application/json' })
-    stub_request(:get, "https://api.npmjs.org/downloads/point/last-month/pkg129,pkg130")
-      .to_return(status: 200, body: '{"pkg129":{"downloads":1}}', headers: { 'Content-Type' => 'application/json' })
-    assert_equal 1, @ecosystem.fetch_download_counts(names)['pkg129']
   end
 
   test 'check_status uses memoized metadata without extra HTTP request' do
@@ -245,4 +184,87 @@ class NpmTest < ActiveSupport::TestCase
     assert_equal first_version[:metadata]["contentPolicy"], {"class"=>"dual-use"}
     assert_equal package_metadata[:metadata]["contentPolicy"], {"class"=>"dual-use"}
   end
+
+  test 'repository_url with string repository in latest version' do
+    url = @ecosystem.repository_url({}, { "repository" => "https://github.com/foo/bar" })
+    assert_equal "https://github.com/foo/bar", url
+  end
+
+  test 'repository_url expands github shorthand in latest version' do
+    url = @ecosystem.repository_url({}, { "repository" => { "type" => "git", "url" => "github:foo/bar" } })
+    assert_equal "https://github.com/foo/bar", url
+  end
+
+  test 'repository_url expands bare owner/repo shorthand in latest version' do
+    url = @ecosystem.repository_url({}, { "repository" => "foo/bar" })
+    assert_equal "https://github.com/foo/bar", url
+  end
+
+  test 'repository_url falls back to package level repository' do
+    package = { "repository" => { "type" => "git", "url" => "https://github.com/foo/package" } }
+    url = @ecosystem.repository_url(package, {})
+    assert_equal "https://github.com/foo/package", url
+  end
+
+  test 'repository_url unwraps repository arrays' do
+    url = @ecosystem.repository_url({}, { "repository" => [{ "type" => "git", "url" => "https://github.com/foo/arr" }] })
+    assert_equal "https://github.com/foo/arr", url
+  end
+
+  test 'repository_url keeps placeholder exclusions' do
+    package = { "repository" => "npm/security-holder" }
+    url = @ecosystem.repository_url(package, {})
+    assert_nil url
+  end
+
+  test 'repository metadata imports string, object, shorthand, fallback, array and placeholder forms' do
+    {
+      'string-version' => 'https://github.com/date-fns/date-fns',
+      'github-object' => 'https://github.com/moment/moment',
+      'bare-string' => 'https://github.com/foo/bar',
+      'package-fallback' => 'https://github.com/foo/package',
+      'array' => 'https://github.com/foo/arr',
+      'placeholder' => nil
+    }.each do |fixture, expected|
+      source = JSON.parse(file_fixture("npm/repository-#{fixture}.json").read)
+      source['time'] = {}
+      stub_request(:get, 'https://registry.npmjs.org/fixture-repo')
+        .to_return(status: 200, body: source.to_json)
+      stub_request(:get, 'https://api.npmjs.org/downloads/point/last-month/fixture-repo')
+        .to_return(status: 200, body: '{"downloads":1}')
+      @ecosystem = Ecosystem::Npm.new(@registry)
+      metadata = @ecosystem.package_metadata('fixture-repo')
+      actual = metadata[:repository_url]
+      if expected.nil?
+        assert_nil actual, fixture
+      else
+        assert_equal expected, actual, fixture
+      end
+      declared = source['versions']['1.0.0']['repository']
+      assert_equal declared || source['repository'], metadata[:metadata]['repository'], fixture
+      version_repository = @ecosystem.versions_metadata(metadata).first[:metadata]['repository']
+      if declared.nil?
+        assert_nil version_repository, fixture
+      else
+        assert_equal declared, version_repository, fixture
+      end
+    end
+  end
+
+  test 'package repository falls back when version declaration has no URL' do
+    source = JSON.parse(file_fixture('npm/repository-package-fallback.json').read)
+    source['time'] = {}
+    source['versions']['1.0.0']['repository'] = { 'directory' => 'packages/core' }
+    stub_request(:get, 'https://registry.npmjs.org/fixture-repo')
+      .to_return(status: 200, body: source.to_json)
+    stub_request(:get, 'https://api.npmjs.org/downloads/point/last-month/fixture-repo')
+      .to_return(status: 200, body: '{"downloads":1}')
+
+    metadata = @ecosystem.package_metadata('fixture-repo')
+
+    assert_equal 'https://github.com/foo/package', metadata[:repository_url]
+    assert_equal 'github:foo/package', metadata[:metadata]['repository']
+    assert_equal({ 'directory' => 'packages/core' }, @ecosystem.versions_metadata(metadata).first[:metadata]['repository'])
+  end
+
 end

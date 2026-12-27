@@ -1,0 +1,10 @@
+#!/usr/bin/env ruby
+abort "usage: bin/publish-daily-dependent-counts [--apply]" unless ARGV.empty? || ARGV == ["--apply"]
+require_relative "../config/environment"
+
+directory = Rails.root.join("data/dependents-backfill")
+directory.mkpath
+File.open(directory.join("daily-counts.lock"), "w") do |lock|
+  abort "daily counts already running" unless lock.flock(File::LOCK_EX | File::LOCK_NB)
+  puts DailyDependentCountPublisher.new.run_daily(apply: ARGV.any?).to_json
+end

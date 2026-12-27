@@ -1,0 +1,58 @@
+class RepositoryRefresh
+  def self.packages_for_ping(url, raw_id)
+    packages = Package.repository_url(url)
+    return packages unless url.is_a?(String) && url.present?
+    return packages unless raw_id.is_a?(String) && raw_id.match?(/\A[1-9]\d{0,18}\z/)
+
+    id = raw_id.to_i
+    return packages unless Repository.valid_id?(id)
+
+    refresh = new(id, url)
+    RefreshRepositoryWorker.perform_async(id, url) if refresh.stale_packages.exists?
+    packages.where('repository_id IS DISTINCT FROM ?', id)
+  end
+
+  def initialize(id, url)
+    @id = id
+    @url = url
+  end
+
+  def stale_packages
+    Package.repository_url(@url).where(repository_id: @id)
+           .where('repo_metadata_updated_at IS NULL OR repo_metadata_updated_at <= ?', 24.hours.ago)
+  end
+
+  def perform
+    started_at = Time.current
+    packages = stale_packages
+    package = packages.select(:id, :repository_url).take
+    return unless package
+
+    snapshot = package.fetch_repo_metadata
+    return unless Repository.snapshot_id(snapshot) == @id && snapshot['host'].present?
+
+    tags = package.fetch_tags(snapshot)
+    owner = package.fetch_owner(snapshot)
+    snapshot['owner_record'] = owner if owner
+    package.repo_metadata = snapshot
+    package.ping_issues
+    package.ping_commits
+    issues = package.fetch_issue_metadata
+
+    synced_tags = Repository.sync_snapshot(snapshot, tags, started_at)
+    repository = Repository.find(@id)
+    return if repository.metadata_synced_at && repository.metadata_synced_at > started_at
+
+    attributes = { repo_metadata: metadata_with_tags(repository.metadata, synced_tags),
+                   repo_metadata_updated_at: started_at, updated_at: Time.current }
+    attributes[:issue_metadata] = issues if issues.present?
+    packages.in_batches(of: 100) { |batch| batch.update_all(attributes) }
+  end
+
+  def metadata_with_tags(metadata, tags)
+    return metadata.merge('tags' => tags) if tags
+
+    # A failed tag request must preserve each package's last successful lookup.
+    Arel.sql("jsonb_set(?::jsonb, '{tags}', COALESCE(repo_metadata->'tags', '[]')::jsonb)::json", metadata.to_json)
+  end
+end

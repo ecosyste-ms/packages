@@ -67,7 +67,7 @@
   </div>
 
   <div class='row'>
-    <% @registries.group_by(&:github).each do |ecosystem, registries| %>
+    <% @registries.group_by(&:homepage_group).each do |(ecosystem, title), registries| %>
       <% if registries.length > 1 && registries.all?{ |r| r.version.present? } %>
         <% registry = registries.first %>
         <div class='col-lg-4'>
@@ -76,14 +76,14 @@
               <div class="d-flex">
                 <div class="flex-grow-1 ms-3 text-break">
                   <h5 class='card-title'>
-                    <%= link_to ecosystem, ecosystem_path(registry.ecosystem) %>
+                    <%= link_to title, ecosystem_path(ecosystem) %>
                   </h5>
                   <p class="card-subtitle mb-2 text-muted">
                     <% registries.first(5).each do |reg| %>
                       <%= link_to reg.version, registry_packages_path(reg.name) %>: <%= number_with_delimiter reg.packages_count %> packages <br/>
                     <% end %>
                     <% if registries.length > 5 %>
-                      <%= link_to "more...", ecosystem_path(registry.ecosystem) %>
+                      <%= link_to "more...", ecosystem_path(ecosystem) %>
                     <% end %>
                   </p>
                 </div>

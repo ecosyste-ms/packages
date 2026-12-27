@@ -39,14 +39,14 @@ module Ecosystem
       if json.blank? || json["versions"].blank?
         # Fall back to a direct request if not cached or missing versions
         url = check_status_url(package)
-        response = Faraday.get(url)
+        response = npm_request(url)
         return "removed" if [400, 404, 410].include?(response.status)
         json = Oj.load(response.body)
       end
 
       if json
         return "unpublished" if json["versions"].blank?
-        non_prerelease_versions = json["versions"].values.reject{|v| Semantic::Version.new(v['version']).pre rescue true}
+        non_prerelease_versions = json["versions"].values.select { |version| Vers.stable?(version['version'], purl_type) }
 
         return "deprecated" if non_prerelease_versions.length > 0 && non_prerelease_versions.all? { |v| v["deprecated"] }
 
@@ -65,7 +65,7 @@ module Ecosystem
     def recently_updated_package_names
       begin
         u = "#{@registry_url}/-/rss?descending=true&limit=50"
-        rss_names = SimpleRSS.parse(get_raw(u)).items.map(&:title).uniq
+        rss_names = feed_titles(u).uniq
       rescue
         rss_names = []
       end
@@ -78,8 +78,8 @@ module Ecosystem
     end
 
     def fetch_package_metadata_uncached(name)
-      get_json("#{@registry_url}/#{name.gsub('/', '%2F')}")
-    rescue
+      Oj.load(npm_request("#{@registry_url}/#{name.gsub('/', '%2F')}").body)
+    rescue Faraday::Error, Oj::ParseError
       {}
     end
 
@@ -111,7 +111,8 @@ module Ecosystem
         metadata: {
           "funding" => latest_version["funding"],
           "dist-tags" => package["dist-tags"],
-          "contentPolicy" => latest_version["contentPolicy"]
+          "contentPolicy" => latest_version["contentPolicy"],
+          "repository" => repository(package, latest_version)
         }
       }
 
@@ -119,19 +120,40 @@ module Ecosystem
     end
 
     def repository_url(package, latest_version)
-      repo = latest_version.fetch("repository", {})
-      repo = repo[0] if repo.is_a?(Array)
-      repo_url = repo.try(:fetch, "url", nil)
-
-      if repo_url.blank?
-        repo = package.fetch("repository", {})
-        repo = repo[0] if repo.is_a?(Array)
-        repo_url = repo.try(:fetch, "url", nil)
-      end
+      repo_url = extract_repository_url(repository(package, latest_version))
 
       url = repo_fallback(repo_url, package["homepage"])
       return nil if ['https://github.com/npm/deprecate-holder',"https://github.com/npm/security-holder"].include?(url)
       url
+    end
+
+    def repository(package, latest_version)
+      declared = latest_version["repository"]
+      return declared if extract_repository_url(declared).present?
+
+      package["repository"].presence || declared
+    end
+
+    # npm metadata supplies `repository` as an object (`{"type":"git","url":...}`),
+    # a plain string, or an array of either. The value itself can also use npm's
+    # `github:owner/repo` or bare `owner/repo` GitHub shorthand, which is expanded
+    # to a full URL before it reaches the generic URL parser.
+    def extract_repository_url(repo)
+      repo = repo[0] if repo.is_a?(Array)
+      url = repo.is_a?(String) ? repo : repo.try(:fetch, "url", nil)
+      expand_repository_shorthand(url)
+    end
+
+    def expand_repository_shorthand(url)
+      return url if url.blank?
+
+      if (match = url.match(/\Agithub:([\w.-]+\/[\w.-]+)\z/i))
+        "https://github.com/#{match[1]}"
+      elsif (match = url.match(/\A(?!.*[@:])([\w.-]+\/[\w.-]+)\z/))
+        "https://github.com/#{match[1]}"
+      else
+        url
+      end
     end
 
     def homepage(package)
@@ -146,37 +168,58 @@ module Ecosystem
     end
 
     BULK_DOWNLOADS_LIMIT = 128
-    DOWNLOADS_REQUEST_INTERVAL = 1.0 / 3
+    DOWNLOADS_HOST = 'api.npmjs.org'
+
+    class RateLimited < StandardError
+      attr_reader :delay
+
+      def initialize(host, delay)
+        @delay = delay
+        super("npm requests to #{host} paused for #{delay} seconds")
+      end
+    end
+
+    def npm_request(url)
+      host = URI.parse(url).host
+      key = "packages:#{Rails.env}:npm:#{host}:cooldown"
+      ttl = REDIS.pttl(key)
+      raise RateLimited.new(host, (ttl / 1000.0).ceil) if ttl.positive?
+
+      response = request(url, headers: { 'Accept' => 'application/json' })
+      return response unless response.status == 429
+
+      delay = retry_delay(response.headers['retry-after'].to_s)
+      ttl = REDIS.eval(<<~LUA, keys: [key], argv: [delay])
+        local remaining = redis.call('pttl', KEYS[1])
+        if remaining >= tonumber(ARGV[1]) * 1000 then return remaining end
+        redis.call('set', KEYS[1], '1', 'EX', ARGV[1])
+        return tonumber(ARGV[1]) * 1000
+      LUA
+      raise RateLimited.new(host, (ttl / 1000.0).ceil)
+    end
+
+    def retry_delay(value)
+      seconds = value.match?(/\A\d+\z/) ? value.to_i : (Time.httpdate(value) - Time.current).ceil
+      seconds.positive? ? [seconds, 1.day.to_i].min : 60
+    rescue ArgumentError
+      60
+    end
 
     def fetch_download_counts(names)
-      scoped, unscoped = names.partition { |n| n.start_with?('@') }
-      counts = {}
-      requested = false
-      fetch = lambda do |url|
-        sleep(DOWNLOADS_REQUEST_INTERVAL) if requested
-        requested = true
-        get_json(url)
+      path = names.map { |name| name.split('/').map { |part| ERB::Util.url_encode(part) }.join('/') }.join(',')
+      response = npm_request("https://#{DOWNLOADS_HOST}/downloads/point/last-month/#{path}")
+      return {} if response.status == 404
+      raise Faraday::ServerError, "npm downloads returned #{response.status}" unless response.success?
+
+      data = Oj.load(response.body)
+      return {} unless data.is_a?(Hash)
+      data = { names.first => data } if names.one?
+      names.each_with_object({}) do |name, counts|
+        entry = data[name]
+        next unless entry.is_a?(Hash)
+        count = entry['downloads']
+        counts[name] = count if count.is_a?(Integer) && count >= 0
       end
-      unscoped.each_slice(BULK_DOWNLOADS_LIMIT) do |batch|
-        if batch.length == 1
-          scoped << batch.first
-          next
-        end
-        json = fetch.call("https://api.npmjs.org/downloads/point/last-month/#{batch.join(',')}")
-        next unless json.is_a?(Hash)
-        json.each { |name, data| counts[name] = data['downloads'] if data.is_a?(Hash) }
-      rescue
-        next
-      end
-      scoped.each do |name|
-        json = fetch.call("https://api.npmjs.org/downloads/point/last-month/#{name}")
-        counts[name] = json['downloads'] if json.is_a?(Hash) && json['downloads']
-      rescue
-        next
-      end
-      counts
-    rescue
-      counts || {}
     end
 
     def licenses(latest_version)
@@ -214,6 +257,7 @@ module Ecosystem
             "_npmUser" => v["_npmUser"],
             "dist" => v["dist"],
             "gitHead" => v["gitHead"],
+            "repository" => v["repository"],
             "main" => v["main"],
             "scripts" => v["scripts"],
             "_npmVersion" => v["_npmVersion"],

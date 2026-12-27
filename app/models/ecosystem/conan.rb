@@ -42,9 +42,8 @@ module Ecosystem
 
     def recently_updated_package_names
       url = "https://github.com/conan-io/conan-center-index/commits/master.atom"
-      feed = SimpleRSS.parse(get_raw(url))
-      titles = feed.items.map(&:title)
-      titles.map { |t| t.match(/\[([^\]]+)\]/)&.[](1) }.compact.uniq.first(100)
+      titles = feed_titles(url)
+      titles.map { |t| t[/\[([^\]]+)\]/, 1] || t[/\A([\w.+-]+):/, 1] }.compact.uniq.first(100)
     rescue StandardError
       []
     end
@@ -89,8 +88,12 @@ module Ecosystem
       parsed = conanfile ? parse_conanfile(conanfile) : {}
 
       description = api_info&.dig("description") || parsed[:description]
-      licenses = api_info&.dig("licenses")&.keys&.join(",") || parsed[:license]
-      keywords = api_info&.dig("labels")&.keys || parsed[:topics] || []
+      licenses = api_info&.dig("licenses")
+      licenses = licenses.keys if licenses.is_a?(Hash)
+      licenses = licenses&.join(",") || parsed[:license]
+      keywords = api_info&.dig("labels")
+      keywords = keywords.keys if keywords.is_a?(Hash)
+      keywords ||= parsed[:topics] || []
 
       {
         name: pkg_metadata["name"],
@@ -98,12 +101,23 @@ module Ecosystem
         homepage: parsed[:homepage],
         licenses: licenses,
         keywords_array: keywords,
-        repository_url: repo_fallback(parsed[:url], parsed[:homepage]),
+        repository_url: upstream_repository_url(parsed),
         versions: pkg_metadata["versions"],
         metadata: {
           folder: pkg_metadata["folder"]
         }.compact
       }
+    end
+
+    # The conanfile `url` is the recipe index, not the packaged project.
+    def upstream_repository_url(parsed)
+      url = parsed[:url] unless recipe_index_url?(parsed[:url])
+      homepage = parsed[:homepage] unless recipe_index_url?(parsed[:homepage])
+      repo_fallback(url, homepage)
+    end
+
+    def recipe_index_url?(url)
+      url.to_s.match?(%r{github\.com/conan-io/conan-center-index(?:\.git)?(?:[/?#]|\z)}i)
     end
 
     def versions_metadata(pkg_metadata, _existing_version_numbers = [])

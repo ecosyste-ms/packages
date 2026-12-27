@@ -4,6 +4,7 @@ module Ecosystem
     INDEX_API = "https://index.golang.org/index"
     INDEX_PAGE_SIZE = 2_000
     SYNC_MISSING_CURSOR_KEY = "sync_missing_packages_cursor"
+    SYNC_RECENT_CURSOR_KEY = "sync_recent_packages_cursor"
     DEFAULT_PROXY_URL = "https://proxy.golang.org/cached-only"
 
     def proxy_url
@@ -15,8 +16,8 @@ module Ecosystem
     end
 
     def purl_params(package, version = nil)
-      namespace = encode_for_proxy package.name.split('/')[0..-2].join('/')
-      name = encode_for_proxy package.name.split('/').last
+      namespace = package.name.split('/')[0..-2].join('/')
+      name = package.name.split('/').last
       {
         type: purl_type,
         namespace: namespace,
@@ -47,7 +48,49 @@ module Ecosystem
 
     def download_url(package, version)
       return nil unless version.present?
-      "#{proxy_url}/#{encode_for_proxy(package.name)}/@v/#{encode_for_proxy(version.to_s)}.zip"
+      "#{proxy_url}/#{encode_for_proxy(module_path_for(package))}/@v/#{encode_for_proxy(version.to_s)}.zip"
+    end
+
+    def sync_recent_packages_incrementally?
+      true
+    end
+
+    def sync_recently_updated_packages_async(period: 15.minutes)
+      remaining = @registry.sync_budget(period) || INDEX_PAGE_SIZE
+      cursor = @registry.metadata.to_h[SYNC_RECENT_CURSOR_KEY]
+      unless cursor
+        # Keep the first window available if the initial request fails.
+        cursor = { "timestamp" => period.ago.utc.iso8601(9) }
+        save_index_cursor(SYNC_RECENT_CURSOR_KEY, cursor)
+      end
+
+      while remaining.positive?
+        rows = index_versions(cursor)
+        events = index_versions_after_cursor(rows, cursor).first(remaining)
+        break if events.empty?
+
+        events.each_slice(1_000) do |batch|
+          enqueue_recent_versions(batch)
+          cursor = index_cursor_for(batch.last)
+          save_index_cursor(SYNC_RECENT_CURSOR_KEY, cursor)
+        end
+        remaining -= events.size
+        break if rows.size < INDEX_PAGE_SIZE
+      end
+    end
+
+    def enqueue_recent_versions(rows)
+      pairs = rows.map { |row| [row.fetch("Path"), row.fetch("Version")] }.uniq
+      names, numbers = pairs.transpose
+      existing = @registry.packages.joins(:versions)
+        .where(name: names.uniq, versions: { number: numbers.uniq })
+        .pluck(:name, 'versions.number')
+      jobs = (pairs - existing).map { |name, version| [@registry.id, name, version] }
+      return if jobs.empty?
+
+      # Sidekiq leaves a nil ID for each version already covered by a unique job lock.
+      ids = SyncPackageVersionWorker.perform_bulk(jobs)
+      raise "Incomplete Go version enqueue" unless ids.is_a?(Array) && ids.size == jobs.size
     end
 
     def sync_missing_packages_incrementally?
@@ -135,8 +178,14 @@ module Ecosystem
     end
 
     def save_sync_missing_packages_cursor(cursor)
-      metadata = @registry.metadata.to_h.merge(SYNC_MISSING_CURSOR_KEY => cursor)
-      @registry.update!(metadata: metadata)
+      save_index_cursor(SYNC_MISSING_CURSOR_KEY, cursor)
+    end
+
+    def save_index_cursor(key, cursor)
+      # The recent and missing tasks can hold different snapshots of registry metadata.
+      @registry.with_lock do
+        @registry.update!(metadata: @registry.metadata.to_h.merge(key => cursor))
+      end
     end
 
     def all_package_names
@@ -163,6 +212,32 @@ module Ecosystem
       []
     end
 
+    def sync_subpackages_async(package)
+      return if package.repository_url.blank? || package.latest_release_number.blank?
+      return if package.metadata.to_h['module_path'].present?
+
+      scope = @registry.packages.active
+        .where('LOWER(repository_url) = ?', package.repository_url.downcase)
+        .where("metadata->>'module_path' = ?", package.name)
+        .where.not(id: package.id)
+        .where('latest_release_number IS DISTINCT FROM ?', package.latest_release_number)
+
+      batch_size = [[@registry.sync_budget(15.minutes) || 25, 25].min, 1].max
+      spacing = [15.minutes.to_f / batch_size, @registry.rate_limit ? 1.0 / @registry.rate_limit : 0].max
+      next_sync_at = Time.now.to_f
+      scope.in_batches(of: batch_size) do |batch|
+        args = batch.pluck(:name).map { |name| [@registry.id, name, true] }
+        next if args.empty?
+
+        times = args.map do
+          scheduled_at = next_sync_at
+          next_sync_at += spacing
+          scheduled_at
+        end
+        SyncPackageWorker.perform_bulk(args, at: times)
+      end
+    end
+
     def fetch_package_metadata_uncached(name)
       package = fetch_package_metadata_from_pkgsite(name)
       return package if package
@@ -179,10 +254,25 @@ module Ecosystem
 
     def fetch_package_metadata_from_pkgsite(name)
       resp = request("#{PKGSITE_API}/module/#{name}?licenses=true")
+      if resp.success?
+        mod = Oj.load(resp.body)
+        return { name: name, module: mod, synopsis: fetch_synopsis(name) }
+      end
+
+      package = fetch_pkgsite_package(name)
+      module_path = package&.fetch('modulePath', nil)
+      return nil if module_path.blank? || module_path == name
+
+      resp = request("#{PKGSITE_API}/module/#{module_path}?licenses=true")
       return nil unless resp.success?
 
-      mod = Oj.load(resp.body)
-      { name: name, module: mod, synopsis: fetch_synopsis(name) }
+      {
+        name: name,
+        module: Oj.load(resp.body),
+        module_path: module_path,
+        synopsis: package['synopsis'],
+        version: package['version']
+      }
     rescue
       nil
     end
@@ -202,6 +292,8 @@ module Ecosystem
         return false
       end
 
+      # Dependency extraction can reuse the manifest just validated for this exact version.
+      @indexed_mod = { [name, version] => resp.body }
       package = fetch_package_metadata_from_pkgsite(name)
       package ||= { name: name, repository_url: UrlParser.try_all(name) }
       package.merge(version: version)
@@ -216,9 +308,13 @@ module Ecosystem
     end
 
     def fetch_synopsis(name)
+      fetch_pkgsite_package(name)&.fetch('synopsis', nil)
+    end
+
+    def fetch_pkgsite_package(name)
       resp = request("#{PKGSITE_API}/package/#{name}")
       return nil unless resp.success?
-      Oj.load(resp.body)['synopsis']
+      Oj.load(resp.body)
     rescue
       nil
     end
@@ -241,20 +337,33 @@ module Ecosystem
                  else
                    { name: package[:name], repository_url: UrlParser.try_all(package[:name]) }
                  end
+      if package[:module_path].present? && package[:module_path] != package[:name]
+        metadata[:metadata] = { 'module_path' => package[:module_path] }
+      elsif package[:module]
+        metadata[:metadata] = nil
+      end
       metadata[:version] = package[:version] if package[:version].present?
       metadata
     end
 
     def versions_metadata(pkg_metadata, existing_version_numbers = [])
-      name = pkg_metadata[:name]
+      name = module_path_for(pkg_metadata)
+      subpackage = name != pkg_metadata[:name]
+      relevant_versions = Set.new(existing_version_numbers)
+      relevant_versions << pkg_metadata[:version] if pkg_metadata[:version].present?
       items = fetch_all_versions(name)
       versions = if items.empty?
-                   versions_from_proxy(name, existing_version_numbers)
+                   versions_from_proxy(
+                     name,
+                     subpackage ? [] : existing_version_numbers,
+                     only: subpackage ? relevant_versions : nil
+                   )
                  else
                    items.filter_map do |item|
                      next unless item['modulePath'] == name
+                     next if subpackage && !relevant_versions.include?(item['version'])
                      status = version_status(item)
-                     next if existing_version_numbers.include?(item['version']) && status.nil?
+                     next if !subpackage && existing_version_numbers.include?(item['version']) && status.nil?
 
                      {
                        number: item['version'],
@@ -266,7 +375,7 @@ module Ecosystem
 
       discovered_version = pkg_metadata[:version]
       if discovered_version.present? &&
-          !existing_version_numbers.include?(discovered_version) &&
+          (subpackage || !existing_version_numbers.include?(discovered_version)) &&
           versions.none? { |item| item[:number] == discovered_version }
         versions << {
           number: discovered_version,
@@ -277,6 +386,19 @@ module Ecosystem
       versions
     rescue StandardError
       []
+    end
+
+    def update_existing_versions(package, versions_metadata)
+      return if package.metadata.to_h['module_path'].blank?
+
+      active_numbers = versions_metadata.filter_map do |version|
+        version = version.with_indifferent_access
+        version[:number].to_s if version[:status].nil?
+      end
+      return if active_numbers.empty?
+
+      package.versions.where(number: active_numbers, status: 'removed')
+        .update_all(status: nil, updated_at: Time.current)
     end
 
     def fetch_all_versions(name)
@@ -301,11 +423,12 @@ module Ecosystem
       nil
     end
 
-    def versions_from_proxy(name, existing_version_numbers)
+    def versions_from_proxy(name, existing_version_numbers, only: nil)
       resp = request("#{proxy_url}/#{encode_for_proxy(name)}/@v/list")
       return [] unless resp.success?
 
       resp.body.split("\n").map(&:strip).reject(&:empty?)
+        .select { |v| only.nil? || only.include?(v) }
         .reject { |v| existing_version_numbers.include?(v) }
         .sort.reverse.first(50).map do |v|
           {
@@ -316,29 +439,36 @@ module Ecosystem
         end
     end
 
-    def dependencies_metadata(name, version, _package)
+    def dependencies_metadata(name, version, package_metadata)
       # Go proxy spec: https://golang.org/cmd/go/#hdr-Module_proxy_protocol
-      resp = request("#{proxy_url}/#{encode_for_proxy(name)}/@v/#{encode_for_proxy(version)}.mod")
-      if resp.status == 200
+      name = module_path_for(package_metadata) if package_metadata
+      go_mod_file = @indexed_mod&.fetch([name, version], nil)
+      unless go_mod_file
+        resp = request("#{proxy_url}/#{encode_for_proxy(name)}/@v/#{encode_for_proxy(version)}.mod")
+        return [] unless resp.status == 200
+
         go_mod_file = resp.body
-        result = Bibliothecary::Parsers::Go.parse_go_mod(go_mod_file)
-        dependencies = result.is_a?(Bibliothecary::ParserResult) ? result.dependencies : result
-        dependencies.map do |dep|
-          dep_hash = dep.is_a?(Bibliothecary::Dependency) ? dep.to_h : dep
-          {
-            package_name: dep_hash[:name],
-            requirements: dep_hash[:requirement].try(:delete, "\u0000"),
-            kind: dep_hash[:type],
-            ecosystem: self.class.name.demodulize.downcase,
-          }
-        end
-      else
-        []
+      end
+
+      result = Bibliothecary::Parsers::Go.parse_go_mod(go_mod_file)
+      dependencies = result.is_a?(Bibliothecary::ParserResult) ? result.dependencies : result
+      dependencies.map do |dep|
+        dep_hash = dep.is_a?(Bibliothecary::Dependency) ? dep.to_h : dep
+        {
+          package_name: dep_hash[:name],
+          requirements: dep_hash[:requirement].try(:delete, "\u0000"),
+          kind: dep_hash[:type],
+          ecosystem: self.class.name.demodulize.downcase,
+        }
       end
     end
 
     def get_version(package_name, version)
       get_json("#{proxy_url}/#{encode_for_proxy(package_name)}/@v/#{encode_for_proxy(version)}.info") rescue {}
+    end
+
+    def module_path_for(package)
+      package[:metadata].to_h['module_path'].presence || package[:name]
     end
 
     # will convert a string with capital letters and replace with a "!" prepended to the lowercase letter

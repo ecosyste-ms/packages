@@ -1,0 +1,12 @@
+#!/usr/bin/env ruby
+require_relative "../lib/dependents/rebuild"
+
+abort "usage: bin/rebuild-dependents [rollback]" unless ARGV.empty? || ARGV == ["rollback"]
+STDOUT.sync = true
+connection = Faraday.new(url: ENV.fetch("BUILDER_CLICKHOUSE_URL")) do |http|
+  http.request :authorization, :basic, ENV.fetch("BUILDER_CLICKHOUSE_USER"), ENV.fetch("BUILDER_CLICKHOUSE_PASSWORD")
+  http.headers["X-ClickHouse-Database"] = ENV.fetch("BUILDER_CLICKHOUSE_DATABASE", "dependents")
+  http.options.open_timeout = 5
+  http.options.timeout = 3600
+end
+Dependents::Rebuild.new(connection, source: ENV.fetch("BACKFILL_CLICKHOUSE_DATABASE", "peerdb")).run(rollback: ARGV.any?)

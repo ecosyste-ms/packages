@@ -19,6 +19,41 @@ class PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_template 'packages/show', file: 'packages/show.html.erb'
   end
 
+  test 'Homebrew name lookup skips a same-name cask' do
+    casks = Registry.create!(name: 'homebrew-cask', url: 'https://formulae.brew.sh/cask/', ecosystem: 'homebrew', metadata: { 'kind' => 'cask' })
+    casks.packages.create!(name: 'codex', ecosystem: 'homebrew')
+    formulae = Registry.create!(name: 'formulae.brew.sh', url: 'https://formulae.brew.sh', ecosystem: 'homebrew', default: true)
+    formula = formulae.packages.create!(name: 'codex', ecosystem: 'homebrew')
+
+    get packages_lookup_path(ecosystem: 'homebrew', name: 'codex')
+    assert_redirected_to registry_package_path(formulae, formula)
+  end
+
+  test 'lookup by name resolves cocoapods subspec to the root pod' do
+    registry = Registry.create(name: 'cocoapods', url: 'https://cocoapods.org/', ecosystem: 'cocoapods')
+    root = registry.packages.create(ecosystem: 'cocoapods', name: 'KSCrash')
+
+    get packages_lookup_path(ecosystem: 'cocoapods', name: 'KSCrash/Reporting/Filters')
+
+    assert_redirected_to registry_package_path(root.registry, root)
+  end
+
+  test 'lookup by name prefers an exact match over its normalized name' do
+    registry = Registry.create(name: 'cocoapods', url: 'https://cocoapods.org/', ecosystem: 'cocoapods')
+    root = registry.packages.create(ecosystem: 'cocoapods', name: 'KSCrash')
+    exact = registry.packages.create(ecosystem: 'cocoapods', name: 'KSCrash/Reporting')
+
+    get packages_lookup_path(ecosystem: 'cocoapods', name: 'KSCrash/Reporting')
+
+    assert_redirected_to registry_package_path(exact.registry, exact)
+  end
+
+  test 'lookup returns bad request without a package selector' do
+    get packages_lookup_path(ecosystem: 'docker')
+    assert_response :bad_request
+    assert_equal 'Missing repository_url, purl or name parameter', response.body
+  end
+
   test 'package name with path traversal segments returns 404' do
     # A package named "./../../../" generates a URL that CDNs normalise to "/",
     # so serving it as 200 with public cache headers poisons the homepage cache.
@@ -150,6 +185,17 @@ class PackagesControllerTest < ActionDispatch::IntegrationTest
 
     get maintainers_registry_package_path(registry_id: pypi_registry.name, id: 'tomli_w')
     assert_response :success
+  end
+
+  test 'related packages and tab count use repository IDs even without a URL' do
+    @package.update!(repo_metadata: {id: 123})
+    sibling = @registry.packages.create!(name: 'rand-core', ecosystem: 'cargo', repo_metadata: {id: 123})
+    @registry.packages.create!(name: 'unlinked', ecosystem: 'cargo')
+
+    get related_packages_registry_package_path(@registry, @package)
+    assert_response :success
+    assert_select 'a.nav-link.active span.badge', text: '1'
+    assert_select '.card-title a', text: sibling.name
   end
 
   test 'get related_packages for pypi package with underscore in name' do

@@ -1,6 +1,18 @@
 {
   "cron": [
     {
+      "command": "bundle exec bin/backfill-pypi-extras --mirror --apply",
+      "schedule": "20 6 * * 3"
+    },
+    {
+      "command": "bundle exec bin/publish-daily-dependent-counts --apply",
+      "schedule": "35 3 * * *"
+    },
+    {
+      "command": "bundle exec rake packages:sync_packagist_malware",
+      "schedule": "8,23,38,53 * * * *"
+    },
+    {
       "command": "bundle exec rake packages:sync_recent_npm",
       "schedule": "*/5 * * * *"
     },
@@ -25,8 +37,8 @@
       "schedule": "4,24,44 * * * *"
     },
     {
-      "command": "bundle exec rake packages:update_repo_metadata_async",
-      "schedule": "9,39 * * * *"
+      "command": "bundle exec rake packages:update_repo_metadata",
+      "schedule": "4,9,14,19,24,29,34,39,44,49,54,59 * * * *"
     },
     {
       "command": "bundle exec rake packages:check_statuses",
@@ -41,8 +53,16 @@
       "schedule": "29 0 * * *"
     },
     {
+      "command": "bundle exec rake distro:sync_lifecycles",
+      "schedule": "23 9 * * 1"
+    },
+    {
       "command": "bundle exec rake packages:sync_missing",
       "schedule": "0 0 * * *"
+    },
+    {
+      "command": "bundle exec rake packages:sync_declared_dependencies",
+      "schedule": "30 2 * * 0"
     },
     {
       "command": "bundle exec rake packages:update_extra_counts",
@@ -85,7 +105,7 @@
       "schedule": "0 0 */6 * *"
     },
     {
-      "command": "bundle exec rake packages:clean_up_sidekiq_unique_jobs",
+      "command": "bundle exec rake sidekiq:unique_jobs:audit_locks",
       "schedule": "0 0 * * 0"
     }
   ]

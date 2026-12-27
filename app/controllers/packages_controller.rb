@@ -1,6 +1,15 @@
 class PackagesController < ApplicationController
+  include DependentPackageReads
+  include RegistryPackageReads
+
   def index
     @registry = Registry.find_by_name!(params[:registry_id])
+    if (page = registry_package_page(html: true))
+      @pagy, @packages = page
+      fresh_when @packages, public: true
+      return
+    end
+
     scope = @registry.packages
 
     if params[:keyword]
@@ -36,6 +45,18 @@ class PackagesController < ApplicationController
     @registry = Registry.find_by_name!(params[:registry_id])
     @package = find_package_with_normalization!(@registry, params[:id])
 
+    if (page = clickhouse_dependent_page(html: true))
+      @dependent_sort = params[:sort].presence || (params[:order].present? ? "updated_at" : "latest_release_published_at")
+      @dependent_sorts = ClickhouseDependents::SORTS.keys
+      unless clickhouse_enabled?("CLICKHOUSE_DEPENDENT_REPOSITORY_REGISTRIES", @registry.name)
+        @dependent_sorts -= %i[stargazers_count forks_count]
+      end
+      @pagy, ids, @kinds = page
+      @dependent_packages = dependent_records(ids)
+      fresh_when(etag: [@package, @kinds, @pagy.count, *@dependent_packages], public: true)
+      return
+    end
+
     if @package.dependent_packages_count.to_i > TopDependentPackage::THRESHOLD
       @kinds = nil
     elsif params[:latest] == 'false'
@@ -48,8 +69,8 @@ class PackagesController < ApplicationController
        (cached = @package.top_dependent_packages.find_by(sort: params[:sort]))
       @pagy, page_ids = pagy_array(cached.dependent_ids)
       page_ids ||= []
-      by_id = Package.where(id: page_ids).includes(:registry).index_by(&:id)
-      @dependent_packages = page_ids.map { |i| by_id[i] }.compact
+      @dependent_packages = dependent_records(page_ids)
+      response.headers["X-Source"] = "top_dependent_packages"
       fresh_when([cached, *@dependent_packages], public: true)
       return
     end
@@ -102,20 +123,27 @@ class PackagesController < ApplicationController
   end
 
   def lookup
+    unless params[:repository_url].present? || params[:purl].present? || params[:name].present?
+      return render plain: 'Missing repository_url, purl or name parameter', status: :bad_request
+    end
+
     if params[:repository_url].present?
       scope = Package.repository_url(params[:repository_url])
     elsif params[:purl].present?
       scope = lookup_by_purl(params[:purl])
     else
       params[:name] = "library/#{params[:name]}" if params[:ecosystem] == 'docker' && !params[:name].include?('/')
-      scope = Package.where(name: params[:name])
+      ecosystem_class = params[:ecosystem].present? ? Ecosystem::Base.find(params[:ecosystem].to_s) : nil
+      lookup_name = ecosystem_class&.normalized_package_name(params[:name]) || params[:name]
+      scope = Package.all
       if params[:ecosystem].present?
-        registry_ids = Registry.where(ecosystem: params[:ecosystem]).pluck(:id)
-        scope = scope.where(registry_id: registry_ids)
+        scope = scope.where(registry_id: Registry.for_ecosystem_lookup(params[:ecosystem]).select(:id))
       end
+      @package = scope.find_by_name(params[:name]) if lookup_name != params[:name]
+      scope = scope.where(name: lookup_name)
     end
 
-    @package = scope.limit(1).take
+    @package ||= scope.limit(1).take
     if @package.nil?
       raise ActiveRecord::RecordNotFound
     else

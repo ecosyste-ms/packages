@@ -85,6 +85,31 @@ class PypiTest < ActiveSupport::TestCase
     assert_equal recently_updated_package_names.last, 'lgy'
   end
 
+  test 'recently_updated_package_names reads binary feeds with non-ASCII descriptions' do
+    feed = <<~XML.b
+      <?xml version="1.0" encoding="UTF-8"?>
+      <rss version="2.0"><channel><title>PyPI recent updates</title>
+      <item><title>langchain-arcmira 0.1.7</title><description>Arcmira’s LangChain integration</description></item>
+      </channel></rss>
+    XML
+    stub_request(:get, "https://pypi.org/rss/updates.xml").to_return(status: 200, body: feed)
+    stub_request(:get, "https://pypi.org/rss/packages.xml").to_return(status: 200, body: feed)
+
+    assert_equal ['langchain-arcmira'], @ecosystem.recently_updated_package_names
+  end
+
+  test 'normalized_name collapses separator runs' do
+    body = JSON.parse(file_fixture('pypi/yiban.json').read)
+    body['info']['name'] = 'Foo__Bar.-baz'
+    stub_request(:get, "https://pypi.org/pypi/Foo__Bar.-baz/json")
+      .to_return({ status: 200, body: body.to_json })
+    stub_request(:get, "https://pypistats.org/api/packages/foo__bar.-baz/recent")
+      .to_return({ status: 200, body: file_fixture('pypi/recent.json') })
+    package_metadata = @ecosystem.package_metadata('Foo__Bar.-baz')
+
+    assert_equal 'foo-bar-baz', package_metadata[:metadata]['normalized_name']
+  end
+
   test 'package_metadata' do
     stub_request(:get, "https://pypi.org/pypi/yiban/json")
       .to_return({ status: 200, body: file_fixture('pypi/yiban.json') })
@@ -117,6 +142,7 @@ class PypiTest < ActiveSupport::TestCase
       {
         :number=>"0.1.2.32",
         :published_at=>"2019-11-05T15:06:04",
+        :status=>nil,
         :integrity=>"sha256-29ffb8f9b1d6114757a53a1a713a4e07ce4e1c4c50d31332644593db208f30e7",
         :licenses=>nil,
         :metadata=>{
@@ -272,6 +298,22 @@ class PypiTest < ActiveSupport::TestCase
     versions_metadata = @ecosystem.versions_metadata(package_metadata)
 
     assert_equal 'MIT', versions_metadata.first[:licenses]
+  end
+
+  test 'versions_metadata falls back to classifiers when version license is UNKNOWN' do
+    stub_request(:get, "https://pypi.org/pypi/yiban/json")
+      .to_return({ status: 200, body: file_fixture('pypi/yiban.json') })
+    stub_request(:get, "https://pypistats.org/api/packages/yiban/recent")
+      .to_return({ status: 200, body: file_fixture('pypi/recent.json') })
+    version_json = JSON.parse(file_fixture('pypi/yiban-0.1.2.32.json').read)
+    version_json['info']['license'] = 'UNKNOWN'
+    version_json['info']['classifiers'] = ['License :: OSI Approved :: MIT License']
+    stub_request(:get, "https://pypi.org/pypi/yiban/0.1.2.32/json")
+      .to_return({ status: 200, body: version_json.to_json })
+    package_metadata = @ecosystem.package_metadata('yiban')
+    versions_metadata = @ecosystem.versions_metadata(package_metadata)
+
+    assert_equal 'MIT License', versions_metadata.first[:licenses]
   end
 
   test 'versions_metadata includes python requirements and pypi specific fields' do
@@ -508,6 +550,39 @@ class PypiTest < ActiveSupport::TestCase
       }
     }
     assert_equal body, @ecosystem.licenses(package)
+  end
+
+  test 'licenses falls back to classifiers when license is UNKNOWN' do
+    package = {
+      "info" => {
+        "license_expression" => nil,
+        "license" => "UNKNOWN",
+        "classifiers" => ["License :: OSI Approved :: MIT License"]
+      }
+    }
+    assert_equal "MIT License", @ecosystem.licenses(package)
+  end
+
+  test 'licenses returns nil when license is UNKNOWN and classifiers are empty' do
+    package = {
+      "info" => {
+        "license_expression" => nil,
+        "license" => "UNKNOWN",
+        "classifiers" => []
+      }
+    }
+    assert_nil @ecosystem.licenses(package)
+  end
+
+  test 'licenses returns nil when license is NONE and classifiers are empty' do
+    package = {
+      "info" => {
+        "license_expression" => nil,
+        "license" => "NONE",
+        "classifiers" => []
+      }
+    }
+    assert_nil @ecosystem.licenses(package)
   end
 
   test 'pypi package_metadata funding_url flask' do

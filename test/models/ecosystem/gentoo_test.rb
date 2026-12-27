@@ -94,6 +94,49 @@ class GentooTest < ActiveSupport::TestCase
     assert_equal "0", mapped.dig(:metadata, :slot)
   end
 
+  test "sync reads upstream IDs and the repository from the Portage snapshot" do
+    @registry.save!
+    importer = @registry.ecosystem_instance
+    root = Pathname.new(@fixture_tmpdir)
+    portage = root.join("portage")
+    FileUtils.mkdir_p(portage.join("metadata"))
+    FileUtils.cp_r(@fixture_root, portage.join("metadata"))
+    package_dir = portage.join("app-misc/demo")
+    FileUtils.mkdir_p(package_dir)
+    File.write(package_dir.join("metadata.xml"), <<~XML)
+      <pkgmetadata><upstream>
+        <remote-id type="pypi">demo.py</remote-id>
+        <remote-id type="pypi">demo-extra</remote-id>
+        <remote-id type="pypi">demo.py</remote-id>
+        <remote-id type="github">DemoOrg/demo</remote-id>
+      </upstream></pkgmetadata>
+    XML
+    other = portage.join("dev-libs/baselayout")
+    FileUtils.mkdir_p(other)
+    File.write(other.join("metadata.xml"), <<~XML)
+      <pkgmetadata><upstream>
+        <remote-id type="github">one/baselayout</remote-id>
+        <remote-id type="github">two/baselayout</remote-id>
+      </upstream></pkgmetadata>
+    XML
+    snapshot = root.join("portage.tar.xz")
+    system("tar", "-cJf", snapshot.to_s, "-C", root.to_s, "portage", exception: true)
+    importer.stubs(:download_and_cache).returns(snapshot)
+    importer.stubs(:md5_cache_dest).returns(root.join("cache"))
+
+    assert_includes @registry.all_package_names, "app-misc/demo"
+    @registry.sync_package("app-misc/demo")
+    package = @registry.packages.find_by!(name: "app-misc/demo")
+    assert_equal({ "pypi" => %w[demo.py demo-extra], "github" => ["DemoOrg/demo"] }, package.metadata["remote_ids"])
+    assert_equal "https://github.com/DemoOrg/demo", package.repository_url
+    assert_equal %w[1.0-r1 2.0], package.versions.order(:number).pluck(:number)
+
+    @registry.sync_package("dev-libs/baselayout")
+    other_package = @registry.packages.find_by!(name: "dev-libs/baselayout")
+    assert_equal %w[one/baselayout two/baselayout], other_package.metadata.dig("remote_ids", "github")
+    assert_nil other_package.repository_url
+  end
+
   test "versions_metadata returns one row per ebuild in md5-cache" do
     raw = @ecosystem.fetch_package_metadata_uncached("app-misc/demo")
     mapped = @ecosystem.map_package_metadata(raw)

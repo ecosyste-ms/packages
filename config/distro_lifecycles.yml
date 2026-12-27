@@ -1,0 +1,16 @@
+openeuler-24.03-LTS-SP2:
+  source: https://mailweb.openeuler.org/archives/list/release%40openeuler.org/thread/WV2XZL62QDITKSPDKC2CTCGQ6WDYYQR3/
+  checked_at: '2026-12-24T18:04:00Z'
+  release_date: '2025-06-30'
+  support_end: '2026-04-24'
+parrot-7:
+  source: https://parrotsec.org/blog/2025-12-24-parrot-7.0-release-notes/
+  checked_at: '2026-12-24T18:04:00Z'
+  release_date: '2025-12-24'
+pureos-11:
+  source: https://puri.sm/posts/pureos-crimson-development-report-april-2026-pureos-crimson-released/
+  checked_at: '2026-12-24T18:04:00Z'
+  release_date: '2026-05-20'
+raspbian-trixie:
+  source: https://archive.raspbian.org/raspbian/dists/trixie/Release
+  checked_at: '2026-12-24T18:04:46Z'

@@ -1,6 +1,9 @@
 class Api::V1::KeywordsController < Api::V1::ApplicationController
+  include KeywordReads
+  prepend_around_action :keyword_read_headers
+
   def index
-    keywords = Package.keywords
+    keywords = keyword_counts || Package.keywords
 
     @pagy, @keywords = pagy_array(keywords)
   end
@@ -8,10 +11,15 @@ class Api::V1::KeywordsController < Api::V1::ApplicationController
   def show
     @keyword = params[:id]
 
-    scope = Package.keyword(@keyword).includes(:registry,{maintainers: :registry})
-
-    @related_keywords = (scope.pluck(:keywords).flatten - [@keyword]).inject(Hash.new(0)) { |h, e| h[e] += 1; h }.sort_by { |_, v| -v }.first(100)
-    @pagy, @packages = pagy_countless(scope)
-    fresh_when(@packages, public: true)
+    scope = Package.keyword(@keyword).includes(:registry, maintainers: :registry)
+    if (page = keyword_page(scope))
+      @pagy, @packages, @related_keywords = page
+    else
+      @related_keywords = Rails.cache.fetch(["related_keywords", "api", @keyword], expires_in: 1.day) do
+        Package.related_keywords(@keyword)
+      end
+      @pagy, @packages = pagy_countless(scope)
+    end
+    stale_package_response?(@packages)
   end
 end

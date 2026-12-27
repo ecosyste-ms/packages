@@ -1,7 +1,7 @@
 source "https://rubygems.org"
 git_source(:github) { |repo| "https://github.com/#{repo}.git" }
 
-ruby '4.0.6'
+ruby '4.0.10'
 
 # Rails components
 gem "activemodel", "~> 8.1.1"
@@ -23,6 +23,7 @@ gem "counter_culture"
 gem "faraday"
 gem "faraday-retry"
 gem "faraday-follow_redirects"
+gem "msgpack"
 gem "nokogiri"
 gem "oj"
 gem "ox"
@@ -39,8 +40,8 @@ gem 'rack-cors'
 gem 'rswag-api'
 gem 'rswag-ui'
 gem 'spdx', '2.0.12'
-gem "semantic"
 gem "semantic_range"
+gem "vers", github: "andrew/vers", branch: "main"
 gem "sanitize-url"
 gem "toml-rb"
 gem "chartkick"
@@ -50,7 +51,7 @@ gem 'addressable'
 gem 'appsignal'
 gem 'faraday-typhoeus'
 gem 'brotli'
-gem 'purl'
+gem 'purl', github: 'andrew/purl', ref: 'db7259ec7b29b803f12a876fe0cbd14fc5968634'
 gem 'sitemap_generator'
 gem 'dalli'
 gem 'postgresql_cursor'

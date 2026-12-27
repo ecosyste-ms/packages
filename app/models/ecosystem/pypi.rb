@@ -43,9 +43,9 @@ module Ecosystem
 
     def recently_updated_package_names
       u = "#{@registry_url}/rss/updates.xml"
-      updated = SimpleRSS.parse(get_raw(u)).items.map(&:title)
+      updated = feed_titles(u)
       u = "#{@registry_url}/rss/packages.xml"
-      new_packages = SimpleRSS.parse(get_raw(u)).items.map(&:title)
+      new_packages = feed_titles(u)
       (updated.map { |t| t.split(" ").first } + new_packages.map { |t| t.split(" ").first }).map(&:downcase).uniq
     rescue
       []
@@ -72,7 +72,7 @@ module Ecosystem
           "funding" => fetch_funding_link(package.dig("info", "project_urls") || {}, %w[donate donation funding sponsor]),
           "documentation" => package.dig("info", "project_urls", "Documentation"),
           "classifiers" => package["info"]["classifiers"],
-          "normalized_name" => package["info"]["name"].downcase.gsub('_', '-').gsub('.', '-'),
+          "normalized_name" => package["info"]["name"].downcase.gsub(/[-_.]+/, '-'),
           "project_status" => package["project-status"]
         }
       }
@@ -160,6 +160,7 @@ module Ecosystem
           {
             number: k,
             published_at: nil,
+            status: nil,
             integrity: nil,
             licenses: nil,
             metadata: {
@@ -170,6 +171,7 @@ module Ecosystem
           {
             number: k,
             published_at: v[0]["upload_time"],
+            status: v.all? { |file| file['yanked'] } ? 'yanked' : nil,
             integrity: 'sha256-' + v[0]['digests']['sha256'],
             licenses: version_licenses(name, k),
             metadata: {
@@ -184,6 +186,21 @@ module Ecosystem
             }
           }
         end
+      end
+    end
+
+    def update_existing_versions(package, _versions_metadata)
+      releases = fetch_package_metadata(package.name).fetch('releases', {})
+      yanked, available = releases.reject { |_, files| files.blank? }
+                                  .partition { |_, files| files.all? { |file| file['yanked'] } }
+      newly_yanked = package.versions.where(number: yanked.map(&:first)).where("status IS DISTINCT FROM 'yanked'")
+      restored = package.versions.where(number: available.map(&:first), status: 'yanked')
+
+      newly_yanked.or(restored).select(:id, :number, :metadata).find_each do |version|
+        files = releases[version.number]
+        status = files.all? { |file| file['yanked'] } ? 'yanked' : nil
+        metadata = (version.metadata || {}).merge(files.first.slice('yanked', 'yanked_reason'))
+        version.update_columns(status: status, metadata: metadata, updated_at: Time.current)
       end
     end
 
@@ -215,17 +232,18 @@ module Ecosystem
       requires_dist = fetch_version(name, version).dig("info", "requires_dist")
       return [] if requires_dist.nil?
 
-      requires_dist.flat_map do |dep|
-        name, version, environment_markers = parse_pep_508_dep_spec(dep)
+      requires_dist.map { |dep| dependency_metadata(dep) }
+    end
 
-        {
-          package_name: name,
-          requirements: version.presence || "*",
-          kind: environment_markers.presence || "runtime",
-          optional: environment_markers.present?,
-          ecosystem: self.class.name.demodulize.downcase,
-        }
-      end
+    def dependency_metadata(dep)
+      name, version, environment_markers = parse_pep_508_dep_spec(dep)
+      {
+        package_name: name,
+        requirements: version.presence || "*",
+        kind: environment_markers.presence || "runtime",
+        optional: environment_markers.present?,
+        ecosystem: self.class.name.demodulize.downcase,
+      }
     end
 
     def downloads(package)
@@ -235,22 +253,25 @@ module Ecosystem
     end
 
     LICENSE_IDENTIFIER_MAX_LENGTH = 100
+    UNKNOWN_LICENSE_VALUES = %w[unknown none].freeze
 
     def licenses(package)
       info = package["info"] || {}
       return info["license_expression"] if info["license_expression"].present?
 
-      license = info["license"]
+      license = info["license"]&.strip
       return license if license_identifier?(license)
 
       license_classifiers = (info["classifiers"] || []).select { |c| c.start_with?("License :: ") }
       return license_classifiers.map { |l| l.split(":: ").last }.join(",") if license_classifiers.any?
 
-      license.presence
+      return nil if license.blank? || UNKNOWN_LICENSE_VALUES.include?(license.downcase)
+      license
     end
 
     def license_identifier?(license)
       return false if license.blank?
+      return false if UNKNOWN_LICENSE_VALUES.include?(license.downcase)
       license.length <= LICENSE_IDENTIFIER_MAX_LENGTH && !license.include?("\n")
     end
 

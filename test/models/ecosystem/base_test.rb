@@ -7,13 +7,47 @@ class BaseTest < ActiveSupport::TestCase
     @package = @registry.packages.create(ecosystem: 'test', name: 'test-package')
   end
 
+  test 'feed_titles logs and returns an empty list when the feed fails' do
+    stub_request(:get, 'https://test.example.com/feed.xml').to_timeout
+    Rails.logger.expects(:warn).with(regexp_matches(%r{Failed to read feed https://test.example.com/feed.xml: Faraday::TimeoutError}))
+
+    assert_equal [], @ecosystem.feed_titles('https://test.example.com/feed.xml')
+  end
+
+  test 'download_and_cache does not pass the url through a shell' do
+    marker = Rails.root.join('tmp', "download-injection-#{SecureRandom.hex(4)}")
+    cache_key = "base-test-#{SecureRandom.hex(4)}"
+
+    assert_nil @ecosystem.download_and_cache("https://test.invalid/index;touch #{marker};#", cache_key)
+    refute File.exist?(marker)
+  ensure
+    FileUtils.rm_f(marker)
+  end
+
+  test 'tarball_entry reads a file below the top level directory' do
+    body = file_fixture('cran/AssetAllocation_0.1.0.tar.gz').read
+
+    assert_match(/\APackage: AssetAllocation/, @ecosystem.tarball_entry(body, 'DESCRIPTION'))
+    assert_nil @ecosystem.tarball_entry(body, 'MISSING')
+  end
+
+  test 'tarball_entry returns nil for an entry over the size limit' do
+    contents = "Imports: Rcpp\n" * (Ecosystem::Base::MAX_TARBALL_ENTRY_SIZE / 14 + 1)
+    io = StringIO.new
+    Zlib::GzipWriter.wrap(io) do |gz|
+      Gem::Package::TarWriter.new(gz) { |tar| tar.add_file_simple('pkg/DESCRIPTION', 0o644, contents.bytesize) { |file| file.write(contents) } }
+    end
+
+    assert_nil @ecosystem.tarball_entry(io.string, 'DESCRIPTION')
+  end
+
   test 'check_status returns nil when URL is blank' do
     @package.update(repository_url: nil, homepage: nil)
     status = @ecosystem.check_status(@package)
     assert_nil status
   end
 
-  test 'check_status returns nil when URL is invalid' do
+  test 'check_status returns false when URL is invalid' do
     # Create a package with an invalid URI in repository_url
     invalid_package = @registry.packages.create(
       ecosystem: 'test',
@@ -24,7 +58,7 @@ class BaseTest < ActiveSupport::TestCase
     # Mock check_status_url to return the invalid URL
     @ecosystem.stubs(:check_status_url).returns('https://MTAnalytics (#11070)')
     status = @ecosystem.check_status(invalid_package)
-    assert_nil status
+    assert_equal false, status
   end
 
   test 'check_status returns removed for 404 status' do
@@ -55,6 +89,54 @@ class BaseTest < ActiveSupport::TestCase
     @ecosystem.send(:get_raw, "https://registry.example.org/pkg.json")
   end
 
+  test 'automatic API keys are scoped to HTTPS ecosyste.ms subdomains without changing caller headers' do
+    previous_key = ENV['ECOSYSTEMS_API_KEY']
+    ENV['ECOSYSTEMS_API_KEY'] = 'test-service-key'
+    options = {headers: {'X-Trace-Id' => 'trace'}}
+    urls = {
+      'https://repos.ecosyste.ms/api/v1/registries' => true,
+      'https://REPOS.ECOSYSTE.MS/api/v1/registries' => true,
+      'https://example.com/probe.ecosyste.ms' => false,
+      'https://example.com/?next=https://repos.ecosyste.ms' => false,
+      'https://repos.ecosyste.ms.example.com/data' => false,
+      'https://repos.ecosyste.ms@example.com/data' => false,
+      'http://repos.ecosyste.ms/api/v1/registries' => false
+    }
+    urls.each do |url, send_key|
+      stub_request(:get, url).with do |request|
+        request.headers['X-Api-Key'] == (send_key ? 'test-service-key' : nil) &&
+          request.headers['X-Trace-Id'] == 'trace'
+      end.to_return(status: 200, body: '{}')
+
+      assert_equal '{}', @ecosystem.send(:get_raw, url, options)
+    end
+    assert_equal({headers: {'X-Trace-Id' => 'trace'}}, options)
+  ensure
+    ENV['ECOSYSTEMS_API_KEY'] = previous_key
+  end
+
+  test 'redirects retain automatic API keys only on permitted HTTPS hosts' do
+    previous_key = ENV['ECOSYSTEMS_API_KEY']
+    ENV['ECOSYSTEMS_API_KEY'] = 'test-service-key'
+    source = 'https://repos.ecosyste.ms/api/v1/registries'
+    destinations = {
+      'https://example.com/data' => false,
+      'http://repos.ecosyste.ms/data' => false,
+      'https://packages.ecosyste.ms/api/v1/registries' => true
+    }
+    destinations.each do |destination, send_key|
+      stub_request(:get, source).with(headers: {'X-API-Key' => 'test-service-key'})
+        .to_return(status: 302, headers: {'Location' => destination})
+      stub_request(:get, destination).with do |request|
+        request.headers['X-Api-Key'] == (send_key ? 'test-service-key' : nil)
+      end.to_return(status: 200, body: '{}')
+
+      assert_equal '{}', @ecosystem.send(:get_raw, source)
+    end
+  ensure
+    ENV['ECOSYSTEMS_API_KEY'] = previous_key
+  end
+
   test 'check_status emits registry_http_requests metric' do
     stub_request(:head, "https://example.com/package")
       .to_return(status: 404)
@@ -75,13 +157,22 @@ class BaseTest < ActiveSupport::TestCase
     assert_nil status
   end
 
-  test 'check_status handles Faraday errors gracefully' do
+  test 'check_status returns false for unsuccessful status' do
+    stub_request(:head, "https://example.com/package")
+      .to_return(status: 500)
+
+    @ecosystem.stubs(:check_status_url).returns('https://example.com/package')
+    status = @ecosystem.check_status(@package)
+    assert_equal false, status
+  end
+
+  test 'check_status returns false on Faraday errors so status is left untouched' do
     stub_request(:head, "https://example.com/package")
       .to_raise(Faraday::ConnectionFailed.new('Connection failed'))
 
     @ecosystem.stubs(:check_status_url).returns('https://example.com/package')
     status = @ecosystem.check_status(@package)
-    assert_nil status
+    assert_equal false, status
   end
 
   test 'download_and_cache returns nil when wget fails to download' do

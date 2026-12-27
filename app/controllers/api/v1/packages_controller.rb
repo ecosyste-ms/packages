@@ -1,9 +1,34 @@
 class Api::V1::PackagesController < Api::V1::ApplicationController
+  include DependentPackageReads
+  include RegistryPackageReads
+
+  skip_before_action :reject_deep_pagination, only: [:index, :names], if: :clickhouse_registry_packages?
+  skip_before_action :reject_deep_pagination, only: :dependent_packages, if: -> { clickhouse_dependents?(params[:registry_id]) }
   skip_before_action :set_cache_headers, only: [:ping, :ping_all, :bulk_lookup]
   skip_before_action :set_api_cache_headers, only: [:ping, :ping_all, :bulk_lookup]
 
+  def package_list_scope(scope = Package.all)
+    return scope.for_compact_response.preload(:registry) if params[:compact] == "true"
+
+    scope.includes(:registry, maintainers: :registry)
+  end
+
+  def render_package_list(records = @packages, etag: nil)
+    if params[:compact] == "true"
+      render :compact if stale?(etag: [:compact, etag || records], public: true, template: "api/v1/packages/compact")
+    else
+      stale_package_response?(@packages, records: records, etag: etag)
+    end
+  end
+
   def index
     @registry = Registry.find_by_name!(params[:registry_id])
+    if (page = registry_package_page { |scope| package_list_scope(scope) })
+      @pagy, @packages = page
+      return render_package_list
+    end
+    return reject_deep_pagination if params[:page].to_i > MAX_PAGE
+
     scope = @registry.packages
     scope = scope.created_after(params[:created_after]) if params[:created_after].present?
     scope = scope.updated_after(params[:updated_after]) if params[:updated_after].present?
@@ -17,8 +42,8 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
       scope = scope.order(package_sort_order)
     end
 
-    @pagy, @packages = pagy_countless(scope.includes(:registry, {maintainers: :registry}))
-    fresh_when @packages, public: true
+    @pagy, @packages = pagy_countless(package_list_scope(scope))
+    render_package_list
   end
 
   def critical
@@ -36,7 +61,7 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
     end
 
     @pagy, @packages = pagy_countless(scope.includes(:registry, {maintainers: :registry}))
-    if stale?(@packages, public: true)
+    if stale_package_response?(@packages)
       render :index
     end
   end
@@ -54,12 +79,16 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
     end
 
     @pagy, @packages = pagy_countless(scope)
-    if stale?(@packages, public: true)
+    if stale_package_response?(@packages)
       render :critical_sole_maintainers
     end
   end
 
   def lookup
+    unless params[:repository_url].present? || params[:purl].present? || params[:name].present?
+      return render json: { error: 'Missing repository_url, purl or name parameter' }, status: :bad_request
+    end
+
     scope = Package.all
     if params[:id].present?
       @registry = Registry.find_by_name!(params[:id])
@@ -67,13 +96,23 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
     end
 
     if params[:repository_url].present?
-      scope = scope.repository_url(params[:repository_url])
+      scope = scope.repository_url(params[:repository_url]).or(scope.upstream_repository_url(params[:repository_url]))
       scope = scope.where(ecosystem: params[:ecosystem]) if params[:ecosystem].present?
     elsif params[:purl].present?
+      unless params[:purl].is_a?(String)
+        render json: { error: "purl must be a single string; use POST /api/v1/packages/bulk_lookup for multiple purls" }, status: :unprocessable_content and return
+      end
       scope = lookup_by_purl(params[:purl])
+      scope = scope.where(registry_id: @registry.id) if @registry
     else
       params[:name] = "library/#{params[:name]}" if params[:ecosystem] == 'docker' && !params[:name].include?('/')
-      scope = scope.where(name: params[:name])
+      name = params[:name]
+      ecosystem = @registry&.ecosystem || params[:ecosystem]
+      name = name.downcase if ecosystem == 'nuget'
+      if @registry.nil? && params[:ecosystem].present?
+        scope = scope.where(registry_id: Registry.for_ecosystem_lookup(params[:ecosystem]).select(:id))
+      end
+      scope = scope.with_ecosystem_name(name, ecosystem)
       scope = scope.where(ecosystem: params[:ecosystem]) if params[:ecosystem].present?
     end
 
@@ -81,17 +120,24 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
       scope = scope.order(package_sort_order)
     end
 
-    @pagy, @packages = pagy_countless(scope.includes(:registry, {maintainers: :registry}))
+    @pagy, @packages = pagy_countless(package_list_scope(scope))
 
     # if packages are not found, try to sync them
     if @packages.empty?
       if params[:purl].present?
         begin
           purl = Purl.parse(params[:purl])
-          name = [purl.namespace, purl.name].compact.join(Ecosystem::Base.purl_type_to_namespace_separator(purl.type))
-          ecosystem = Ecosystem::Base.purl_type_to_ecosystem(purl.type)
-          registry = Registry.find_by_ecosystem(ecosystem)
-          registry.sync_package_async(name) if registry
+          namespace_error = purl.validation_errors.grep(Purl::InvalidNamespaceError).first
+          raise namespace_error if namespace_error && purl.namespace.nil?
+
+          resolver = PurlLookupResolver.new(purl)
+          name = resolver.package_name
+          registries = Registry.where(id: resolver.registry_ids)
+          registry = @registry ? registries.find_by(id: @registry.id) : registries.first
+          if registry
+            sync_name = registry.ecosystem_class&.normalized_package_name(name) || name
+            registry.sync_package_async(sync_name)
+          end
         rescue ArgumentError => e
           Rails.logger.error("ArgumentError in PURL parsing: #{e.message}")
           if e.message.include?("type is required")
@@ -100,17 +146,20 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
             render json: { error: "Invalid PURL format: #{params[:purl]}" }, status: :unprocessable_content and return
           end
           raise e
-        rescue Purl::MalformedUrlError, Purl::ValidationError => e
+        rescue Purl::ParseError, Purl::ValidationError => e
           Rails.logger.error("Purl error in PURL parsing: #{e.message}")
           render json: { error: "Invalid PURL format: #{params[:purl]}" }, status: :unprocessable_content and return
         end
       elsif params[:ecosystem].present? && params[:name].present?
-        registry = Registry.find_by_ecosystem(params[:ecosystem])
-        registry.sync_package_async(params[:name]) if registry
+        registry = Registry.for_ecosystem_lookup(params[:ecosystem]).take
+        if registry
+          sync_name = registry.ecosystem_class&.normalized_package_name(params[:name]) || params[:name]
+          registry.sync_package_async(sync_name)
+        end
       end
     end
 
-    fresh_when @packages, public: true
+    render_package_list
   end
 
   def bulk_lookup
@@ -123,14 +172,31 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
     elsif params[:purls].present?
       @packages = Package.purl(params[:purls]).limit(1000)
     else
-      @packages = Package.where(name: params[:names]).limit(1000)
+      names = params[:names]
+      if names.present?
+        ecosystem_class = Ecosystem::Base.find(params[:ecosystem].to_s)
+        names = Array(names).flat_map do |name|
+          [name, ecosystem_class&.normalized_package_name(name) || name]
+        end.uniq
+      end
+      @packages = Package.where(name: names)
+      @packages = @packages.where(registry_id: Registry.for_ecosystem_lookup(params[:ecosystem]).select(:id)) if params[:ecosystem].present?
+      @packages = @packages.limit(1000)
     end
     @packages = @packages.includes(:registry, {maintainers: :registry})
     @packages = @packages.where(ecosystem: params[:ecosystem]) if params[:ecosystem].present?
+    PackageResponseTags.new(@packages).load if ENV["SHARED_PACKAGE_TAGS"] == "true"
   end
 
   def names
     @registry = Registry.find_by_name!(params[:id])
+    if (page = registry_package_page)
+      @pagy, @packages = page
+      render json: @packages.pluck(:name) if stale?(@packages, public: true)
+      return
+    end
+    return reject_deep_pagination if params[:page].to_i > MAX_PAGE
+
     scope = @registry.packages.select(:id, :name, :updated_at)
     scope = scope.created_after(params[:created_after]) if params[:created_after].present?
     scope = scope.updated_after(params[:updated_after]) if params[:updated_after].present?
@@ -154,28 +220,35 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
   def show
     @registry = Registry.find_by_name!(params[:registry_id])
     @package = find_package_with_normalization!(@registry, params[:id])
-    fresh_when @package, public: true
+    stale_package_response?([@package], records: @package)
   end
 
   def dependent_packages
     @registry = Registry.find_by_name!(params[:registry_id])
     @package = find_package_with_normalization!(@registry, params[:id])
 
+    if (page = clickhouse_dependent_page)
+      @pagy, ids = page
+      @packages = dependent_records(ids, scope: package_list_scope)
+      return render_package_list(etag: [@package, @pagy.count, *@packages])
+    end
+
+    # Keep deep offsets away from PostgreSQL, including on ClickHouse failure.
+    return reject_deep_pagination if params[:page].to_i > MAX_PAGE
+
     if TopDependentPackage.cacheable_request?(params) &&
        (cached = @package.top_dependent_packages.find_by(sort: params[:sort]))
       @pagy, page_ids = pagy_array(cached.dependent_ids)
       page_ids ||= []
-      by_id = Package.where(id: page_ids).includes(:registry, { maintainers: :registry }).index_by(&:id)
-      @packages = page_ids.map { |i| by_id[i] }.compact
+      @packages = dependent_records(page_ids, scope: package_list_scope)
       response.headers['X-Source'] = 'top_dependent_packages'
-      fresh_when([cached, *@packages], public: true)
-      return
+      return render_package_list([cached, *@packages])
     end
 
     if params[:latest] == 'false'
-      scope = @package.dependent_packages(kind: params[:kind]).includes(:registry, {maintainers: :registry})
+      scope = @package.dependent_packages(kind: params[:kind])
     else
-      scope = @package.latest_dependent_packages(kind: params[:kind]).includes(:registry, {maintainers: :registry})
+      scope = @package.latest_dependent_packages(kind: params[:kind])
     end
 
     scope = scope.created_after(params[:created_after]) if params[:created_after].present?
@@ -187,13 +260,19 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
       scope = scope.order(package_sort_order)
     end
 
-    @pagy, @packages = pagy_countless(scope)
-    fresh_when @packages, public: true
+    @pagy, @packages = pagy_countless(package_list_scope(scope))
+    render_package_list
   end
 
   def dependent_package_kinds
     @registry = Registry.find_by_name!(params[:registry_id])
     @package = find_package_with_normalization!(@registry, params[:id])
+
+    @kinds = read_dependents { |reader, _, latest| reader.kinds(latest: latest) }
+    if @kinds
+      render json: @kinds if stale?(etag: [@package, @kinds], public: true)
+      return
+    end
 
     if params[:latest] == 'false'
       @kinds = @package.dependent_package_kinds
@@ -210,7 +289,7 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
     @registry = Registry.find_by_name!(params[:registry_id])
     @package = find_package_with_normalization!(@registry, params[:id])
 
-    scope = @package.related_packages.includes(:registry, {maintainers: :registry})
+    scope = @package.related_packages
 
     scope = scope.created_after(params[:created_after]) if params[:created_after].present?
     scope = scope.updated_after(params[:updated_after]) if params[:updated_after].present?
@@ -219,29 +298,38 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
       scope = scope.order(package_sort_order)
     end
 
-    @pagy, @packages = pagy_countless(scope)
-    fresh_when @packages, public: true
+    @pagy, @packages = pagy_countless(package_list_scope(scope))
+    render_package_list
   end
 
   def ping
     @registry = Registry.find_by_name!(params[:registry_id])
-    @package = @registry.packages.find_by_name(params[:id])
+    name = params[:id]
+    packages = @registry.packages.for_ping
+    @package = packages.find_by_name(name)
+    sync_name = @registry.ecosystem_class&.normalized_package_name(name) || name
+
+    if @package.nil? && sync_name != name
+      @package = packages.find_by_name(sync_name)
+    end
+
     if @package
       @package.sync_async
-      @package.update_repo_metadata_async if request.user_agent&.include?('repos.ecosyste.ms')
+      @package.refresh_repo_metadata_if_stale if request.user_agent&.include?('repos.ecosyste.ms')
       @package.update_advisories_async if request.user_agent&.include?('advisories.ecosyste.ms')
     else
-      @registry.sync_package_async(params[:id])
+      @registry.sync_package_async(sync_name)
     end
     render json: { message: 'pong' }
   end
 
   def ping_all
     unless params[:repository_url].nil?
-      packages = Package.repository_url(params[:repository_url]).limit(1000)
-      packages.each do |package|
+      repos = request.user_agent&.include?('repos.ecosyste.ms')
+      packages = RepositoryRefresh.packages_for_ping(params[:repository_url], repos && params[:repository_id])
+      packages.for_ping.limit(1000).each do |package|
         package.sync_async
-        package.update_repo_metadata_async if request.user_agent&.include?('repos.ecosyste.ms')
+        package.refresh_repo_metadata_if_stale if repos
         package.update_advisories_async if request.user_agent&.include?('advisories.ecosyste.ms')
       end
     end
@@ -251,10 +339,11 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
 
   def latest_version
     @registry = Registry.find_by_name!(params[:registry_id])
-    @package = find_package_with_normalization!(@registry, params[:id])
+    @package = find_package_with_normalization!(@registry, params[:id], packages: @registry.packages.for_version_response)
     @version = @package.latest_version
     raise ActiveRecord::RecordNotFound, "No versions found" unless @version
-    fresh_when @version, public: true
+    Version.preload_repository_tags([@version])
+    fresh_when [@package, @version], public: true
   end
 
   def codemeta

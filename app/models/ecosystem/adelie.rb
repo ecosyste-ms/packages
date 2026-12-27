@@ -14,9 +14,13 @@ module Ecosystem
       false
     end
 
+    def version_scheme
+      'apk'
+    end
+
     def purl_params(package, version = nil)
       {
-        type: 'apk',
+        type: version_scheme,
         namespace: 'adelie',
         name: package.name.encode('iso-8859-1'),
         version: version.try(:number).try(:encode,'iso-8859-1'),
@@ -47,6 +51,7 @@ module Ecosystem
       cached_file = download_and_cache(url, cache_key)
       parse_apkindex(cached_file, repository)
     rescue
+      @incomplete_index = true
       []
     end
  

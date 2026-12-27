@@ -1,0 +1,9 @@
+<div class="list-group list-group-flush">
+  <% items.each do |label, count| %>
+    <% target = key == :keywords ? @keywords + [label] : label %>
+    <%= link_to search_path(filters.merge(key => target)), class: "list-group-item list-group-item-action d-flex justify-content-between align-items-center gap-2" do %>
+      <%= label %>
+      <span class="badge bg-primary rounded-pill"><%= number_with_delimiter count %></span>
+    <% end %>
+  <% end %>
+</div>

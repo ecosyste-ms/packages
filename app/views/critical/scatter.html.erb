@@ -20,7 +20,7 @@
       </div>
 
       <div class="mb-4">
-<%= scatter_chart @packages.map { |p| [p.downloads, p.send(@comparison_field)] }.reject { |x, y| x.nil? || y.nil? },
+<%= scatter_chart @points,
   xtitle: "Downloads",
   ytitle: @comparison_field.humanize.gsub(' count', ''),
   height: "700px",

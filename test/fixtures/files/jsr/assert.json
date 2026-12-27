@@ -1,0 +1,11 @@
+{
+  "scope": "std",
+  "name": "assert",
+  "description": "Common assertion functions, especially useful for testing",
+  "githubRepository": {
+    "owner": "denoland",
+    "name": "std"
+  },
+  "latestVersion": "1.0.14",
+  "isArchived": false
+}

@@ -8,10 +8,11 @@ module Ecosystem
     end
 
     def purl_params(package, version = nil)
+      parts = package.name.split('/')
       {
         type: purl_type,
-        namespace: package.name.split('/').first,
-        name: package.name.split('/').last,
+        namespace: parts[0...-1].join('/'),
+        name: parts.last,
         version: version.try(:number).try(:encode, 'iso-8859-1', invalid: :replace, undef: :replace, replace: '')
       }
     end
@@ -229,7 +230,11 @@ module Ecosystem
 
       deps = get_raw_no_exception(url)
       return [] unless deps.present?
-      Bibliothecary::Parsers::Actions.parse_manifest(deps).map do |dep|
+      Bibliothecary::Parsers::Actions.parse_manifest(deps).dependencies.filter_map do |dep|
+        # The parser also reports a node action's entry file, a Dockerfile path and local actions
+        next if dep[:type] == 'javascript'
+        next if dep[:type] == 'docker' && !dep[:name].start_with?('docker://')
+        next if dep[:name].start_with?('./')
         {
           package_name: dep[:name],
           requirements: dep[:requirement].chomp.presence || '*',
@@ -237,7 +242,8 @@ module Ecosystem
           ecosystem: 'actions'
         }
       end
-    rescue StandardError
+    rescue StandardError => e
+      Rails.logger.error("Actions dependencies_metadata #{name}@#{version}: #{e.class} #{e.message}")
       []
     end
 

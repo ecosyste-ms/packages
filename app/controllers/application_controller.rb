@@ -39,20 +39,15 @@ class ApplicationController < ActionController::Base
       repository_url = "https://github.com/#{purl.namespace}/#{purl.name}"
       scope = Package.repository_url(repository_url)
     else
-      name = [namespace, purl.name].compact.join(Ecosystem::Base.purl_type_to_namespace_separator(purl.type))
-      ecosystem = Ecosystem::Base.purl_type_to_ecosystem(purl.type)
+      resolver = PurlLookupResolver.new(purl)
+      ecosystem = resolver.ecosystem
+      name = resolver.package_name(namespace: namespace)
+      return Package.none if ecosystem.blank? || name.nil?
 
-      # Filter by repository_url qualifier if provided
-      if purl.qualifiers && purl.qualifiers['repository_url'].present?
-        # Do URL matching in Ruby to ensure proper normalization
-        target_url = normalize_url(purl.qualifiers['repository_url'])
-        registries = Registry.where(ecosystem: ecosystem).select { |r| normalize_url(r.url) == target_url }
-        registry_ids = registries.map(&:id)
-      else
-        registry_ids = Registry.where(ecosystem: ecosystem).pluck(:id)
-      end
+      name = name.downcase if ecosystem == 'nuget'
 
-      Package.where(name: name, registry_id: registry_ids)
+      scope = Package.where(registry_id: resolver.registry_ids)
+      scope.with_ecosystem_name(name, ecosystem)
     end
   rescue
     Package.none
@@ -72,28 +67,27 @@ class ApplicationController < ActionController::Base
     end
   end
 
-  def find_package_with_normalization!(registry, name)
-    package = registry.packages.find_by_name(name)
+  def find_package_with_normalization!(registry, name, packages: registry.packages)
+    package = packages.find_by_name(name)
     return package if package
 
     if registry.ecosystem == 'pypi'
-      registry.packages.find_by_normalized_name!(name)
+      packages.find_by_normalized_name!(name)
+    elsif normalized_name = registry.ecosystem_class.normalized_package_name(name)
+      packages.find_by_normalized_name!(name, normalized_name: normalized_name)
     elsif registry.ecosystem == 'docker' && !name.include?('/')
-      registry.packages.find_by_name!("library/#{name}")
+      packages.find_by_name!("library/#{name}")
     else
-      registry.packages.find_by_name!(name.downcase)
+      packages.find_by_name!(name.downcase)
     end
   end
 
-  def normalize_url(url)
-    return nil if url.nil?
-    url.to_s.downcase.sub(/\/+$/, '')
-  end
-
-  def sanitize_sort(allowed_columns, default: 'updated_at')
+  def sanitize_sort(model, default: 'updated_at')
     sort_param = params[:sort].presence || default
+    allowed_columns = model.sortable_columns
     sql = allowed_columns[sort_param] || allowed_columns[default] || default
-    Arel.sql(sql)
+    direction = params[:order] == 'asc' ? :asc : :desc
+    model.column_sort_order(sql, direction)
   end
 
   def package_sort_order(default: 'updated_at')

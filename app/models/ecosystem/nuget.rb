@@ -88,7 +88,11 @@ module Ecosystem
     end
 
     def download_stats(name)
-      get_json("https://azuresearch-usnc.nuget.org/query?q=packageid:#{name.downcase}")
+      json = get_json("https://azuresearch-usnc.nuget.org/query?q=packageid:#{name.downcase}")
+      json['data'] = Array(json['data']).select do |result|
+        result.is_a?(Hash) && result['id'].to_s.casecmp?(name)
+      end
+      json
     rescue
       {}
     end
@@ -114,20 +118,45 @@ module Ecosystem
       []
     end
 
+    def latest_listed_release(releases)
+      releases.reverse_each.find { |release| release.dig("catalogEntry", "listed") != false }
+    end
+
+    GITHUB_SHA_LINK = %r{\bGitHub SHA:\s+https://github\.com/([a-z0-9-]+/[\w.-]+)/tree/[a-f0-9]{40}(?=[\s)\]>]|\z)}i
+
+    def description_repository_url(releases)
+      repository = nil
+      releases.each do |release|
+        entry = release["catalogEntry"]
+        next if entry["listed"] == false
+
+        entry["description"].to_s.scan(GITHUB_SHA_LINK) do |path,|
+          next if %w[. ..].include?(path.split('/').last)
+          return "" if repository && !repository.casecmp?(path)
+
+          repository ||= path
+        end
+      end
+      repository ? "https://github.com/#{repository}" : ""
+    end
+
     def map_package_metadata(package)
-      return false if package[:releases].nil?
-      item = package[:releases].last["catalogEntry"]
+      releases = package[:releases]
+      return false if releases.blank?
 
-      # Get comprehensive nuspec metadata for the latest version
+      item = (latest_listed_release(releases) || releases.last)["catalogEntry"]
       nuspec_metadata = parse_nuspec_metadata(package[:name], item["version"])
+      repository_url = repo_fallback(item["projectUrl"], item["licenseUrl"], item["packageUrl"],
+                                     package_name: package[:name], version: item["version"])
+      if repository_url.blank? && nuspec_metadata
+        repository_url = description_repository_url(releases).presence || repository_url
+      end
 
-      {
+      metadata = {
         name: package[:name].try(:downcase),
         description: description(item),
         homepage: item["projectUrl"],
         keywords_array: Array(item["tags"]).reject(&:blank?),
-        repository_url: repo_fallback(item["projectUrl"], item["licenseUrl"], item["packageUrl"], 
-                                    package_name: package[:name], version: item["version"]),
         releases: package[:releases],
         licenses: item["licenseExpression"],
         downloads: package[:download_stats]['data'].try(:first).try(:fetch,'totalDownloads'),
@@ -137,6 +166,9 @@ module Ecosystem
         # Enhanced metadata from .nuspec file and the NuGet search response
         metadata: build_package_nuspec_metadata(nuspec_metadata).merge(verified_metadata(package[:download_stats]))
       }
+      # Omit the attribute on lookup failure so sync retains any stored URL.
+      metadata[:repository_url] = repository_url if nuspec_metadata || repository_url.present?
+      metadata
     end
 
     def verified_metadata(download_stats)
@@ -239,6 +271,7 @@ module Ecosystem
     def fetch_nuspec_metadata(package_name, version)
       nuspec_url = "https://api.nuget.org/v3-flatcontainer/#{package_name.downcase}/#{version}/#{package_name.downcase}.nuspec"
       response = Faraday.get(nuspec_url)
+      return {} if response.status == 404
       return nil unless response.success?
 
       # Parse XML to extract comprehensive metadata
@@ -373,7 +406,7 @@ module Ecosystem
 
       # Get enhanced metadata from .nuspec file
       nuspec_metadata = parse_nuspec_metadata(package_name, version)
-      return base_metadata unless nuspec_metadata
+      return base_metadata if nuspec_metadata.blank?
       
       # Merge with comprehensive .nuspec metadata
       base_metadata.merge({
@@ -568,7 +601,7 @@ module Ecosystem
     end
 
     def maintainers_metadata(name)
-      json = get_json("https://azuresearch-usnc.nuget.org/query?q=packageid:#{name.downcase}")
+      json = download_stats(name)
       json['data'][0]['owners'].map do |user|
         {
           uuid: user,
@@ -587,7 +620,7 @@ module Ecosystem
       releases = get_releases(name)
       return { is_deprecated: false, message: nil } if releases.blank?
 
-      latest_listed = releases.reverse.find { |r| r.dig("catalogEntry", "listed") != false }
+      latest_listed = latest_listed_release(releases)
       return { is_deprecated: false, message: nil } unless latest_listed
 
       deprecation = latest_listed.dig("catalogEntry", "deprecation")
