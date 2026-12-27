@@ -386,12 +386,26 @@ class GoTest < ActiveSupport::TestCase
     assert_equal versions_metadata, [{ number: "v0.9.0", published_at: "2020-12-01T00:00:00Z", status: "retracted" }]
   end
 
-  test 'syncing an indexed version reads its dependencies from the validated go.mod' do
+  test 'indexed sync stores requirements from the validated go.mod even when the module replaces them' do
     @registry.save!
     name = @package.name
     version = 'v1.9.0'
     url = "https://proxy.golang.org/cached-only/#{name}/@v/#{version}.mod"
-    stub_request(:get, url).to_return(body: file_fixture('go/v1.9.0.mod')).then.to_return(status: 503)
+    manifest = <<~MOD
+      module #{name}
+
+      require (
+        github.com/google/go-cmp v0.5.4
+        example.org/shared v1.2.3 // indirect
+      )
+
+      replace (
+        example.org/shared => ../../shared
+        github.com/google/go-cmp v0.5.4 => example.org/fork v0.6.0
+        example.org/unused => ./unused
+      )
+    MOD
+    stub_request(:get, url).to_return(body: manifest).then.to_return(status: 503)
     ecosystem = @registry.ecosystem_instance
     ecosystem.stubs(:fetch_package_metadata_from_pkgsite).returns(nil)
     ecosystem.stubs(:fetch_all_versions).returns([
@@ -402,7 +416,8 @@ class GoTest < ActiveSupport::TestCase
     package = @registry.sync_package(name, version: version)
 
     dependencies = package.versions.find_by!(number: version).dependencies
-    assert_equal [['github.com/google/go-cmp', 'v0.5.4']], dependencies.pluck(:package_name, :requirements)
+    assert_equal [['example.org/shared', 'v1.2.3'], ['github.com/google/go-cmp', 'v0.5.4']],
+                 dependencies.order(:package_name).pluck(:package_name, :requirements)
     assert_requested(:get, url, times: 1)
   end
 
