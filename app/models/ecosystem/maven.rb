@@ -330,7 +330,9 @@ module Ecosystem
       return [] if effective.nil?
       pom_file = effective[:body]
       properties = mapped_package&.dig(:properties) || {}
-      Bibliothecary::Parsers::Maven.parse_pom_manifest(pom_file, properties).map do |dep|
+      Bibliothecary::Parsers::Maven.parse_pom_manifest(pom_file, properties).filter_map do |dep|
+        next if dep[:name].include?('${')
+
         {
           package_name: dep[:name],
           requirements: dep[:requirement],

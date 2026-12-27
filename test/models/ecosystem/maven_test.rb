@@ -631,6 +631,27 @@ class MavenTest < ActiveSupport::TestCase
     assert_equal 0, @ecosystem.release_pom_capacity
   end
 
+  test 'dependencies_metadata skips unresolved coordinates after resolving POM properties' do
+    pom = <<~'XML'
+      <project>
+        <properties><suffix>core</suffix></properties>
+        <dependencies>
+          <dependency><groupId>${jdbc.driver.groupId}</groupId><artifactId>jdbc</artifactId></dependency>
+          <dependency><groupId>org.eclipse</groupId><artifactId>swt.${osgi.platform}</artifactId></dependency>
+          <dependency>
+            <groupId>${library.group}</groupId>
+            <artifactId>library-${suffix}</artifactId>
+            <version>${library.version}</version>
+          </dependency>
+        </dependencies>
+      </project>
+    XML
+    @ecosystem.stubs(:fetch_effective_pom).returns(body: pom)
+    deps = @ecosystem.dependencies_metadata('org.example:app', '1.0', properties: { 'library.group' => 'org.example' })
+
+    assert_equal ['org.example:library-core'], deps.pluck(:package_name)
+  end
+
   test 'dependencies_metadata netty-nio-client' do # skip: requires ENABLE_MAVEN_EFFECTIVE_POM
     skip unless ENV['ENABLE_MAVEN_EFFECTIVE_POM'] == 'true'
     stub_request(:get, "https://repo1.maven.org/maven2/software/amazon/awssdk/netty-nio-client/2.5.6/netty-nio-client-2.5.6.pom")
