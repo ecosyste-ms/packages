@@ -325,10 +325,11 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
 
   def ping_all
     unless params[:repository_url].nil?
-      packages = Package.repository_url(params[:repository_url]).for_ping.limit(1000)
-      packages.each do |package|
+      repos = request.user_agent&.include?('repos.ecosyste.ms')
+      packages = RepositoryRefresh.packages_for_ping(params[:repository_url], repos && params[:repository_id])
+      packages.for_ping.limit(1000).each do |package|
         package.sync_async
-        package.refresh_repo_metadata_if_stale if request.user_agent&.include?('repos.ecosyste.ms')
+        package.refresh_repo_metadata_if_stale if repos
         package.update_advisories_async if request.user_agent&.include?('advisories.ecosyste.ms')
       end
     end
