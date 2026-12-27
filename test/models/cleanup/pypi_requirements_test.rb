@@ -1,4 +1,5 @@
 require 'test_helper'
+require 'open3'
 
 class PypiRequirementsTest < ActionDispatch::IntegrationTest
   setup do
@@ -39,6 +40,7 @@ class PypiRequirementsTest < ActionDispatch::IntegrationTest
     assert_equal 1, Cleanup::PypiRequirements.run(@version.id)[:matched]
     assert_equal 'brotli>=1.0.9', @dep.reload.package_name
     assert_equal 1, Cleanup::PypiRequirements.run(@version.id, apply: true)[:updated]
+    assert_equal @version.updated_at, @version.reload.updated_at
     assert_equal @target.id, @dep.reload.package_id
     get api_v1_dependencies_url(package_name: 'brotli', version_id: @version.id)
     assert_response :success
@@ -67,6 +69,15 @@ class PypiRequirementsTest < ActionDispatch::IntegrationTest
     stub_request(:get, @url).to_return(status: 404, body: '{}')
     assert_equal 'unverified_release', Cleanup::PypiRequirements.run(@version.id, apply: true)[:status]
     assert_equal @dep.attributes, Dependency.find(@dep.id).attributes
+  end
+
+  test 'the command reports a failed input and processes the next version before exiting nonzero' do
+    output, _, status = Open3.capture3(RbConfig.ruby, 'bin/repair-pypi-requirements', stdin_data: "bad-id\n-1\n")
+    rows = output.lines.grep(/^\{/).map { |line| JSON.parse(line) }
+    assert_equal 1, status.exitstatus
+    assert_equal ['failed', 'outside_pypi'], rows.pluck('status')
+    assert_equal [1, 'ArgumentError'], rows.first.values_at('line', 'error')
+    assert_equal(-1, rows.last['version_id'])
   end
 
   test 'a link made during the source lookup survives the cleanup' do

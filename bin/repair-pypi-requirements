@@ -6,9 +6,17 @@ require_relative '../config/environment'
 
 STDOUT.sync = true
 apply = ARGV == ['--apply']
-STDIN.each_line do |line|
-  version_id = Integer(line.strip, 10)
-  result = Cleanup::PypiRequirements.run(version_id, apply: apply)
+failures = 0
+STDIN.each_line.with_index(1) do |line, number|
+  version_id = nil
+  begin
+    version_id = Integer(line.strip, 10)
+    result = Cleanup::PypiRequirements.run(version_id, apply: apply)
+  rescue StandardError => error
+    failures += 1
+    result = { status: 'failed', line: number, error: error.class.name }
+  end
   puts result.merge(version_id: version_id, apply: apply).to_json
   sleep 0.2
 end
+abort "#{failures} PyPI repair inputs failed" if failures.positive?

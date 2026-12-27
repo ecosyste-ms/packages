@@ -55,14 +55,12 @@ module Cleanup
     def self.write(version, changes)
       Version.transaction do
         identity = version.attributes.slice('id', 'package_id', 'number')
-        locked = Version.lock.find_by(identity)
-        next 0 unless locked
+        next 0 unless Version.lock.find_by(identity)
         updated = 0
         changes.each do |dep, fields|
           original = dep.attributes.slice('id', 'version_id', 'package_id', 'package_name', 'requirements', 'kind', 'optional', 'ecosystem')
           updated += Dependency.where(original).update_all(fields)
         end
-        locked.touch if updated.positive?
         updated
       end
     end
