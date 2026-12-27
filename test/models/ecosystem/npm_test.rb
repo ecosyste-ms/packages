@@ -92,6 +92,14 @@ class NpmTest < ActiveSupport::TestCase
     assert_equal recently_updated_package_names.last, 'test-raydium-sdk-v2'
   end
 
+  test 'syncing a name that cannot form a registry URL finds no package' do
+    registry = Registry.create!(name: 'npmjs.org', url: 'https://registry.npmjs.org', ecosystem: 'npm')
+    ['`8.43.0`', 'on-headers, verdaccio'].each do |name|
+      assert_equal false, SyncPackageWorker.new.perform(registry.id, name)
+    end
+    assert_equal 0, registry.packages.count
+  end
+
   test 'package_metadata' do
     stub_request(:get, "https://registry.npmjs.org/base62")
       .to_return({ status: 200, body: file_fixture('npm/base62') })

@@ -79,7 +79,7 @@ module Ecosystem
 
     def fetch_package_metadata_uncached(name)
       Oj.load(npm_request("#{@registry_url}/#{name.gsub('/', '%2F')}").body)
-    rescue Faraday::Error, Oj::ParseError
+    rescue Faraday::Error, Oj::ParseError, URI::InvalidURIError
       {}
     end
 
