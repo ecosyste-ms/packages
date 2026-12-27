@@ -1124,6 +1124,32 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test 'a Repos ping still syncs a package with fresh repository metadata' do
+    @package.update_columns(repository_url: 'https://github.com/rust-random/rand', repo_metadata_updated_at: 23.hours.ago)
+    SyncPackageByIdWorker.expects(:perform_async).with(@registry.id, @package.id).once
+    UpdateRepoMetadataWorker.expects(:perform_async).never
+
+    get ping_api_v1_registry_package_path(@registry, @package), headers: { 'User-Agent' => 'repos.ecosyste.ms' }
+    assert_response :success
+    assert_equal 'pong', response.parsed_body['message']
+  end
+
+  test 'a repository ping only refreshes missing or day-old metadata across matching packages' do
+    freeze_time do
+      url = 'https://github.com/rust-random/rand'
+      @package.update_columns(repository_url: url, repo_metadata_updated_at: 1.hour.ago)
+      stale = @registry.packages.create!(ecosystem: 'cargo', name: 'rand_core', repository_url: url, repo_metadata_updated_at: 24.hours.ago)
+      missing = @registry.packages.create!(ecosystem: 'cargo', name: 'rand_chacha', repository_url: url)
+      UpdateRepoMetadataWorker.expects(:perform_async).with(stale.id).once
+      UpdateRepoMetadataWorker.expects(:perform_async).with(missing.id).once
+
+      assert_no_queries_match(/SELECT "packages"\.\*/) do
+        get ping_api_v1_packages_path(repository_url: url), headers: { 'User-Agent' => 'repos.ecosyste.ms' }
+        assert_response :success
+      end
+    end
+  end
+
   test 'ping all uses the same cooldown and enqueues advisories independently' do
     @package.update_columns(repository_url: 'https://github.com/rust-random/rand', last_synced_at: 13.hours.ago)
     SyncPackageByIdWorker.expects(:perform_async).never

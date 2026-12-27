@@ -85,7 +85,7 @@ class Package < ApplicationRecord
   end
 
   scope :ecosystem, ->(ecosystem) { where(ecosystem: ecosystem.downcase) }
-  scope :for_ping, -> { select(:id, :registry_id, :last_synced_at, :rankings, :repository_url, :homepage) }
+  scope :for_ping, -> { select(:id, :registry_id, :last_synced_at, :rankings, :repository_url, :homepage, :repo_metadata_updated_at) }
   scope :for_compact_response, -> {
     # Some PURLs need platform qualifiers, and licenses can fall back to the repository.
     select(:id, :registry_id, :name, :namespace, :ecosystem, :description, :updated_at,
@@ -692,6 +692,12 @@ class Package < ApplicationRecord
     next_cursor = packages.length == batch_size ? packages.last.id : scan_end
     next_cursor = 0 if next_cursor >= max_id
     [packages, next_cursor]
+  end
+
+  def refresh_repo_metadata_if_stale
+    return if repo_metadata_updated_at && repo_metadata_updated_at > 24.hours.ago
+
+    update_repo_metadata_async
   end
 
   def update_repo_metadata_async(wait: nil)
