@@ -45,6 +45,7 @@ Rails.application.routes.draw do
           get :critical, to: 'packages#critical'
           get :lookup, to: 'packages#lookup'
           get :ping, to: 'packages#ping_all'
+          post :bulk_ping, to: 'packages#bulk_ping'
           post :bulk_lookup, to: 'packages#bulk_lookup'
           get 'critical/sole-maintainers', to: 'packages#critical_sole_maintainers'
         end

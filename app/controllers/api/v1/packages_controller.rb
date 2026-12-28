@@ -4,8 +4,8 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
 
   skip_before_action :reject_deep_pagination, only: [:index, :names], if: :clickhouse_registry_packages?
   skip_before_action :reject_deep_pagination, only: :dependent_packages, if: -> { clickhouse_dependents?(params[:registry_id]) }
-  skip_before_action :set_cache_headers, only: [:ping, :ping_all, :bulk_lookup]
-  skip_before_action :set_api_cache_headers, only: [:ping, :ping_all, :bulk_lookup]
+  skip_before_action :set_cache_headers, only: [:ping, :ping_all, :bulk_ping, :bulk_lookup]
+  skip_before_action :set_api_cache_headers, only: [:ping, :ping_all, :bulk_ping, :bulk_lookup]
 
   def package_list_scope(scope = Package.all)
     return scope.for_compact_response.preload(:registry) if params[:compact] == "true"
@@ -320,6 +320,21 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
     else
       @registry.sync_package_async(sync_name)
     end
+    render json: { message: 'pong' }
+  end
+
+  def bulk_ping
+    return head :forbidden unless request.user_agent&.include?('repos.ecosyste.ms')
+
+    repositories = params[:repositories]
+    unless repositories.is_a?(Array) && repositories.size.between?(1, 100) && repositories.all? { |repo|
+      repo.is_a?(ActionController::Parameters) && Repository.valid_id?(repo[:repository_id]) &&
+        repo[:repository_url].is_a?(String) && repo[:repository_url].present?
+    }
+      return render json: { error: 'Expected 1 to 100 repository IDs and URLs' }, status: :bad_request
+    end
+
+    RepositoryRefresh.bulk_ping(repositories)
     render json: { message: 'pong' }
   end
 
