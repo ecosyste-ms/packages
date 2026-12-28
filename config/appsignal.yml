@@ -27,3 +27,4 @@ production:
     - ActionDispatch::Http::MimeNegotiation::InvalidType
     - ActionController::BadRequest
     - Registry::ConcurrentPackageSync
+    - ActionDispatch::RemoteIp::IpSpoofAttackError
