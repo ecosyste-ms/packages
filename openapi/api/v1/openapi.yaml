@@ -579,6 +579,7 @@ paths:
     post:
       summary: Request package refreshes for repositories
       operationId: bulkPingPackages
+      description: The User-Agent header must contain repos.ecosyste.ms. Packages groups IDs by case-insensitive repository URL.
       tags: [packages]
       requestBody:
         required: true
@@ -615,6 +616,8 @@ paths:
                   message:
                     type: string
                     enum: [pong]
+        '403':
+          description: Missing or unrecognized Repos user agent
         '400':
           description: Invalid repository batch
           content:

@@ -1,15 +1,24 @@
 class RepositoryRefresh
   def self.bulk_ping(repositories)
-    pairs = repositories.map { |repo| [repo[:repository_id], repo[:repository_url]] }.uniq
-    matches = Package.repository_url(pairs.map(&:last)).distinct.pluck(Arel.sql('lower(repository_url)')).to_set
+    groups = repositories.group_by { |repo| repo[:repository_url].downcase }
+    matches = Package.repository_url(groups.keys).distinct.pluck(Arel.sql('lower(repository_url)'))
+    jobs = matches.map do |url|
+      group = groups.fetch(url)
+      [group.first[:repository_url], group.pluck(:repository_id).uniq]
+    end
+    RepositoryPingWorker.perform_bulk(jobs) if jobs.any?
+  end
 
-    pairs.each do |id, url|
-      next unless matches.include?(url.downcase)
+  def self.process_ping(url, ids)
+    packages = Package.repository_url(url)
+    stale(packages.where(repository_id: ids)).distinct.pluck(:repository_id).each do |id|
+      RefreshRepositoryWorker.perform_async(id, url)
+    end
 
-      packages_for_ping(url, id.to_s).for_ping.limit(1000).each do |package|
-        package.sync_async
-        package.refresh_repo_metadata_if_stale
-      end
+    fallback = packages.where.not(repository_id: ids).or(packages.where(repository_id: nil))
+    fallback.for_ping.preload(:registry).limit(1000).each do |package|
+      package.sync_async
+      package.refresh_repo_metadata_if_stale
     end
   end
 
@@ -31,9 +40,12 @@ class RepositoryRefresh
     @url = url
   end
 
+  def self.stale(packages)
+    packages.where('repo_metadata_updated_at IS NULL OR repo_metadata_updated_at <= ?', 24.hours.ago)
+  end
+
   def stale_packages
-    Package.repository_url(@url).where(repository_id: @id)
-           .where('repo_metadata_updated_at IS NULL OR repo_metadata_updated_at <= ?', 24.hours.ago)
+    self.class.stale(Package.repository_url(@url).where(repository_id: @id))
   end
 
   def perform

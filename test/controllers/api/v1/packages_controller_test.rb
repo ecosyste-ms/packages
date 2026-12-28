@@ -1282,17 +1282,22 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     UpdateRepoMetadataWorker.expects(:perform_async).with(fallback.id).once
 
     repo = {repository_id: 42, repository_url: url}
-    post bulk_ping_api_v1_packages_path, as: :json, params: { repositories: [
-      repo, repo, {repository_id: 43, repository_url: url + '2'}, {repository_id: 44, repository_url: url + '3'}
-    ] }
+    assert_queries_match(/FROM "packages"/, count: 1) do
+      post_pings([
+        repo, repo.merge(repository_url: url.downcase), {repository_id: 43, repository_url: url + '2'}, {repository_id: 44, repository_url: url + '3'}
+      ])
+    end
+    assert_equal 2, RepositoryPingWorker.jobs.size
+    RepositoryPingWorker.drain
     assert_response :success
     assert_equal 'pong', response.parsed_body['message']
   end
 
   test 'bulk pings check 100 unmatched URLs in a single query' do
     repos = 100.times.map { |i| {repository_id: i + 1, repository_url: "https://github.com/org/repo#{i}"} }
+    RepositoryPingWorker.expects(:perform_bulk).never
     assert_queries_match(/FROM "packages"/, count: 1) do
-      post bulk_ping_api_v1_packages_path, as: :json, params: { repositories: repos }
+      post_pings(repos)
       assert_response :success
     end
   end
@@ -1300,10 +1305,35 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
   test 'rejects invalid batches before queuing any work' do
     valid = {repository_id: 1, repository_url: 'https://github.com/org/project'}
     RepositoryRefresh.expects(:bulk_ping).never
-    [[], [valid] * 101, [valid, {}], [valid.merge(repository_id: 0)], [valid.merge(repository_url: [])]].each do |batch|
-      post bulk_ping_api_v1_packages_path, as: :json, params: { repositories: batch }
+    [[], [valid] * 101, [valid, {}], [valid.merge(repository_id: 0)], [valid.merge(repository_id: '1')], [valid.merge(repository_url: [])]].each do |batch|
+      post_pings(batch)
       assert_response :bad_request
     end
+  end
+
+  test 'bulk pings require the Repos user agent' do
+    RepositoryRefresh.expects(:bulk_ping).never
+    post bulk_ping_api_v1_packages_path, as: :json, headers: { 'User-Agent' => 'advisories.ecosyste.ms' },
+      params: { repositories: [{ repository_id: 1, repository_url: 'https://github.com/org/project' }] }
+    assert_response :forbidden
+  end
+
+  test 'bulk pings combine IDs for a URL and preload registries for fallback packages' do
+    url = 'https://github.com/org/project'
+    @package.update_columns(repository_url: url, repository_id: 42)
+    @registry.packages.create!(name: 'second', ecosystem: 'cargo', repository_url: url, repository_id: 43)
+    RefreshRepositoryWorker.expects(:perform_async).with(42, url).once
+    RefreshRepositoryWorker.expects(:perform_async).with(43, url).once
+    2.times do |i|
+      fallback = @registry.packages.create!(name: "fallback#{i}", ecosystem: 'cargo', repository_url: url)
+      SyncPackageByIdWorker.expects(:perform_async).with(@registry.id, fallback.id).once
+      UpdateRepoMetadataWorker.expects(:perform_async).with(fallback.id).once
+    end
+
+    post_pings([{ repository_id: 42, repository_url: url }, { repository_id: 43, repository_url: url.upcase }])
+    assert_response :success
+    assert_equal 1, RepositoryPingWorker.jobs.size
+    assert_queries_match(/FROM "registries"/, count: 1) { RepositoryPingWorker.drain }
   end
 
   test 'ping all packages by repository url' do
@@ -2007,6 +2037,11 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
   end
 
   private
+
+  def post_pings(repositories)
+    post bulk_ping_api_v1_packages_path, as: :json, headers: { 'User-Agent' => 'repos.ecosyste.ms' },
+      params: { repositories: repositories }
+  end
 
   def create_alpine_packages
     ['3.19', '3.21'].map do |branch|
