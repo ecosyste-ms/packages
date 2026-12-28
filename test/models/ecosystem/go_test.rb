@@ -416,7 +416,7 @@ class GoTest < ActiveSupport::TestCase
     proxy = "https://proxy.golang.org/cached-only/#{name}"
     stub_request(:get, "#{proxy}/@latest").to_return(body: { Version: 'v1.11.0' }.to_json)
     stub_request(:get, "#{proxy}/@v/list").to_return(body: "v1.9.0\nv1.11.0\nv1.10.0\n")
-    stub_request(:get, %r{example.org/old/@v/.*\.info}).to_return(body: { Time: '2026-01-01T00:00:00Z' }.to_json)
+    stub_request(:get, %r{\A#{Regexp.escape(proxy)}/@v/[^/]+\.info\z}).to_return(body: { Time: '2026-01-01T00:00:00Z' }.to_json)
     stub_request(:get, "#{proxy}/@v/v1.11.0.mod").to_return(body: "module example.org/new\n")
     stub_request(:get, "#{proxy}/@v/v1.10.0.mod").to_return(body: "module #{name}\nrequire example.org/shared v1.0.0\n")
     stub_request(:get, "#{proxy}/@v/v1.9.0.mod").to_return(body: "module example.org/other\n")
@@ -465,7 +465,7 @@ class GoTest < ActiveSupport::TestCase
   end
 
   test 'versions_metadata' do
-    stub_request(:get, %r{proxy.golang.org/cached-only/github.com/aws/smithy-go/@v/.*\.mod})
+    stub_request(:get, %r{\Ahttps://proxy\.golang\.org/cached-only/github\.com/aws/smithy-go/@v/[^/]+\.mod\z})
       .to_return(body: file_fixture('go/v1.9.0.mod'))
     stub_request(:get, "https://pkg.go.dev/v1beta/versions/github.com/aws/smithy-go?limit=1000")
       .to_return({ status: 200, body: file_fixture('go/api_versions_smithy-go.json') })
