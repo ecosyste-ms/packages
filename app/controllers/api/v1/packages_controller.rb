@@ -323,6 +323,19 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
     render json: { message: 'pong' }
   end
 
+  def bulk_ping
+    repositories = params[:repositories]
+    unless repositories.is_a?(Array) && repositories.size.between?(1, 100) && repositories.all? { |repo|
+      repo.is_a?(ActionController::Parameters) && Repository.valid_id?(repo[:repository_id]) &&
+        repo[:repository_url].is_a?(String) && repo[:repository_url].present?
+    }
+      return render json: { error: 'Expected 1 to 100 repository IDs and URLs' }, status: :bad_request
+    end
+
+    RepositoryRefresh.bulk_ping(repositories)
+    render json: { message: 'pong' }
+  end
+
   def ping_all
     unless params[:repository_url].nil?
       repos = request.user_agent&.include?('repos.ecosyste.ms')

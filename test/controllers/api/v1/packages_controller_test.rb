@@ -1270,6 +1270,42 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_equal actual_response['message'], 'pong'
   end
 
+  test 'bulk pings refresh stale repositories once and preserve URL fallback' do
+    url = 'https://github.com/Org/Project'
+    @package.update_columns(repository_url: url.downcase, repository_id: 42)
+    @registry.packages.create!(name: 'second', ecosystem: 'cargo', repository_url: url, repository_id: 42)
+    @registry.packages.create!(name: 'fresh', ecosystem: 'cargo', repository_url: url + '2', repository_id: 43,
+      repo_metadata_updated_at: 1.hour.ago)
+    fallback = @registry.packages.create!(name: 'fallback', ecosystem: 'cargo', repository_url: url, repository_id: 99)
+    RefreshRepositoryWorker.expects(:perform_async).with(42, url).once
+    SyncPackageByIdWorker.expects(:perform_async).with(@registry.id, fallback.id).once
+    UpdateRepoMetadataWorker.expects(:perform_async).with(fallback.id).once
+
+    repo = {repository_id: 42, repository_url: url}
+    post bulk_ping_api_v1_packages_path, as: :json, params: { repositories: [
+      repo, repo, {repository_id: 43, repository_url: url + '2'}, {repository_id: 44, repository_url: url + '3'}
+    ] }
+    assert_response :success
+    assert_equal 'pong', response.parsed_body['message']
+  end
+
+  test 'bulk pings check 100 unmatched URLs in a single query' do
+    repos = 100.times.map { |i| {repository_id: i + 1, repository_url: "https://github.com/org/repo#{i}"} }
+    assert_queries_match(/FROM "packages"/, count: 1) do
+      post bulk_ping_api_v1_packages_path, as: :json, params: { repositories: repos }
+      assert_response :success
+    end
+  end
+
+  test 'rejects invalid batches before queuing any work' do
+    valid = {repository_id: 1, repository_url: 'https://github.com/org/project'}
+    RepositoryRefresh.expects(:bulk_ping).never
+    [[], [valid] * 101, [valid, {}], [valid.merge(repository_id: 0)], [valid.merge(repository_url: [])]].each do |batch|
+      post bulk_ping_api_v1_packages_path, as: :json, params: { repositories: batch }
+      assert_response :bad_request
+    end
+  end
+
   test 'ping all packages by repository url' do
     @package.update(repository_url: 'https://github.com/rust-random/rand')
     

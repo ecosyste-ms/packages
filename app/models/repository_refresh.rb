@@ -1,4 +1,18 @@
 class RepositoryRefresh
+  def self.bulk_ping(repositories)
+    pairs = repositories.map { |repo| [repo[:repository_id], repo[:repository_url]] }.uniq
+    matches = Package.repository_url(pairs.map(&:last)).distinct.pluck(Arel.sql('lower(repository_url)')).to_set
+
+    pairs.each do |id, url|
+      next unless matches.include?(url.downcase)
+
+      packages_for_ping(url, id.to_s).for_ping.limit(1000).each do |package|
+        package.sync_async
+        package.refresh_repo_metadata_if_stale
+      end
+    end
+  end
+
   def self.packages_for_ping(url, raw_id)
     packages = Package.repository_url(url)
     return packages unless url.is_a?(String) && url.present?
