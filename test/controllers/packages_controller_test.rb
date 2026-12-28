@@ -200,6 +200,9 @@ class PackagesControllerTest < ActionDispatch::IntegrationTest
 
     get related_packages_registry_package_path(@registry, @package)
     assert_response :success
+    assigns(:related_packages).each do |package|
+      refute package.repo_metadata.key?('tags'), package.name
+    end
     assert_select '.card-title [title="Accepts funding"]', count: 3
     assert_select '.card-body', text: /1,234 stars on GitHub/, count: 2
     assert_select '.card-body', text: /Repository description/, count: 2
