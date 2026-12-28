@@ -960,7 +960,10 @@ class Registry < ApplicationRecord
   end
 
   def sync_one_percent_of_packages(period: 20.minutes)
-    limit = [one_percent_of_packages_count, sync_budget(period)].compact.min
+    budget = sync_budget(period)
+    # Reserve a third of the Hugging Face throttle for new models and recent updates.
+    budget -= budget / 3 if budget && ecosystem.casecmp?('huggingface')
+    limit = [one_percent_of_packages_count, budget].compact.min
     packages.active.outdated.order('RANDOM()').limit(limit).each(&:sync_async)
   end
 

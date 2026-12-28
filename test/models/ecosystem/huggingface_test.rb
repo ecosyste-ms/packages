@@ -487,6 +487,37 @@ class HuggingfaceTest < ActiveSupport::TestCase
     }], versions
   end
 
+  test "a stale model sync makes one request and a later status check fetches fresh data" do
+    @registry.save!
+    package = @registry.packages.create!(name: @package.name, ecosystem: "huggingface", status: "active", last_synced_at: 2.months.ago)
+    request = stub_model_request
+
+    SyncPackageByIdWorker.new.perform(@registry.id, package.id)
+
+    assert_requested request, times: 1
+    assert_equal @version.number, package.reload.versions.sole.number
+    assert_equal "active", package.read_attribute(:status)
+
+    stub_request(:get, "https://huggingface.co/api/models/#{package.name}").to_return(status: 404)
+    CheckPackageStatusWorker.new.perform(@registry.id, package.id)
+    assert_equal "removed", package.reload.status
+  end
+
+  test "outdated model refreshes leave capacity for recent syncs" do
+    @registry.rate_limit = 3
+    @registry.save!
+    6.times do |i|
+      @registry.packages.create!(name: "owner/model-#{i}", ecosystem: "huggingface", status: "active", last_synced_at: 2.months.ago)
+    end
+
+    SyncPackageByIdWorker.expects(:perform_async).with(@registry.id, anything).times(4)
+    @registry.sync_one_percent_of_packages(period: 2.seconds)
+
+    names = 6.times.map { |i| "owner/new-#{i}" }
+    SyncPackageWorker.expects(:perform_bulk).with(names.map { |name| [@registry.id, name] })
+    @registry.sync_packages_async(names, period: 2.seconds)
+  end
+
   test "a rate limited detail request fails the job and the model can be synced on retry" do
     @registry.save!
     url = "https://huggingface.co/api/models/#{@package.name}"
