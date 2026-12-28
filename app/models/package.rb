@@ -86,6 +86,11 @@ class Package < ApplicationRecord
 
   scope :ecosystem, ->(ecosystem) { where(ecosystem: ecosystem.downcase) }
   scope :for_ping, -> { select(:id, :registry_id, :last_synced_at, :rankings, :repository_url, :homepage, :repo_metadata_updated_at) }
+  # Keep JSON extraction outside the sort so it runs only for the requested page.
+  def self.cards_for_page(page)
+    page.only(:order, :includes).from(page, :packages).for_cards
+  end
+
   scope :for_cards, -> {
     select(:id, :registry_id, :name, :description, :updated_at, :rankings, :status, :versions_count,
            :latest_release_number, :latest_release_published_at, :dependent_packages_count,

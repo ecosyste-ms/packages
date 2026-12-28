@@ -18,7 +18,7 @@ class NamespacesController < ApplicationController
       scope = scope.order('updated_at desc')
     end
 
-    @pagy, @packages = pagy_countless(scope.for_cards)
+    @pagy, @packages = pagy_package_cards(scope)
     fresh_when(@packages, public: true)
   end
 

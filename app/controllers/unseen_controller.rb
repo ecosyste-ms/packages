@@ -10,18 +10,17 @@ class UnseenController < ApplicationController
     @registry = Registry.find_by_name!(params[:registry]) if params[:registry]
     scope = Package.includes(:registry).with_repo_metadata.where('packages.downloads > ?', 100_000)
                    .where("(repo_metadata ->> 'stargazers_count')::text::integer BETWEEN 1 AND 99")
-    filtered = scope.for_cards
-    filtered = filtered.where(registry_id: @registry.id) if @registry
+    filtered = @registry ? scope.where(registry_id: @registry.id) : scope
     page = clickhouse_result do
       pagy = Pagy::Countless.new(page: pagy_get_page({}), limit: pagy_get_limit({}))
-      ClickhouseDiscovery.unseen(@registry, filtered, pagy)
+      ClickhouseDiscovery.unseen(@registry, filtered.for_cards, pagy)
     end
 
     if page
       @pagy, @packages, counts = page
     else
       counts = Rails.cache.fetch("unseen_registry_counts", expires_in: 1.hour) { scope.pluck(:registry_id).tally }
-      @pagy, @packages = pagy_countless(filtered.order(Arel.sql("(repo_metadata ->> 'stargazers_count')::text::integer ASC"), :id))
+      @pagy, @packages = pagy_package_cards(filtered.order(Arel.sql("(repo_metadata ->> 'stargazers_count')::text::integer ASC"), :id))
     end
     @registries = Registry.where(id: counts.keys).map { |r| [r, counts.fetch(r.id)] }.sort_by { |_, count| -count }
   end

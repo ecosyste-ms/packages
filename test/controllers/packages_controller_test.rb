@@ -7,8 +7,11 @@ class PackagesControllerTest < ActionDispatch::IntegrationTest
   end
 
   test 'list packages for a registry' do
-    get registry_packages_path(registry_id: @registry.name)
+    assert_queries_match(/FROM "registries"/, count: 1) do
+      get registry_packages_path(registry_id: @registry.name)
+    end
     assert_response :success
+    assert_same assigns(:registry), assigns(:packages).first.registry
     assert_template 'packages/index', file: 'packages/index.html.erb'
     assert_not_includes response.body, 'Least Stars'
   end
@@ -208,6 +211,27 @@ class PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_select '.card-body', text: /Repository description/, count: 2
     assert_select '.card-body', text: /Package description/, count: 1
     assert_select 'a.nav-link.active span.badge', text: '3'
+  end
+
+  test 'related cards paginate sorted packages before extracting repository metadata' do
+    @package.update!(repo_metadata: { id: 123 })
+    [3, 5, 1, 4, 2].each do |stars|
+      @registry.packages.create!(name: "lib-#{stars}", ecosystem: 'cargo',
+                                 repo_metadata: { id: 123, stargazers_count: stars })
+    end
+    path = related_packages_registry_package_path(@registry, @package)
+    params = { sort: 'stargazers_count', order: 'desc', per_page: 2 }
+
+    assert_queries_match(/json_to_record.*FROM \(SELECT .*LIMIT .*OFFSET .*\) (?:AS )?"?packages"?/i, count: 1) do
+      get path, params: params.merge(page: 2)
+    end
+    assert_response :success
+    assert_equal %w[lib-3 lib-2], assigns(:related_packages).map(&:name)
+    assert_equal 3, assigns(:pagy).next
+
+    get path, params: params.merge(page: 3)
+    assert_equal %w[lib-1], assigns(:related_packages).map(&:name)
+    assert_nil assigns(:pagy).next
   end
 
   test 'related packages and tab count use repository IDs even without a URL' do
