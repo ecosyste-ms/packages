@@ -208,7 +208,7 @@ class Registry < ApplicationRecord
     frequently_synced.find_each(batch_size: 1) do |registry|
       yield registry
     rescue => error
-      raise unless %w[rpm conda].include?(registry.ecosystem)
+      raise unless %w[rpm conda].include?(registry.ecosystem) || error.is_a?(Ecosystem::Base::CatalogUnavailable)
       Rails.logger.error("Package sync failed for #{registry.name}: #{error.class}: #{error.message}")
     end
   end
@@ -335,6 +335,10 @@ class Registry < ApplicationRecord
       missing = missing.first(MISSING_PACKAGE_NAMES_LIMIT)
     end
     missing
+  rescue Ecosystem::Base::CatalogUnavailable
+    # Raise so a missing-package sync fails visibly instead of finishing with nothing to import
+    coverage&.record('failed')
+    raise
   rescue => e
     coverage&.record('failed')
     Rails.logger.error("Error in missing_package_names for registry #{id} (#{ecosystem}): #{e.message}")

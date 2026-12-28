@@ -2,6 +2,8 @@
 
 module Ecosystem
   class Julia < Base
+    # The General registry's own index of every registered package, keyed by UUID
+    REGISTRY_TOML_URL = "https://raw.githubusercontent.com/JuliaRegistries/General/master/Registry.toml"
 
     def sync_in_batches?
       true
@@ -12,7 +14,11 @@ module Ecosystem
     end
 
     def check_status(package)
-      pkg = fetch_package_metadata(package.name)
+      pkg = begin
+        fetch_package_metadata(package.name)
+      rescue CatalogUnavailable
+        nil
+      end
       return nil if pkg.present? && pkg.is_a?(Hash) && pkg['name'].present?
 
       # Fall back to a direct request if not cached
@@ -55,14 +61,35 @@ module Ecosystem
       end
     end
 
+    # Raises CatalogUnavailable instead of returning an empty list, so a failed fetch cannot pass as an empty batch.
+    # A failure is not memoized, so the next sync fetches the catalog again.
     def packages
       @packages ||= begin
-        result = get_json("#{@registry_url}/app/packages/info")
-        packages_data = result.is_a?(Hash) ? result['packages'] : nil
-        packages_data.is_a?(Array) ? packages_data : []
-      rescue
-        []
+        response = request(REGISTRY_TOML_URL)
+        raise CatalogUnavailable, "Julia General Registry.toml returned HTTP #{response.status}" unless response.success?
+
+        entries = TomlRB.parse(response.body)['packages']
+        raise CatalogUnavailable, 'Julia General Registry.toml lists no packages' unless entries.is_a?(Hash) && entries.any?
+
+        catalog = entries.filter_map do |uuid, entry|
+          next unless entry.is_a?(Hash) && entry['name'].present?
+
+          { 'name' => entry['name'], 'uuid' => uuid, 'path' => entry['path'] }
+        end
+        raise CatalogUnavailable, 'Julia General Registry.toml has no usable package entries' if catalog.empty?
+
+        catalog
+      rescue TomlRB::Error, Faraday::Error => e
+        raise CatalogUnavailable, "Julia General Registry.toml could not be loaded: #{e.class}: #{e.message}"
       end
+    end
+
+    def packages_by_name
+      @packages_by_name ||= packages.index_by { |pkg| pkg['name'] }
+    end
+
+    def prepare_package_batch(_names)
+      packages
     end
 
     def all_package_names
@@ -78,8 +105,7 @@ module Ecosystem
     end
 
     def fetch_package_metadata_uncached(name)
-      return nil unless packages.is_a?(Array)
-      packages.find{|pkg| pkg['name'] == name}
+      packages_by_name[name]
     end
 
     def map_package_metadata(package)
@@ -88,7 +114,7 @@ module Ecosystem
       slug = 'stable'
       json = get_json("#{@registry_url}/docs/#{package_name}/#{slug}/pkg.json") rescue nil
       json = {} if json.nil?
-      uuid = json['uuid']
+      uuid = package['uuid'].presence || json['uuid']
       h = {
         name: package['name'],
         description: json['description'],
