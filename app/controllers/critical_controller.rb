@@ -17,7 +17,7 @@ class CriticalController < ApplicationController
       scope = scope.order('downloads DESC nulls last')
     end
 
-    @pagy, @packages = pagy(scope)
+    @pagy, @packages = pagy(scope.for_cards)
 
     @registries = Package.critical.group(:registry).count.sort_by{|r, c| c}
   end

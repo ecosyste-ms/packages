@@ -25,7 +25,7 @@ class RegistriesController < ApplicationController
   def keyword
     @registry = Registry.find_by_name!(params[:id])
     @keyword = params[:keyword]
-    scope = @registry.packages.keyword(@keyword)
+    scope = @registry.packages.for_cards.keyword(@keyword)
     if (page = keyword_page(scope))
       @pagy, @packages, @related_keywords = page
       return

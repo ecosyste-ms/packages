@@ -86,6 +86,17 @@ class Package < ApplicationRecord
 
   scope :ecosystem, ->(ecosystem) { where(ecosystem: ecosystem.downcase) }
   scope :for_ping, -> { select(:id, :registry_id, :last_synced_at, :rankings, :repository_url, :homepage, :repo_metadata_updated_at) }
+  scope :for_cards, -> {
+    select(:id, :registry_id, :name, :description, :updated_at, :rankings, :status, :versions_count,
+           :latest_release_number, :latest_release_published_at, :dependent_packages_count,
+           :dependent_repos_count, :downloads, :downloads_period, :maintainers_count,
+           Arel.sql(<<~SQL.squish)).readonly
+             json_build_object('funding', packages.metadata -> 'funding') AS metadata,
+             (SELECT row_to_json(repo) FROM json_to_record(
+               CASE WHEN json_typeof(packages.repo_metadata) = 'object' THEN packages.repo_metadata ELSE '{}'::json END
+             ) AS repo(description json, stargazers_count json, host json, metadata json, owner_record json)) AS repo_metadata
+           SQL
+  }
   scope :for_compact_response, -> {
     # Some PURLs need platform qualifiers, and licenses can fall back to the repository.
     select(:id, :registry_id, :name, :namespace, :ecosystem, :description, :updated_at,

@@ -4,7 +4,7 @@ class PackagesController < ApplicationController
 
   def index
     @registry = Registry.find_by_name!(params[:registry_id])
-    if (page = registry_package_page(html: true))
+    if (page = registry_package_page(html: true) { |scope| scope.for_cards })
       @pagy, @packages = page
       fresh_when @packages, public: true
       return
@@ -22,7 +22,7 @@ class PackagesController < ApplicationController
       scope = scope.order('updated_at DESC')
     end
 
-    @pagy, @packages = pagy_countless(scope)
+    @pagy, @packages = pagy_countless(scope.for_cards)
     fresh_when(@packages, public: true)
   end
 
@@ -52,7 +52,7 @@ class PackagesController < ApplicationController
         @dependent_sorts -= %i[stargazers_count forks_count]
       end
       @pagy, ids, @kinds = page
-      @dependent_packages = dependent_records(ids)
+      @dependent_packages = dependent_records(ids, scope: Package.for_cards.includes(:registry))
       fresh_when(etag: [@package, @kinds, @pagy.count, *@dependent_packages], public: true)
       return
     end
@@ -69,7 +69,7 @@ class PackagesController < ApplicationController
        (cached = @package.top_dependent_packages.find_by(sort: params[:sort]))
       @pagy, page_ids = pagy_array(cached.dependent_ids)
       page_ids ||= []
-      @dependent_packages = dependent_records(page_ids)
+      @dependent_packages = dependent_records(page_ids, scope: Package.for_cards.includes(:registry))
       response.headers["X-Source"] = "top_dependent_packages"
       fresh_when([cached, *@dependent_packages], public: true)
       return
@@ -90,7 +90,7 @@ class PackagesController < ApplicationController
       scope = scope.order('latest_release_published_at DESC')
     end
 
-    @pagy, @dependent_packages = pagy_countless(scope)
+    @pagy, @dependent_packages = pagy_countless(scope.for_cards)
     fresh_when(@dependent_packages, public: true)
   end
 
@@ -112,7 +112,7 @@ class PackagesController < ApplicationController
       scope = scope.order('latest_release_published_at DESC')
     end
 
-    @pagy, @related_packages = pagy_countless(scope)
+    @pagy, @related_packages = pagy_countless(scope.for_cards)
     fresh_when(@related_packages, public: true)
   end
 

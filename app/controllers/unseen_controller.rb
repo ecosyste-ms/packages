@@ -10,7 +10,8 @@ class UnseenController < ApplicationController
     @registry = Registry.find_by_name!(params[:registry]) if params[:registry]
     scope = Package.includes(:registry).with_repo_metadata.where('packages.downloads > ?', 100_000)
                    .where("(repo_metadata ->> 'stargazers_count')::text::integer BETWEEN 1 AND 99")
-    filtered = @registry ? scope.where(registry_id: @registry.id) : scope
+    filtered = scope.for_cards
+    filtered = filtered.where(registry_id: @registry.id) if @registry
     page = clickhouse_result do
       pagy = Pagy::Countless.new(page: pagy_get_page({}), limit: pagy_get_limit({}))
       ClickhouseDiscovery.unseen(@registry, filtered, pagy)

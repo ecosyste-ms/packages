@@ -5,7 +5,7 @@ class FundingController < ApplicationController
 
   def show
     @registry = Registry.find_by_name!(params[:id])
-    @pagy, @packages = pagy_countless(@registry.packages.with_funding.active.order(Arel.sql("(rankings->>'average')::text::float").asc))
+    @pagy, @packages = pagy_countless(@registry.packages.for_cards.with_funding.active.order(Arel.sql("(rankings->>'average')::text::float").asc))
   end
 
   def platforms
