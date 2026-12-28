@@ -555,7 +555,7 @@ class GoTest < ActiveSupport::TestCase
     assert_equal names.sort, package.versions.find_by!(number: 'v1.2.0').dependencies.order(:package_name).pluck(:package_name)
   end
 
-  test 'indexed imports fetch manifests for all new versions and leave historical repairs to full syncs' do
+  test 'an indexed release of a known module fetches only that release and leaves gaps to full syncs' do
     @registry.save!
     name = @package.name
     package = @registry.packages.create!(name: name, ecosystem: 'Go')
@@ -567,19 +567,66 @@ class GoTest < ActiveSupport::TestCase
     end
     Ecosystem::Go.any_instance.stubs(:fetch_package_metadata_from_pkgsite).returns(nil)
     Package.any_instance.stubs(:check_status)
-    versions = %w[v1.1.0 v1.2.0].map { |v| { 'modulePath' => name, 'version' => v } }
-    Ecosystem::Go.any_instance.stubs(:fetch_all_versions).returns(versions)
+    stub_request(:get, "https://pkg.go.dev/v1beta/module/#{name}?version=v1.2.0")
+      .to_return(body: { path: name, version: 'v1.2.0', retracted: true, commitTime: '2025-01-01T00:00:00Z' }.to_json)
 
     SyncPackageVersionWorker.new.perform(@registry.id, name, 'v1.2.0')
 
     assert_not_requested historical
-    assert_equal %w[v1.1.0 v1.2.0], package.versions.joins(:dependencies).order(:number).pluck(:number)
+    assert_not_requested :get, %r{/v1beta/versions/}
+    assert_requested :get, "#{proxy}/v1.2.0.mod", times: 1
+    assert_equal ['v1.2.0'], package.versions.joins(:dependencies).pluck(:number)
+    release = package.versions.find_by!(number: 'v1.2.0')
+    assert_equal 'retracted', release.status
+    assert_equal Time.utc(2025), release.published_at
 
-    versions << { 'modulePath' => name, 'version' => 'v1.3.0' }
+    versions = %w[v1.1.0 v1.2.0 v1.3.0].map { |v| { 'modulePath' => name, 'version' => v } }
+    Ecosystem::Go.any_instance.stubs(:fetch_all_versions).returns(versions)
     stub_request(:get, "https://proxy.golang.org/cached-only/#{name}/@latest")
       .to_return(body: { Version: 'v1.3.0' }.to_json)
     @registry.sync_package(name, force: true)
     assert_equal ['github.com/google/go-cmp'], old.dependencies.pluck(:package_name)
+    assert_equal %w[v1.0.0 v1.1.0 v1.2.0 v1.3.0], package.versions.joins(:dependencies).order(:number).pluck(:number)
+  end
+
+  test 'an indexed release matching pkgsite latest reuses the module response' do
+    @registry.save!
+    name = @package.name
+    package = @registry.packages.create!(name: name, ecosystem: 'Go')
+    package.versions.create!(number: 'v1.0.0', registry_id: @registry.id)
+    stub_request(:get, "https://proxy.golang.org/cached-only/#{name}/@v/v1.1.0.mod").to_return(body: "module #{name}\n")
+    latest = stub_request(:get, "https://pkg.go.dev/v1beta/module/#{name}?licenses=true")
+      .to_return(body: { path: name, version: 'v1.1.0', deprecated: true, commitTime: '2025-01-01T00:00:00Z' }.to_json)
+    stub_request(:get, "https://pkg.go.dev/v1beta/package/#{name}").to_return(status: 404)
+    Package.any_instance.stubs(:check_status)
+
+    SyncPackageVersionWorker.new.perform(@registry.id, name, 'v1.1.0')
+
+    assert_requested latest, times: 1
+    assert_not_requested :get, %r{/v1beta/versions/}
+    assert_equal 'deprecated', package.versions.find_by!(number: 'v1.1.0').status
+  end
+
+  test 'an indexed pseudo-version missing from pkgsite uses the exact proxy timestamp' do
+    @registry.save!
+    name = @package.name
+    package = @registry.packages.create!(name: name, ecosystem: 'Go')
+    package.versions.create!(number: 'v1.0.0', registry_id: @registry.id)
+    version = 'v1.0.1-0.20250101000000-abcdef012345'
+    proxy = "https://proxy.golang.org/cached-only/#{name}/@v/#{version}"
+    stub_request(:get, "#{proxy}.mod").to_return(body: "module #{name}\n")
+    stub_request(:get, "#{proxy}.info").to_return(status: 503).then
+      .to_return(body: { Version: version, Time: '2025-01-01T00:00:00Z' }.to_json)
+    Ecosystem::Go.any_instance.stubs(:fetch_package_metadata_from_pkgsite).returns(nil)
+    Package.any_instance.stubs(:check_status)
+    stub_request(:get, "https://pkg.go.dev/v1beta/module/#{name}?version=#{version}").to_return(status: 404)
+
+    assert_raises(RuntimeError) { SyncPackageVersionWorker.new.perform(@registry.id, name, version) }
+    refute package.versions.exists?(number: version)
+    SyncPackageVersionWorker.new.perform(@registry.id, name, version)
+
+    assert_equal Time.utc(2025), package.versions.find_by!(number: version).published_at
+    assert_not_requested :get, %r{/v1beta/versions/}
   end
 
   test 'a full sync imports dependencies only for releases that declare the expected module' do

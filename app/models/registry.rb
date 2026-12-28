@@ -543,9 +543,14 @@ class Registry < ApplicationRecord
       end
 
       new_versions = []
-      existing_version_numbers = package.versions.pluck('number')
-
-      versions_metadata = ecosystem_instance.versions_metadata(package_metadata, existing_version_numbers)
+      indexed_go = version.present? && ecosystem_instance.is_a?(Ecosystem::Go)
+      if indexed_go && !new_package && package.versions.exists?
+        versions_metadata = [ecosystem_instance.indexed_version_metadata(name, version)]
+        existing_version_numbers = package.versions.where(number: version).pluck(:number)
+      else
+        existing_version_numbers = package.versions.pluck(:number)
+        versions_metadata = ecosystem_instance.versions_metadata(package_metadata, existing_version_numbers)
+      end
       ecosystem_instance.update_existing_versions(package, versions_metadata)
 
       existing_numbers = existing_version_numbers.to_set
@@ -572,7 +577,7 @@ class Registry < ApplicationRecord
 
         all_deps = []
         all_versions = package.versions
-        if version.present? && ecosystem_instance.is_a?(Ecosystem::Go)
+        if indexed_go
           all_versions = all_versions.where(number: new_numbers)
         end
 
