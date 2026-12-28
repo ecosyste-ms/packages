@@ -76,13 +76,15 @@ class GoTest < ActiveSupport::TestCase
   test 'check_status after a failed sync makes no extra proxy requests' do
     stub_request(:get, %r{https://pkg\.go\.dev/v1beta/module/example\.com/gone}).to_return(status: 404)
     stub_request(:get, %r{https://pkg\.go\.dev/v1beta/package/example\.com/gone}).to_return(status: 404)
-    proxy_list = stub_request(:get, "https://proxy.golang.org/cached-only/example.com/gone/@v/list").to_return(status: 404)
+    latest = stub_request(:get, "https://proxy.golang.org/cached-only/example.com/gone/@latest").to_return(status: 404)
+    list = stub_request(:get, "https://proxy.golang.org/cached-only/example.com/gone/@v/list").to_return(status: 404)
 
     assert_equal false, @ecosystem.fetch_package_metadata('example.com/gone')
 
     package = Package.new(name: 'example.com/gone', ecosystem: 'go')
     assert_equal 'removed', @ecosystem.check_status(package)
-    assert_requested proxy_list, times: 1
+    assert_requested latest, times: 1
+    assert_requested list, times: 1
   end
 
   test 'purl' do
@@ -310,6 +312,8 @@ class GoTest < ActiveSupport::TestCase
       .to_return({ status: 200, body: file_fixture('go/api_module_smithy-go.json') })
     stub_request(:get, "https://pkg.go.dev/v1beta/package/github.com/aws/smithy-go")
       .to_return({ status: 200, body: file_fixture('go/api_package_smithy-go.json') })
+    stub_request(:get, "https://proxy.golang.org/cached-only/github.com/aws/smithy-go/@v/v1.25.1.mod")
+      .to_return(body: "module github.com/aws/smithy-go\n")
     package_metadata = @ecosystem.package_metadata('github.com/aws/smithy-go')
 
     assert_equal package_metadata[:name], "github.com/aws/smithy-go"
@@ -326,12 +330,112 @@ class GoTest < ActiveSupport::TestCase
       .to_return({ status: 404, body: '{"code":404,"message":"not found"}' })
     stub_request(:get, "https://pkg.go.dev/v1beta/package/github.com/aws/smithy-go")
       .to_return({ status: 404, body: '{"code":404,"message":"not found"}' })
-    stub_request(:get, "https://proxy.golang.org/cached-only/github.com/aws/smithy-go/@v/list")
-      .to_return({ status: 200, body: file_fixture('go/list') })
+    stub_request(:get, "https://proxy.golang.org/cached-only/github.com/aws/smithy-go/@latest")
+      .to_return(body: { Version: 'v1.9.0' }.to_json)
+    stub_request(:get, "https://proxy.golang.org/cached-only/github.com/aws/smithy-go/@v/v1.9.0.mod")
+      .to_return(body: file_fixture('go/v1.9.0.mod'))
     package_metadata = @ecosystem.package_metadata('github.com/aws/smithy-go')
 
     assert_equal package_metadata[:name], "github.com/aws/smithy-go"
     assert_equal package_metadata[:repository_url], "https://github.com/aws/smithy-go"
+  end
+
+  test 'ordinary sync rejects a fork even when pkgsite lists the fork as a module' do
+    @registry.save!
+    name = 'github.com/example/fork'
+    stub_request(:get, "https://pkg.go.dev/v1beta/module/#{name}?licenses=true")
+      .to_return(body: { path: name, version: 'v1.0.0' }.to_json)
+    stub_request(:get, "https://pkg.go.dev/v1beta/package/#{name}").to_return(status: 404)
+    stub_request(:get, "https://proxy.golang.org/cached-only/#{name}/@v/v1.0.0.mod")
+      .to_return(body: "module github.com/upstream/project\n")
+    stub_request(:get, "https://proxy.golang.org/cached-only/#{name}/@v/list").to_return(body: "v1.0.0\n")
+
+    SyncPackageWorker.new.perform(@registry.id, name, true)
+
+    assert_not @registry.packages.exists?(name: name)
+  end
+
+  test 'proxy fallback cannot import an alias or mark an existing package removed' do
+    @registry.save!
+    name = 'example.com/other'
+    package = @registry.packages.create!(name: name, ecosystem: 'go', status: 'active')
+    stub_request(:get, "https://pkg.go.dev/v1beta/module/#{name}?licenses=true").to_return(status: 404)
+    stub_request(:get, "https://pkg.go.dev/v1beta/package/#{name}")
+      .to_return(body: { modulePath: 'example.com/ot', version: 'v1.0.0' }.to_json)
+    proxy = "https://proxy.golang.org/cached-only/#{name}"
+    stub_request(:get, "#{proxy}/@latest").to_return(body: { Version: 'v1.0.0' }.to_json)
+    stub_request(:get, "#{proxy}/@v/v1.0.0.mod").to_return(body: "module example.com/ot\n")
+    stub_request(:get, "#{proxy}/@v/list").to_return(body: "v1.0.0\n")
+
+    assert_not @registry.sync_package(name, force: true)
+    package.check_status
+    assert_equal 'active', Package.where(id: package.id).pick(:status)
+    assert_empty package.versions
+  end
+
+  test 'missing proxy latest leaves an existing status unchanged when tags still exist' do
+    @registry.save!
+    package = @registry.packages.create!(name: 'example.org/old', ecosystem: 'go', status: 'deprecated')
+    Ecosystem::Go.any_instance.stubs(:fetch_package_metadata_from_pkgsite).returns(nil)
+    proxy = "https://proxy.golang.org/cached-only/#{package.name}"
+    stub_request(:get, "#{proxy}/@latest").to_return(status: 404)
+    stub_request(:get, "#{proxy}/@v/list").to_return(body: "v1.0.0\n")
+
+    package.check_status
+
+    assert_equal 'deprecated', package.reload.status
+  end
+
+  test 'standard library packages sync through std without proxy manifests' do
+    @registry.save!
+    api = 'https://pkg.go.dev/v1beta'
+    version = 'v1.23.0'
+    stub_request(:get, "#{api}/module/net/http?licenses=true").to_return(status: 400)
+    stub_request(:get, "#{api}/package/net/http")
+      .to_return(body: { path: 'net/http', modulePath: 'std', version: version, isStandardLibrary: true }.to_json)
+    stub_request(:get, "#{api}/module/std?licenses=true")
+      .to_return(body: { path: 'std', version: version, isStandardLibrary: true }.to_json)
+    stub_request(:get, "#{api}/package/std").to_return(status: 404)
+    stub_request(:get, "#{api}/versions/std?limit=1000")
+      .to_return(body: { items: [{ modulePath: 'std', version: version, commitTime: '2024-08-13T00:00:00Z' }] }.to_json)
+
+    %w[std net/http].each do |name|
+      SyncPackageWorker.new.perform(@registry.id, name, true)
+      package = @registry.packages.find_by!(name: name)
+      assert_equal 'active', package.read_attribute(:status)
+      assert_equal [version], package.versions.pluck(:number)
+      assert_equal 'std', @ecosystem.module_path_for(package)
+    end
+  end
+
+  test 'proxy discovery can recover an older release after a module rename' do
+    @registry.save!
+    name = 'example.org/old'
+    Ecosystem::Go.any_instance.stubs(:fetch_package_metadata_from_pkgsite).returns(nil)
+    Ecosystem::Go.any_instance.stubs(:fetch_all_versions).returns([])
+    proxy = "https://proxy.golang.org/cached-only/#{name}"
+    stub_request(:get, "#{proxy}/@latest").to_return(body: { Version: 'v1.11.0' }.to_json)
+    stub_request(:get, "#{proxy}/@v/list").to_return(body: "v1.9.0\nv1.11.0\nv1.10.0\n")
+    stub_request(:get, %r{\A#{Regexp.escape(proxy)}/@v/[^/]+\.info\z}).to_return(body: { Time: '2026-01-01T00:00:00Z' }.to_json)
+    stub_request(:get, "#{proxy}/@v/v1.11.0.mod").to_return(body: "module example.org/new\n")
+    stub_request(:get, "#{proxy}/@v/v1.10.0.mod").to_return(body: "module #{name}\nrequire example.org/shared v1.0.0\n")
+    stub_request(:get, "#{proxy}/@v/v1.9.0.mod").to_return(body: "module example.org/other\n")
+
+    package = @registry.sync_package(name, force: true)
+
+    assert_equal ['v1.10.0'], package.versions.pluck(:number)
+    assert_equal ['example.org/shared'], package.versions.first.dependencies.pluck(:package_name)
+  end
+
+  test 'temporary manifest failures leave the package status unchanged' do
+    @registry.save!
+    package = @registry.packages.create!(name: 'example.org/old', ecosystem: 'go', status: 'deprecated')
+    Ecosystem::Go.any_instance.stubs(:fetch_package_metadata_from_pkgsite).returns(module: { 'version' => 'v1.0.0' })
+    stub_request(:get, 'https://proxy.golang.org/cached-only/example.org/old/@v/v1.0.0.mod').to_return(status: 503)
+
+    package.check_status
+
+    assert_equal 'deprecated', package.reload.status
   end
 
   test 'package_metadata rejects an indexed version with an alternative module path' do
@@ -361,6 +465,8 @@ class GoTest < ActiveSupport::TestCase
   end
 
   test 'versions_metadata' do
+    stub_request(:get, %r{\Ahttps://proxy\.golang\.org/cached-only/github\.com/aws/smithy-go/@v/[^/]+\.mod\z})
+      .to_return(body: file_fixture('go/v1.9.0.mod'))
     stub_request(:get, "https://pkg.go.dev/v1beta/versions/github.com/aws/smithy-go?limit=1000")
       .to_return({ status: 200, body: file_fixture('go/api_versions_smithy-go.json') })
 
@@ -421,7 +527,7 @@ class GoTest < ActiveSupport::TestCase
     assert_requested(:get, url, times: 1)
   end
 
-  test 'indexed import skips a version filled by another sync during the manifest fetch' do
+  test 'indexed import skips a version filled by another sync during dependency extraction' do
     @registry.save!
     name = @package.name
     package = @registry.packages.create!(name: name, ecosystem: 'Go')
@@ -430,10 +536,14 @@ class GoTest < ActiveSupport::TestCase
     Ecosystem::Go.any_instance.stubs(:fetch_package_metadata_from_pkgsite).returns(nil)
     Package.any_instance.stubs(:check_status)
     proxy = "https://proxy.golang.org/cached-only/#{name}/@v"
-    stub_request(:get, "#{proxy}/v1.1.0.mod").to_return do
-      version = package.versions.find_by!(number: 'v1.1.0')
-      version.dependencies.create!(package_name: 'example.org/shared', requirements: 'v1.0.0', kind: 'runtime', ecosystem: 'go')
-      { body: "module #{name}\nrequire example.org/shared v1.0.0\n" }
+    stub_request(:get, "#{proxy}/v1.1.0.mod").to_return(body: "module #{name}\nrequire example.org/shared v1.0.0\n")
+    Registry.stubs(:find_by_id).with(@registry.id).returns(@registry)
+    @registry.ecosystem_instance.define_singleton_method(:dependencies_metadata) do |path, number, metadata|
+      if number == 'v1.1.0'
+        version = package.versions.find_by!(number: number)
+        version.dependencies.create!(package_name: 'example.org/shared', requirements: 'v1.0.0', kind: 'runtime', ecosystem: 'go')
+      end
+      super(path, number, metadata)
     end
     names = Array.new(101) { |i| "example.org/module#{i}" }
     manifest = names.map { |dep| "require #{dep} v1.0.0" }.join("\n")
@@ -466,9 +576,31 @@ class GoTest < ActiveSupport::TestCase
     assert_equal %w[v1.1.0 v1.2.0], package.versions.joins(:dependencies).order(:number).pluck(:number)
 
     versions << { 'modulePath' => name, 'version' => 'v1.3.0' }
-    stub_request(:get, "#{proxy}/list").to_return(body: "v1.3.0\n")
+    stub_request(:get, "https://proxy.golang.org/cached-only/#{name}/@latest")
+      .to_return(body: { Version: 'v1.3.0' }.to_json)
     @registry.sync_package(name, force: true)
     assert_equal ['github.com/google/go-cmp'], old.dependencies.pluck(:package_name)
+  end
+
+  test 'a full sync imports dependencies only for releases that declare the expected module' do
+    @registry.save!
+    name = @package.name
+    proxy = "https://proxy.golang.org/cached-only/#{name}"
+    @registry.ecosystem_instance.stubs(:fetch_package_metadata_from_pkgsite).returns(nil)
+    @registry.ecosystem_instance.stubs(:fetch_all_versions).returns(
+      %w[v1.0.0 v1.1.0 v1.9.0].map { |v| { 'modulePath' => name, 'version' => v } }
+    )
+    stub_request(:get, "#{proxy}/@latest").to_return(body: { Version: 'v1.9.0' }.to_json)
+    latest = stub_request(:get, "#{proxy}/@v/v1.9.0.mod").to_return(body: file_fixture('go/v1.9.0.mod'))
+    stub_request(:get, "#{proxy}/@v/v1.0.0.mod").to_return(body: "module example.org/old\nrequire example.org/one v1.0.0\n")
+    stub_request(:get, "#{proxy}/@v/v1.1.0.mod").to_return(status: 503)
+    Package.any_instance.stubs(:check_status)
+
+    package = @registry.sync_package(name, force: true)
+
+    assert_equal ['v1.9.0'], package.versions.pluck(:number)
+    assert_equal ['github.com/google/go-cmp'], package.versions.find_by!(number: 'v1.9.0').dependencies.pluck(:package_name)
+    assert_requested latest, times: 1
   end
 
   test 'the indexed manifest is scoped to both the module path and version' do
@@ -505,6 +637,8 @@ class GoTest < ActiveSupport::TestCase
   end
 
   test 'versions_metadata falls back to proxy when API misses' do
+    stub_request(:get, "https://proxy.golang.org/cached-only/github.com/aws/smithy-go/@v/v1.9.0.mod")
+      .to_return(body: file_fixture('go/v1.9.0.mod'))
     stub_request(:get, "https://pkg.go.dev/v1beta/versions/github.com/aws/smithy-go?limit=1000")
       .to_return({ status: 404, body: '{"code":404,"message":"not found"}' })
     stub_request(:get, "https://proxy.golang.org/cached-only/github.com/aws/smithy-go/@v/list")
@@ -520,6 +654,7 @@ class GoTest < ActiveSupport::TestCase
   test 'versions_metadata includes an indexed pseudo-version omitted from the version list' do
     name = 'example.com/pseudo-only'
     version = 'v0.0.0-20260810161643-097856497a66'
+    stub_request(:get, "https://proxy.golang.org/cached-only/#{name}/@v/#{version}.mod").to_return(body: "module #{name}\n")
     stub_request(:get, "https://pkg.go.dev/v1beta/versions/#{name}?limit=1000")
       .to_return(status: 404, body: '{"code":404,"message":"not found"}')
     stub_request(:get, "https://proxy.golang.org/cached-only/#{name}/@v/list")

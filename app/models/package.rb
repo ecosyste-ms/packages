@@ -575,7 +575,8 @@ class Package < ApplicationRecord
       if ecosystem.is_a?(Ecosystem::Packagist) || ecosystem.is_a?(Ecosystem::Deb) || ecosystem.is_a?(Ecosystem::Conda)
         existing_numbers = versions.pluck(:number).to_set
       end
-      versions_metadata = ecosystem.versions_metadata(package_metadata, existing_numbers || [])
+      known_numbers = ecosystem.is_a?(Ecosystem::Go) ? versions.pluck(:number) : existing_numbers
+      versions_metadata = ecosystem.versions_metadata(package_metadata, known_numbers || [])
       ecosystem.update_existing_versions(self, versions_metadata)
 
       created_versions = []
