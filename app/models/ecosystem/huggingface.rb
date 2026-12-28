@@ -117,6 +117,11 @@ module Ecosystem
       ActiveRecord.after_all_transactions_commit(&block)
     end
 
+    def after_package_synced(package)
+      # update_details reloads the package. Reuse this registry's cached model for the status check.
+      package.registry = registry
+    end
+
     def backfill_normalized_names(batch_size: 500)
       # Model IDs were first stored on 2026-12-15.
       cursor = [Time.utc(2026, 12, 15, 9), 0]
