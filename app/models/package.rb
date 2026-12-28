@@ -88,6 +88,7 @@ class Package < ApplicationRecord
   scope :for_ping, -> { select(:id, :registry_id, :last_synced_at, :rankings, :repository_url, :homepage, :repo_metadata_updated_at) }
   # Keep JSON extraction outside the sort so it runs only for the requested page.
   def self.cards_for_page(page)
+    page = page.order(:id)
     page.only(:order, :includes).from(page, :packages).for_cards
   end
 

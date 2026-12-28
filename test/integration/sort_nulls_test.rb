@@ -91,7 +91,8 @@ class SortNullsTest < ActionDispatch::IntegrationTest
           sql = capture_ordered_query('packages') { get path, params: { sort: column, order: direction } }
 
           assert_response :success
-          assert_match(/ORDER BY #{column} #{direction.upcase} LIMIT/, sql)
+          tie_breaker = format == 'html' ? ', "packages"."id" ASC' : ''
+          assert_includes sql, "ORDER BY #{column} #{direction.upcase}#{tie_breaker} LIMIT"
           refute_match(/NULLS LAST/i, sql)
           names = if format == 'api'
             response.parsed_body.map { |package| package['name'] }

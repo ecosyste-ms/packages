@@ -213,6 +213,22 @@ class PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_select 'a.nav-link.active span.badge', text: '3'
   end
 
+  test 'related packages with equal star counts appear once across pages' do
+    @package.update!(repo_metadata: { id: 123 })
+    siblings = 22.times.map do |i|
+      @registry.packages.create!(name: "lib-#{i}", ecosystem: 'cargo',
+                                 repo_metadata: { id: 123, stargazers_count: 20 })
+    end
+
+    ids = (1..5).flat_map do |page|
+      get related_packages_registry_package_path(@registry, @package),
+          params: { sort: 'stargazers_count', per_page: 5, page: page }
+      assert_response :success
+      assigns(:related_packages).map(&:id)
+    end
+    assert_equal siblings.map(&:id), ids
+  end
+
   test 'related cards paginate sorted packages before extracting repository metadata' do
     @package.update!(repo_metadata: { id: 123 })
     [3, 5, 1, 4, 2].each do |stars|
