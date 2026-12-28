@@ -52,8 +52,21 @@ class UpdateAdvisoriesWorkerTest < ActiveSupport::TestCase
     assert_equal [changed], @package.reload.advisories
     assert_empty refresh(changed)
     assert_equal [@package.id], refresh(changed.except('updated_at'))
-    travel 25.hours do
+  end
+
+  test 'a refresh after six hours picks up changes without a new advisory timestamp' do
+    changed = @advisory.merge('blast_radius' => 42)
+    stub_request(:get, @package.advisories_api_url).to_return(
+      { body: [@advisory].to_json }, { body: [changed].to_json }
+    )
+    worker = UpdateAdvisoriesWorker.new
+    worker.perform(@package.id)
+
+    travel(6.hours - 1.minute) { assert_empty refresh(changed) }
+    travel 6.hours + 1.minute do
       assert_equal [@package.id], refresh(changed)
+      worker.perform(@package.id)
+      assert_equal [changed], @package.reload.advisories
     end
   end
 

@@ -1219,7 +1219,7 @@ class Package < ApplicationRecord
     return false unless advisories == fetched || update(advisories: fetched)
 
     revisions = fetched.filter_map { |advisory| Package.advisory_revision(advisory) }
-    Rails.cache.write(advisory_refresh_key, revisions, expires_in: 1.day)
+    Rails.cache.write(advisory_refresh_key, revisions, expires_in: 6.hours)
     true
   end
 
