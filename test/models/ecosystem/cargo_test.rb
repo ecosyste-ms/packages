@@ -107,10 +107,20 @@ class CargoTest < ActiveSupport::TestCase
     stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib/versions?per_page=100&sort=date")
       .to_return({ status: 200, body: { versions: versions.first(2), meta: { total: 4, next_page: '?per_page=100&sort=date&seek=abc' } }.to_json })
     stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib/versions?per_page=100&sort=date&seek=abc")
-      .to_return({ status: 429, body: { errors: [{ detail: 'Too many requests' }] }.to_json })
+      .to_return({ status: 503, body: { errors: [{ detail: 'Service unavailable' }] }.to_json })
 
     error = assert_raises(Ecosystem::Cargo::VersionsUnavailable) { @ecosystem.package_metadata('parameters_lib') }
-    assert_equal 'parameters_lib?per_page=100&sort=date&seek=abc returned HTTP 429', error.message
+    assert_instance_of Ecosystem::Cargo::VersionsUnavailable, error
+    assert_equal 'parameters_lib?per_page=100&sort=date&seek=abc returned HTTP 503', error.message
+  end
+
+  test 'package_metadata raises RateLimited when crates.io returns 429' do
+    stub_crate('parameters_lib')
+    stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib/versions?per_page=100&sort=date")
+      .to_return({ status: 429, body: { errors: [{ detail: 'Too many requests' }] }.to_json })
+
+    error = assert_raises(Ecosystem::Cargo::RateLimited) { @ecosystem.package_metadata('parameters_lib') }
+    assert_equal 'parameters_lib?per_page=100&sort=date returned HTTP 429', error.message
   end
 
   test 'package_metadata is false for a missing crate' do

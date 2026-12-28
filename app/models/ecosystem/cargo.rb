@@ -3,6 +3,7 @@
 module Ecosystem
   class Cargo < Base
     class VersionsUnavailable < RuntimeError; end
+    class RateLimited < VersionsUnavailable; end
 
     def registry_url(package, version = nil)
       "#{@registry_url}/crates/#{package.name}/#{version}"
@@ -73,6 +74,7 @@ module Ecosystem
       loop do
         sleep 1
         response = request("#{@registry_url}/api/v1/crates/#{name}/versions#{query}")
+        raise RateLimited, "#{name}#{query} returned HTTP 429" if response.status == 429
         json = Oj.load(response.body)
         raise VersionsUnavailable, "#{name}#{query} returned HTTP #{response.status}" unless json.is_a?(Hash) && json["versions"].is_a?(Array)
         versions += json["versions"]
