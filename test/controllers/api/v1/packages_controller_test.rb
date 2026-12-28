@@ -6,6 +6,24 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     @package = @registry.packages.create(ecosystem: 'cargo', name: 'rand', metadata: {foo: 'bar'})
   end
 
+  test 'registry lists preserve distinct snapshots of the same size and repository' do
+    tags = 500.times.map { |i| {'name' => "v#{i}", 'sha' => i.to_s.rjust(40, '0')} }
+    snapshot = {'id' => 123, 'tags' => tags, 'license' => 'MIT'}
+    @package.update!(repo_metadata: snapshot)
+    @registry.packages.create!(name: 'rand_core', ecosystem: 'cargo', repo_metadata: snapshot)
+    other = snapshot.merge('tags' => tags.reverse, 'license' => 'ISC')
+    @registry.packages.create!(name: 'rand_chacha', ecosystem: 'cargo', repo_metadata: other)
+
+    get api_v1_registry_packages_path(@registry), params: {clickhouse: false}
+    assert_response :success
+    rows = response.parsed_body.index_by { |row| row.fetch('name') }
+    assert_equal snapshot, rows.fetch('rand').fetch('repo_metadata')
+    assert_equal snapshot, rows.fetch('rand_core').fetch('repo_metadata')
+    assert_equal other, rows.fetch('rand_chacha').fetch('repo_metadata')
+    assert_equal 'MIT', rows.fetch('rand_core').fetch('licenses')
+    assert_equal 'ISC', rows.fetch('rand_chacha').fetch('licenses')
+  end
+
   test 'compact lookup invalidates its ETag when only the compact template changes' do
     ActionView::Digestor.stubs(:digest).returns('unchanged')
     ActionView::Digestor.stubs(:digest).with { |opts| opts[:name] == 'api/v1/packages/compact' }.returns('original', 'changed')
