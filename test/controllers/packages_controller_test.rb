@@ -7,8 +7,11 @@ class PackagesControllerTest < ActionDispatch::IntegrationTest
   end
 
   test 'list packages for a registry' do
-    get registry_packages_path(registry_id: @registry.name)
+    assert_queries_match(/FROM "registries"/, count: 1) do
+      get registry_packages_path(registry_id: @registry.name)
+    end
     assert_response :success
+    assert_same assigns(:registry), assigns(:packages).first.registry
     assert_template 'packages/index', file: 'packages/index.html.erb'
     assert_not_includes response.body, 'Least Stars'
   end
