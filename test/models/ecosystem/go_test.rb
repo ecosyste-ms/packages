@@ -607,22 +607,73 @@ class GoTest < ActiveSupport::TestCase
     assert_equal 'deprecated', package.versions.find_by!(number: 'v1.1.0').status
   end
 
-  test 'an indexed pseudo-version missing from pkgsite uses the exact proxy timestamp' do
+  def prepare_indexed_release(version)
     @registry.save!
     name = @package.name
     package = @registry.packages.create!(name: name, ecosystem: 'Go')
     package.versions.create!(number: 'v1.0.0', registry_id: @registry.id)
-    version = 'v1.0.1-0.20250101000000-abcdef012345'
     proxy = "https://proxy.golang.org/cached-only/#{name}/@v/#{version}"
     stub_request(:get, "#{proxy}.mod").to_return(body: "module #{name}\n")
-    stub_request(:get, "#{proxy}.info").to_return(status: 503).then
-      .to_return(body: { Version: version, Time: '2025-01-01T00:00:00Z' }.to_json)
     Ecosystem::Go.any_instance.stubs(:fetch_package_metadata_from_pkgsite).returns(nil)
     Package.any_instance.stubs(:check_status)
-    stub_request(:get, "https://pkg.go.dev/v1beta/module/#{name}?version=#{version}").to_return(status: 404)
+    [package, "#{proxy}.info", "https://pkg.go.dev/v1beta/module/#{name}?version=#{version}"]
+  end
 
-    assert_raises(RuntimeError) { SyncPackageVersionWorker.new.perform(@registry.id, name, version) }
-    refute package.versions.exists?(number: version)
+  {
+    'a missing tag' => { status: 404 },
+    'a gone module' => { status: 410 },
+    'malformed JSON' => { body: 'invalid' },
+    'another module' => { path: 'example.org/other' },
+    'another version' => { version: 'v1.2.0' },
+    'a missing timestamp' => { commitTime: nil },
+    'a malformed timestamp' => { commitTime: 'invalid' }
+  }.each do |reason, response|
+    test "an indexed tag uses the proxy when pkgsite returns #{reason}" do
+      version = 'v1.1.0'
+      package, info, url = prepare_indexed_release(version)
+      metadata = { path: package.name, version: version, commitTime: '2024-01-01T00:00:00Z', retracted: true }
+      stub_request(:get, info).to_return(body: { Version: version, Time: '2025-01-01T00:00:00Z' }.to_json)
+      reply = response.key?(:status) || response.key?(:body) ? response : { body: metadata.merge(response).to_json }
+      stub_request(:get, url).to_return(reply)
+      SyncPackageVersionWorker.new.perform(@registry.id, package.name, version)
+
+      release = package.versions.find_by!(number: version)
+      assert_equal Time.utc(2025), release.published_at
+      assert_nil release.status
+    end
+  end
+
+  test 'transient pkgsite failures retry without falling back to the proxy' do
+    version = 'v1.1.0'
+    package, info, url = prepare_indexed_release(version)
+    stub_request(:get, url).to_return({ status: 429 }, { status: 503 },
+      { body: { path: package.name, version: version, commitTime: '2025-01-01T00:00:00Z', retracted: true }.to_json })
+
+    2.times do
+      assert_raises(RuntimeError) { SyncPackageVersionWorker.new.perform(@registry.id, package.name, version) }
+      refute package.versions.exists?(number: version)
+    end
+    SyncPackageVersionWorker.new.perform(@registry.id, package.name, version)
+    assert_equal 'retracted', package.versions.find_by!(number: version).status
+    assert_not_requested :get, info
+  end
+
+  test 'an indexed pseudo-version missing from pkgsite uses the exact proxy timestamp' do
+    version = 'v1.0.1-0.20250101000000-abcdef012345'
+    package, info, url = prepare_indexed_release(version)
+    name = package.name
+    stub_request(:get, url).to_return(status: 404)
+    stub_request(:get, info).to_return(
+      { status: 503 },
+      { body: { Version: 'v1.2.0', Time: '2025-01-01T00:00:00Z' }.to_json },
+      { body: { Version: version, Time: 'invalid' }.to_json },
+      { body: { Version: version, Time: '2025-01-01T00:00:00Z' }.to_json }
+    )
+
+    3.times do
+      assert_raises(RuntimeError) { SyncPackageVersionWorker.new.perform(@registry.id, name, version) }
+      refute package.versions.exists?(number: version)
+    end
     SyncPackageVersionWorker.new.perform(@registry.id, name, version)
 
     assert_equal Time.utc(2025), package.versions.find_by!(number: version).published_at
