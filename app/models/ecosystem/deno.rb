@@ -18,63 +18,56 @@ module Ecosystem
       end
     end
 
+    def versions_url(name)
+      "https://cdn.deno.land/#{CGI.escape(name)}/meta/versions.json"
+    end
+
     def check_status_url(package)
-      "https://apiland.deno.dev/v2/modules/#{package.name}"
+      versions_url(package.name)
     end
 
     def check_status(package)
-      pkg = fetch_package_metadata(package.name)
-      return nil if pkg.present? && pkg.is_a?(Hash) && pkg[:name].present?
-
-      # Fall back to a direct request if not cached
-      url = check_status_url(package)
-      connection = Faraday.new do |faraday|
-        faraday.use Faraday::FollowRedirects::Middleware
-        faraday.request :instrumentation
-        faraday.adapter Faraday.default_adapter
-      end
-
-      response = connection.get(url)
-      "removed" if [400, 404, 410].include?(response.status)
+      # A missing CDN object is inconclusive for archived modules.
+      false unless fetch_package_metadata(package.name)
     end
 
     def all_package_names
-      page = 1
-      packages = []
-      loop do
-        r = get("https://apiland.deno.dev/v2/modules?page=#{page}&limit=100")['items']
-        break if r.nil? || r == []
-
-        packages += r
-        page += 1
-      end
-      packages.map { |package| package["name"] }.uniq
-    rescue
       []
     end
 
     def recently_updated_package_names
-      json = get("https://apiland.deno.dev/v2/modules")
-      names = json['items'].map { |p| p["name"] }
-      names.uniq
-    rescue
       []
     end
 
-    def fetch_package_metadata_uncached(name)
-      meta = get("https://apiland.deno.dev/v2/modules/#{name}")
-      versions = meta['versions']
-      latest_version_number = meta['latest_version']
-      latest_version = get("https://cdn.deno.land/#{name}/versions/#{CGI.escape(latest_version_number)}/meta/meta.json")
-      {
-        name: name,
-        description: meta['description'],
-        repository_url: 'https://github.com/'+latest_version['upload_options']['repository'],
-        keywords: meta['tags'],
-        versions: versions
-      }
-    rescue
+    def archive_json(url)
+      response = request(url)
+      return unless response.success?
+
+      data = Oj.load(response.body)
+      data if data.is_a?(Hash)
+    rescue Faraday::Error, Oj::ParseError
       nil
+    end
+
+    def release_metadata(name, version)
+      archive_json("https://cdn.deno.land/#{CGI.escape(name)}/versions/#{CGI.escape(version)}/meta/meta.json")
+    end
+
+    def fetch_package_metadata_uncached(name)
+      index = archive_json(versions_url(name))
+      versions = index&.fetch('versions', nil)
+      return unless versions.is_a?(Array) && versions.any? && versions.all? { |v| v.is_a?(String) && v.present? }
+
+      metadata = { name: name, versions: versions }
+      latest = index['latest']
+      return metadata unless versions.include?(latest)
+
+      release = release_metadata(name, latest)
+      source = release&.fetch('upload_options', nil)
+      if source.is_a?(Hash) && source['type'] == 'github' && source['repository'].present?
+        metadata[:repository_url] = "https://github.com/#{source['repository']}"
+      end
+      metadata
     end
 
     def map_package_metadata(package)
@@ -84,7 +77,8 @@ module Ecosystem
     def versions_metadata(pkg_metadata, existing_version_numbers = [])
       pkg_metadata[:versions].reject{|v| existing_version_numbers.include?(v)}.map do |version|
         begin
-          ver = get("https://cdn.deno.land/#{pkg_metadata[:name]}/versions/#{CGI.escape(version)}/meta/meta.json")
+          ver = release_metadata(pkg_metadata[:name], version)
+          next unless ver
           {
             number: version,
             published_at: ver['uploaded_at'],

@@ -537,6 +537,8 @@ class Package < ApplicationRecord
   end
 
   def sync
+    return if registry.deno_archive?
+
     result = registry.sync_package(name)
     if result
       update_dependent_repos_count_async
@@ -556,7 +558,7 @@ class Package < ApplicationRecord
 
   def sync_async
     return if next_sync_at && next_sync_at > Time.current
-    return if registry&.sync_in_batches?
+    return if registry&.deno_archive? || registry&.sync_in_batches?
     SyncPackageByIdWorker.perform_async(registry_id, id)
   end
 
