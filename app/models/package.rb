@@ -455,7 +455,7 @@ class Package < ApplicationRecord
   end
 
   def latest_published_version
-    @latest_published_version ||= versions.reject(&:opam_archived?).sort.first
+    @latest_published_version ||= newest_version_in(versions.reject(&:opam_archived?))
   end
 
   def dist_tag_latest_version
@@ -468,7 +468,18 @@ class Package < ApplicationRecord
   end
 
   def latest_stable_version
-    @latest_stable_version ||= versions.active.reject(&:opam_archived?).select(&:stable?).sort.first
+    @latest_stable_version ||= newest_version_in(versions.active.reject(&:opam_archived?).select(&:stable?))
+  end
+
+  # Mixed formats can switch to date comparisons mid-sort. Opam has its own comparator.
+  def use_version_extrema?(releases)
+    return false if ecosystem == 'opam'
+
+    releases.all? { |release| release.number.to_s.length <= Vers::Version::MAX_LENGTH && release.valid_number? }
+  end
+
+  def newest_version_in(releases)
+    use_version_extrema?(releases) ? releases.min : releases.sort.first
   end
 
   # latest_version's rules applied to versions already in memory, so callers can preload many packages at once
@@ -477,7 +488,7 @@ class Package < ApplicationRecord
     tag = metadata.dig('dist-tags', 'latest') if metadata.is_a?(Hash)
     tagged = active.find { |version| version.number == tag } if tag.present?
     unarchived = active.reject(&:opam_archived?)
-    tagged || unarchived.select(&:stable?).sort.first || unarchived.sort.first
+    tagged || newest_version_in(unarchived.select(&:stable?)) || newest_version_in(unarchived)
   end
 
   # Packages whose versions all have a status (e.g. every release deprecated) or are all archived have no
@@ -502,7 +513,8 @@ class Package < ApplicationRecord
   end
 
   def first_version
-    versions.sort.last
+    releases = versions.to_a
+    use_version_extrema?(releases) ? releases.max : releases.sort.last
   end
 
   def set_first_release_published_at
