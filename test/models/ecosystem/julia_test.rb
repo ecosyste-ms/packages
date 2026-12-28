@@ -8,6 +8,11 @@ class JuliaTest < ActiveSupport::TestCase
     @version = @package.versions.build(number: '0.0.4')
   end
 
+  def stub_registry_toml(**response)
+    stub_request(:get, Ecosystem::Julia::REGISTRY_TOML_URL)
+      .to_return({ status: 200, body: file_fixture('julia/Registry.toml') }.merge(response))
+  end
+
   test 'registry_url' do
     registry_url = @ecosystem.registry_url(@package)
     assert_equal registry_url, "https://juliahub.com/ui/Packages/General/Inequality/"
@@ -61,11 +66,19 @@ class JuliaTest < ActiveSupport::TestCase
   end
 
   test 'all_package_names' do
-    stub_request(:get, "https://juliahub.com/app/packages/info")
-      .to_return({ status: 200, body: file_fixture('julia/info') })
+    stub_registry_toml
     all_package_names = @ecosystem.all_package_names
-    assert_equal all_package_names.length, 7442
-    assert_equal all_package_names.last, 'ZygoteStructArrays'
+    assert_equal 7427, all_package_names.length
+    assert_equal 'REPLTreeViews', all_package_names.first
+    assert_equal 'QPALM_jll', all_package_names.last
+    assert_includes all_package_names, 'DataFrames'
+    assert_not_requested(:get, "https://juliahub.com/app/packages/info")
+  end
+
+  test 'packages keeps the uuid and path of each registry entry' do
+    stub_registry_toml
+    assert_equal({ 'name' => 'Inequality', 'uuid' => '131cd6a8-f02b-4a66-8ce5-0a80ec47b73f', 'path' => 'I/Inequality' },
+                 @ecosystem.fetch_package_metadata('Inequality'))
   end
 
   test 'recently_updated_package_names' do
@@ -77,8 +90,7 @@ class JuliaTest < ActiveSupport::TestCase
   end
 
   test 'package_metadata' do
-    stub_request(:get, "https://juliahub.com/app/packages/info")
-      .to_return({ status: 200, body: file_fixture('julia/info') })
+    stub_registry_toml
     stub_request(:get, "https://juliahub.com/docs/General/Inequality/stable/pkg.json")
       .to_return({ status: 200, body: file_fixture('julia/pkg.json') })
     stub_request(:get, "https://pkgs.genieframework.com/api/v1/badge/Inequality")
@@ -116,8 +128,7 @@ class JuliaTest < ActiveSupport::TestCase
   end
 
   test 'versions_metadata' do
-    stub_request(:get, "https://juliahub.com/app/packages/info")
-      .to_return({ status: 200, body: file_fixture('julia/info') })
+    stub_registry_toml
     stub_request(:get, "https://pkgs.genieframework.com/api/v1/badge/Inequality")
       .to_return({ status: 200, body: file_fixture('julia/Inequality') })
     stub_request(:get, "https://repos.ecosyste.ms/api/v1/repositories/lookup?url=https://github.com/JosepER/Inequality.jl")
@@ -140,8 +151,7 @@ class JuliaTest < ActiveSupport::TestCase
   end
 
   test 'dependencies_metadata' do
-    stub_request(:get, "https://juliahub.com/app/packages/info")
-      .to_return({ status: 200, body: file_fixture('julia/info') })
+    stub_registry_toml
     stub_request(:get, "https://pkgs.genieframework.com/api/v1/badge/Inequality")
       .to_return({ status: 200, body: file_fixture('julia/Inequality') })
     stub_request(:get, "https://juliahub.com/docs/General/Inequality/stable/pkg.json")
@@ -163,8 +173,7 @@ class JuliaTest < ActiveSupport::TestCase
   end
 
   test 'versions_metadata skips existing versions' do
-    stub_request(:get, "https://juliahub.com/app/packages/info")
-      .to_return({ status: 200, body: file_fixture('julia/info') })
+    stub_registry_toml
     stub_request(:get, "https://pkgs.genieframework.com/api/v1/badge/Inequality")
       .to_return({ status: 200, body: file_fixture('julia/Inequality') })
     stub_request(:get, "https://repos.ecosyste.ms/api/v1/repositories/lookup?url=https://github.com/JosepER/Inequality.jl")
@@ -187,56 +196,87 @@ class JuliaTest < ActiveSupport::TestCase
     assert_not_requested(:get, "https://juliahub.com/docs/General/Inequality/0.0.4/pkg.json")
   end
 
-  test 'all_package_names when API fails should return empty array' do
-    stub_request(:get, "https://juliahub.com/app/packages/info")
-      .to_return({ status: 500, body: "Server Error" })
-    
-    all_package_names = @ecosystem.all_package_names
-    assert_equal all_package_names, []
-    assert_kind_of Array, all_package_names
+  test 'all_package_names raises when the registry catalog returns an error' do
+    stub_registry_toml(status: 401, body: 'Unauthorized')
+
+    error = assert_raises(Ecosystem::Julia::CatalogUnavailable) { @ecosystem.all_package_names }
+    assert_match 'HTTP 401', error.message
   end
 
-  test 'missing_package_names should work when API fails' do
-    # Test that Registry#missing_package_names doesn't fail with Hash error
-    stub_request(:get, "https://juliahub.com/app/packages/info")
-      .to_return({ status: 500, body: "Server Error" })
-    
-    # This should not raise "undefined method '-' for an instance of Hash"
-    assert_nothing_raised do
-      @registry.missing_package_names
-    end
-    
-    # Should return empty array when all_package_names is empty and no existing packages
-    assert_equal @registry.missing_package_names, []
+  test 'all_package_names raises when the catalog cannot be fetched' do
+    stub_request(:get, Ecosystem::Julia::REGISTRY_TOML_URL).to_timeout
+
+    assert_raises(Ecosystem::Julia::CatalogUnavailable) { @ecosystem.all_package_names }
   end
 
-  test 'fetch_package_metadata handles malformed API response' do
-    # Test when API returns a String instead of Hash with packages array
-    stub_request(:get, "https://juliahub.com/app/packages/info")
-      .to_return({ status: 200, body: "invalid json response" })
-    
-    # Should not raise "undefined method 'find' for an instance of String"
-    assert_nothing_raised do
-      result = @ecosystem.fetch_package_metadata('SomePackage')
-      assert_nil result
-    end
+  test 'all_package_names raises when the catalog is not valid TOML' do
+    stub_registry_toml(body: 'packages = {')
+
+    assert_raises(Ecosystem::Julia::CatalogUnavailable) { @ecosystem.all_package_names }
   end
 
-  test 'fetch_package_metadata handles missing packages key' do
-    # Test when API returns valid JSON but without packages key
-    stub_request(:get, "https://juliahub.com/app/packages/info")
-      .to_return({ status: 200, body: '{"other_key": "value"}' })
-    
-    # Should not raise "undefined method 'find' for an instance of String"
-    assert_nothing_raised do
-      result = @ecosystem.fetch_package_metadata('SomePackage')
-      assert_nil result
-    end
+  test 'all_package_names raises when the catalog lists no packages' do
+    stub_registry_toml(body: "name = \"General\"\n[packages]\n")
+
+    assert_raises(Ecosystem::Julia::CatalogUnavailable) { @ecosystem.all_package_names }
+  end
+
+  test 'a failed catalog fetch is retried on the next call' do
+    stub_request(:get, Ecosystem::Julia::REGISTRY_TOML_URL)
+      .to_return({ status: 503, body: '' }, { status: 200, body: file_fixture('julia/Registry.toml') })
+
+    assert_raises(Ecosystem::Julia::CatalogUnavailable) { @ecosystem.all_package_names }
+    assert_equal 7427, @ecosystem.all_package_names.length
+  end
+
+  test 'package_metadata raises when the catalog is unavailable instead of reporting a missing package' do
+    stub_registry_toml(status: 401, body: 'Unauthorized')
+
+    assert_raises(Ecosystem::Julia::CatalogUnavailable) { @ecosystem.package_metadata('DataFrames') }
+  end
+
+  test 'sync_packages stops before syncing any name when the catalog is unavailable' do
+    stub_registry_toml(status: 401, body: 'Unauthorized')
+    @registry.save!
+
+    assert_raises(Ecosystem::Julia::CatalogUnavailable) { @registry.sync_packages(['DataFrames', 'JSON']) }
+    assert_equal 0, @registry.packages.count
+  end
+
+  test 'missing_package_names logs a catalog failure and returns no names' do
+    stub_registry_toml(status: 401, body: 'Unauthorized')
+
+    assert_equal [], @registry.missing_package_names
+  end
+
+  test 'check_status falls back to the docs endpoint when the catalog is unavailable' do
+    stub_registry_toml(status: 401, body: 'Unauthorized')
+    stub_request(:head, "https://juliahub.com/docs/General/Inequality/stable/pkg.json").to_return(status: 200)
+
+    assert_nil @ecosystem.check_status(@package)
+  end
+
+  test 'check_status reports a package missing from the catalog and the docs as removed' do
+    stub_registry_toml
+    stub_request(:head, "https://juliahub.com/docs/General/NotARealPackage/stable/pkg.json").to_return(status: 404)
+
+    assert_equal 'removed', @ecosystem.check_status(Package.new(ecosystem: 'julia', name: 'NotARealPackage'))
+  end
+
+  test 'map_package_metadata takes the uuid from the registry entry' do
+    stub_registry_toml
+    stub_request(:get, "https://juliahub.com/docs/General/JSON/stable/pkg.json").to_return(status: 404, body: '')
+    stub_request(:get, "https://julialang-logs.s3.amazonaws.com/public_outputs/current/package_requests_by_date.csv.gz")
+      .to_return({ status: 200, body: file_fixture('julia/package_requests_by_date.csv.gz') })
+
+    metadata = @ecosystem.package_metadata('JSON')
+
+    assert_equal 'JSON', metadata[:name]
+    assert_equal '682c06a0-de6a-54ab-a142-c8b1cf79cde6', metadata[:metadata][:uuid]
   end
 
   test 'check_status reuses memoized metadata without extra HTTP request' do
-    stub_request(:get, "https://juliahub.com/app/packages/info")
-      .to_return({ status: 200, body: file_fixture('julia/info') })
+    stub_registry_toml
 
     # Fetch metadata first to populate the cache
     @ecosystem.fetch_package_metadata('Inequality')
@@ -247,14 +287,5 @@ class JuliaTest < ActiveSupport::TestCase
 
     # The docs endpoint should NOT have been hit
     assert_not_requested(:head, "https://juliahub.com/docs/General/Inequality/stable/pkg.json")
-  end
-
-  test 'packages method returns array even with malformed response' do
-    stub_request(:get, "https://juliahub.com/app/packages/info")
-      .to_return({ status: 200, body: "not json" })
-    
-    packages = @ecosystem.packages
-    assert_kind_of Array, packages
-    assert_equal packages, []
   end
 end
