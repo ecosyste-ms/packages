@@ -28,7 +28,7 @@ class MaintainersController < ApplicationController
       scope = scope.order('updated_at desc')
     end
 
-    @pagy, @packages = pagy_countless(scope)
+    @pagy, @packages = pagy_countless(scope.for_cards)
   end
 
   def namespaces

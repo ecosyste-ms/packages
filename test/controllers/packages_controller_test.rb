@@ -187,6 +187,26 @@ class PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
+  test 'related cards keep repository fallbacks and funding without embedded tags' do
+    @package.update!(repo_metadata: {id: 123})
+    snapshot = {id: 123, description: 'Repository description', stargazers_count: 1234,
+                host: {name: 'GitHub'}, tags: [{name: 'v1'}]}
+    @registry.packages.create!(name: 'lib', ecosystem: 'cargo', repo_metadata: snapshot,
+                               metadata: {funding: 'https://example.org/fund'})
+    @registry.packages.create!(name: 'lib-core', ecosystem: 'cargo', description: 'Package description',
+                               repo_metadata: snapshot.merge(metadata: {funding: {github: 'example'}}))
+    @registry.packages.create!(name: 'lib-util', ecosystem: 'cargo',
+                               repo_metadata: snapshot.except(:host).merge(owner_record: {login: 'org', metadata: {has_sponsors_listing: true}}))
+
+    get related_packages_registry_package_path(@registry, @package)
+    assert_response :success
+    assert_select '.card-title [title="Accepts funding"]', count: 3
+    assert_select '.card-body', text: /1,234 stars on GitHub/, count: 2
+    assert_select '.card-body', text: /Repository description/, count: 2
+    assert_select '.card-body', text: /Package description/, count: 1
+    assert_select 'a.nav-link.active span.badge', text: '3'
+  end
+
   test 'related packages and tab count use repository IDs even without a URL' do
     @package.update!(repo_metadata: {id: 123})
     sibling = @registry.packages.create!(name: 'rand-core', ecosystem: 'cargo', repo_metadata: {id: 123})
