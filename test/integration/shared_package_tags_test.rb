@@ -63,6 +63,20 @@ class SharedPackageTagsTest < ActionDispatch::IntegrationTest
     assert_equal [], response.parsed_body.first.fetch("repo_metadata").fetch("tags")
   end
 
+  test "bulk lookup preserves per-package tag overrides for identical large snapshots" do
+    snapshot = @snapshot.merge("description" => "x" * 20.kilobytes)
+    @package.update!(repo_metadata: snapshot)
+    sibling = @registry.packages.create!(name: "rand_core", ecosystem: "cargo", repo_metadata: snapshot)
+    sibling.update_column(:repository_id, nil)
+
+    post bulk_lookup_api_v1_packages_path, params: {names: %w[rand rand_core]}
+    assert_response :success
+    rows = response.parsed_body.index_by { |p| p.fetch("name") }
+    assert_equal snapshot.merge("tags" => @tags), rows.dig("rand", "repo_metadata")
+    assert_equal snapshot, rows.dig("rand_core", "repo_metadata")
+    assert_equal @registry.name, rows.dig("rand_core", "registry", "name")
+  end
+
   test "bulk lookup keeps the original tags when a repository is unsynced or mismatched" do
     Repository.create!(id: 502)
     @registry.packages.create!(name: "unsynced", ecosystem: "cargo", repo_metadata: @snapshot.merge("id" => 502))

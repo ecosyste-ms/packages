@@ -1,5 +1,5 @@
 registries = {}
-json.array! @packages do |package|
+json.array! packages_for_rendering(@packages) do |package|
   json.partial! 'api/v1/packages/package', package: package
 
   registry = package.registry
