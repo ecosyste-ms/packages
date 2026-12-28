@@ -1214,9 +1214,21 @@ class Package < ApplicationRecord
   end
 
   def update_advisories
-    advisories = fetch_advisories
-    return if advisories.blank?
-    update(advisories: advisories)
+    fetched = fetch_advisories
+    return if fetched.blank?
+    return false unless advisories == fetched || update(advisories: fetched)
+
+    revisions = fetched.filter_map { |advisory| Package.advisory_revision(advisory) }
+    Rails.cache.write(advisory_refresh_key, revisions, expires_in: 6.hours)
+    true
+  end
+
+  def advisory_refresh_key
+    "packages:advisory-revisions:#{id}"
+  end
+
+  def self.advisory_revision(advisory)
+    [advisory['uuid'], advisory['updated_at']] if advisory['uuid'].present? && advisory['updated_at'].present?
   end
 
   def update_advisories_async
@@ -1227,11 +1239,36 @@ class Package < ApplicationRecord
     advisories = ecosystems_api_get("https://advisories.ecosyste.ms/api/v1/advisories?updated_after=#{1.day.ago.iso8601}")
     return if advisories.nil?
     
-    pkgs = advisories.map{|a| a['packages'].map{|p| [p['ecosystem'],p['package_name']]} }.uniq.flatten(1)
-    pkgs.each do |ecosystem, package_name|
-      Registry.where(ecosystem: ecosystem).each do |registry|
-        registry.packages.find_by_name(package_name).try(:update_advisories_async)
+    changes = Hash.new { |h, ecosystem| h[ecosystem] = {} }
+    advisories.each do |advisory|
+      revision = advisory_revision(advisory)
+      advisory['packages'].each do |entry|
+        ecosystem = entry['ecosystem'].to_s.downcase
+        name = entry['package_name']
+        next if ecosystem.blank? || name.blank?
+
+        (changes[ecosystem][name] ||= []) << revision
       end
+    end
+
+    changes.each do |ecosystem, revisions|
+      Registry.where('lower(ecosystem) = ?', ecosystem).each do |registry|
+        revisions.keys.each_slice(500) do |names|
+          enqueue_advisory_updates(registry.packages.where(name: names).select(:id, :name).to_a, revisions)
+        end
+      end
+    end
+  end
+
+  def self.enqueue_advisory_updates(packages, revisions)
+    return if packages.empty?
+
+    seen = Rails.cache.read_multi(*packages.map(&:advisory_refresh_key))
+    packages.each do |package|
+      stored = seen[package.advisory_refresh_key] || []
+      next if (revisions.fetch(package.name) - stored).empty?
+
+      package.update_advisories_async
     end
   end
 
