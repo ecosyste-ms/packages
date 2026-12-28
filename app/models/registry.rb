@@ -548,8 +548,12 @@ class Registry < ApplicationRecord
       versions_metadata = ecosystem_instance.versions_metadata(package_metadata, existing_version_numbers)
       ecosystem_instance.update_existing_versions(package, versions_metadata)
 
+      existing_numbers = existing_version_numbers.to_set
       versions_metadata.each do |version|
-        new_versions << version.merge(package_id: package.id, registry_id: id, created_at: Time.now, updated_at: Time.now) unless existing_version_numbers.find { |v| v == version.with_indifferent_access[:number].to_s && version.with_indifferent_access[:status].nil? }
+        attributes = version.with_indifferent_access
+        next if attributes[:status].nil? && existing_numbers.include?(attributes[:number].to_s)
+
+        new_versions << version.merge(package_id: package.id, registry_id: id, created_at: Time.now, updated_at: Time.now)
       end
 
       if new_versions.any?
@@ -559,7 +563,7 @@ class Registry < ApplicationRecord
           Version.upsert_all(s, unique_by: [:package_id, :number], update_only: s.first.keys.map(&:to_s) - %w[package_id number created_at])
         end
 
-        new_numbers = new_versions.map { |v| v.with_indifferent_access[:number].to_s } - existing_version_numbers
+        new_numbers = new_versions.map { |v| v.with_indifferent_access[:number].to_s }.reject { |number| existing_numbers.include?(number) }
         if !maintenance && LiveEvent.enabled?
           ecosystem_instance.after_package_sync do
             package.emit_new_version_events(package.versions.where(number: new_numbers).to_a) if new_numbers.any?

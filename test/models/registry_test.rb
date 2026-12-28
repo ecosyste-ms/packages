@@ -653,6 +653,30 @@ class RegistryTest < ActiveSupport::TestCase
     @registry.sync_package('existing')
   end
 
+  test 'sync_package skips unchanged releases and applies status changes alongside new releases' do
+    package = @registry.packages.create!(name: 'example', ecosystem: 'rubygems')
+    %w[1.0.0 1.1.0].each do |number|
+      package.versions.create!(number: number, registry_id: @registry.id, published_at: 1.year.ago)
+    end
+    original = package.versions.find_by!(number: '1.0.0').published_at
+    ecosystem = @registry.ecosystem_instance
+    ecosystem.stubs(:package_metadata).returns({ name: package.name })
+    ecosystem.stubs(:versions_metadata).returns([
+      { 'number' => '1.0.0', 'status' => nil, 'published_at' => Time.current },
+      { 'number' => '1.1.0', 'status' => 'yanked' },
+      { 'number' => '1.2.0', 'status' => nil },
+      { 'number' => '1.2.0', 'status' => nil }
+    ])
+    ecosystem.stubs(:dependencies_metadata).returns([])
+    Package.any_instance.stubs(:check_status)
+    Package.any_instance.stubs(:update_repo_metadata_async)
+
+    @registry.sync_package(package.name, force: true)
+
+    assert_equal original, package.versions.find_by!(number: '1.0.0').published_at
+    assert_equal [['1.0.0', nil], ['1.1.0', 'yanked'], ['1.2.0', nil]], package.versions.order(:number).pluck(:number, :status)
+  end
+
   test 'sync_package skips version reload when LiveEvent disabled' do
     LiveEvent.stubs(:enabled?).returns(false)
 
