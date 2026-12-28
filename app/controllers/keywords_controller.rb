@@ -14,6 +14,6 @@ class KeywordsController < ApplicationController
     end
 
     scope = Package.active.keyword(@keyword).includes(:registry).order(Arel.sql("(rankings->>'average')::text::float").asc)
-    @pagy, @packages = pagy_countless(scope.for_cards)
+    @pagy, @packages = pagy_package_cards(scope)
   end
 end

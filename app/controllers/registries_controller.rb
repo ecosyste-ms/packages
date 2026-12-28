@@ -25,8 +25,8 @@ class RegistriesController < ApplicationController
   def keyword
     @registry = Registry.find_by_name!(params[:id])
     @keyword = params[:keyword]
-    scope = @registry.packages.for_cards.keyword(@keyword)
-    if (page = keyword_page(scope))
+    scope = @registry.packages.keyword(@keyword)
+    if (page = keyword_page(scope.for_cards))
       @pagy, @packages, @related_keywords = page
       return
     end
@@ -40,6 +40,6 @@ class RegistriesController < ApplicationController
     else
       scope = scope.order('updated_at desc')
     end
-    @pagy, @packages = pagy_countless(scope)
+    @pagy, @packages = pagy_package_cards(scope)
   end
 end

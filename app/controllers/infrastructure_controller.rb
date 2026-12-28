@@ -13,6 +13,6 @@ class InfrastructureController < ApplicationController
       @scope = @scope.where(registry_id: @registry.id)
     end
 
-    @pagy, @packages = pagy_countless(@scope.for_cards)
+    @pagy, @packages = pagy_package_cards(@scope)
   end
 end

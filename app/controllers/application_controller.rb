@@ -90,6 +90,13 @@ class ApplicationController < ActionController::Base
     model.column_sort_order(sql, direction)
   end
 
+  def pagy_package_cards(scope)
+    pagy = Pagy::Countless.new(page: pagy_get_page({}), limit: pagy_get_limit({}))
+    page = scope.offset(pagy.offset).limit(pagy.limit + 1)
+    cards = Package.cards_for_page(page).to_a
+    [pagy.finalize(cards.size), cards.first(pagy.limit)]
+  end
+
   def package_sort_order(default: 'updated_at')
     Package.sort_order(sort: params[:sort], order: params[:order], default: default)
   end

@@ -22,7 +22,7 @@ class PackagesController < ApplicationController
       scope = scope.order('updated_at DESC')
     end
 
-    @pagy, @packages = pagy_countless(scope.for_cards)
+    @pagy, @packages = pagy_package_cards(scope)
     fresh_when(@packages, public: true)
   end
 
@@ -90,7 +90,7 @@ class PackagesController < ApplicationController
       scope = scope.order('latest_release_published_at DESC')
     end
 
-    @pagy, @dependent_packages = pagy_countless(scope.for_cards)
+    @pagy, @dependent_packages = pagy_package_cards(scope)
     fresh_when(@dependent_packages, public: true)
   end
 
@@ -112,7 +112,7 @@ class PackagesController < ApplicationController
       scope = scope.order('latest_release_published_at DESC')
     end
 
-    @pagy, @related_packages = pagy_countless(scope.for_cards)
+    @pagy, @related_packages = pagy_package_cards(scope)
     fresh_when(@related_packages, public: true)
   end
 

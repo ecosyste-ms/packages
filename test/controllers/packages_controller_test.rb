@@ -210,6 +210,27 @@ class PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_select 'a.nav-link.active span.badge', text: '3'
   end
 
+  test 'related cards paginate sorted packages before extracting repository metadata' do
+    @package.update!(repo_metadata: { id: 123 })
+    [3, 5, 1, 4, 2].each do |stars|
+      @registry.packages.create!(name: "lib-#{stars}", ecosystem: 'cargo',
+                                 repo_metadata: { id: 123, stargazers_count: stars })
+    end
+    path = related_packages_registry_package_path(@registry, @package)
+    params = { sort: 'stargazers_count', order: 'desc', per_page: 2 }
+
+    assert_queries_match(/json_to_record.*FROM \(SELECT .*LIMIT .*OFFSET .*\) (?:AS )?"?packages"?/i, count: 1) do
+      get path, params: params.merge(page: 2)
+    end
+    assert_response :success
+    assert_equal %w[lib-3 lib-2], assigns(:related_packages).map(&:name)
+    assert_equal 3, assigns(:pagy).next
+
+    get path, params: params.merge(page: 3)
+    assert_equal %w[lib-1], assigns(:related_packages).map(&:name)
+    assert_nil assigns(:pagy).next
+  end
+
   test 'related packages and tab count use repository IDs even without a URL' do
     @package.update!(repo_metadata: {id: 123})
     sibling = @registry.packages.create!(name: 'rand-core', ecosystem: 'cargo', repo_metadata: {id: 123})
