@@ -473,7 +473,9 @@ class Package < ApplicationRecord
 
   # Mixed formats can switch to date comparisons mid-sort. Opam has its own comparator.
   def use_version_extrema?(releases)
-    ecosystem != 'opam' && releases.all?(&:valid_number?)
+    return false if ecosystem == 'opam'
+
+    releases.all? { |release| release.number.to_s.length <= Vers::Version::MAX_LENGTH && release.valid_number? }
   end
 
   def newest_version_in(releases)

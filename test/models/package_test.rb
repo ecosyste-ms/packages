@@ -309,6 +309,22 @@ class PackageTest < ActiveSupport::TestCase
     assert_equal sorted.last.number, package.first_version.number
   end
 
+  test 'Clojars versions at and beyond the Vers length limit keep the sorted release order' do
+    registry = Registry.create!(name: 'clojars.org', url: 'https://clojars.org', ecosystem: 'clojars')
+    [256, 257].each do |length|
+      package = registry.packages.create!(name: "example-#{length}", ecosystem: 'clojars')
+      package.versions.load
+      ['2.0.0', '3.0.0+'.ljust(length, 'a'), '1.0.0'].each_with_index do |number, index|
+        package.versions.build(number: number, published_at: Time.utc(2025, 1, index + 1))
+      end
+
+      sorted = package.versions.sort
+      assert_equal sorted.first.number, package.latest_version_from(package.versions.to_a).number
+      assert_equal sorted.first.number, package.latest_published_version.number
+      assert_equal sorted.last.number, package.first_version.number
+    end
+  end
+
   test 'set_latest_release_number follows the npm dist-tag latest' do
     registry = Registry.create(name: 'registry.npmjs.org', url: 'https://registry.npmjs.org', ecosystem: 'npm')
     package = registry.packages.create(name: 'fresh', ecosystem: 'npm', metadata: { 'dist-tags' => { 'latest' => '0.5.2' } })
