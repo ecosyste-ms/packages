@@ -59,6 +59,7 @@ class GoSubpackageSyncTest < ActiveSupport::TestCase
 
     UpdateVersionsWorker.new.perform(@module.id)
 
+    assert_not_requested :get, "https://proxy.golang.org/cached-only/#{@module_path}/@v/v1.113.4.mod"
     assert_equal 'v1.114.0', @module.reload.latest_release_number
     assert_equal [types.name], queued_names
   end
