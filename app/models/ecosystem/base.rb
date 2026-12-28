@@ -4,6 +4,9 @@ require 'rubygems/package'
 
 module Ecosystem
   class Base
+    # Raised when a registry's package catalog cannot be loaded, so the failure is not mistaken for an empty catalog
+    class CatalogUnavailable < RuntimeError; end
+
     attr_accessor :registry
     attr_accessor :registry_url
     attr_reader :incomplete_index, :index_date

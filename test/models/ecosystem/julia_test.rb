@@ -221,6 +221,13 @@ class JuliaTest < ActiveSupport::TestCase
     assert_raises(Ecosystem::Julia::CatalogUnavailable) { @ecosystem.all_package_names }
   end
 
+  test 'all_package_names raises when no catalog entry has a name and fetches again on the next call' do
+    stub_registry_toml(body: "[packages]\n131cd6a8-f02b-4a66-8ce5-0a80ec47b73f = { path = \"I/Inequality\" }\n")
+
+    2.times { assert_raises(Ecosystem::Julia::CatalogUnavailable) { @ecosystem.all_package_names } }
+    assert_requested(:get, Ecosystem::Julia::REGISTRY_TOML_URL, times: 2)
+  end
+
   test 'a failed catalog fetch is retried on the next call' do
     stub_request(:get, Ecosystem::Julia::REGISTRY_TOML_URL)
       .to_return({ status: 503, body: '' }, { status: 200, body: file_fixture('julia/Registry.toml') })
@@ -243,10 +250,36 @@ class JuliaTest < ActiveSupport::TestCase
     assert_equal 0, @registry.packages.count
   end
 
-  test 'missing_package_names logs a catalog failure and returns no names' do
+  test 'sync_missing_packages raises a catalog failure instead of finishing with no names' do
     stub_registry_toml(status: 401, body: 'Unauthorized')
+    @registry.save!
 
-    assert_equal [], @registry.missing_package_names
+    assert_raises(Ecosystem::Julia::CatalogUnavailable) { @registry.sync_missing_packages }
+    assert_requested(:get, Ecosystem::Julia::REGISTRY_TOML_URL, times: 1)
+  end
+
+  test 'a catalog failure does not stop the sync of the registries after it' do
+    stub_registry_toml(status: 401, body: 'Unauthorized')
+    @registry.save!
+    other = Registry.new(name: 'other.example', url: 'https://other.example', ecosystem: 'npm')
+    other.expects(:sync_missing_packages_async)
+    scope = stub
+    scope.stubs(:find_each).multiple_yields([@registry], [other])
+    Registry.stubs(:frequently_synced).returns(scope)
+    Rails.logger.stubs(:error)
+    Rails.logger.expects(:error).with(regexp_matches(/Package sync failed for juliahub.com: Ecosystem::Base::CatalogUnavailable: .*HTTP 401/))
+
+    Registry.sync_all_missing_packages_async
+  end
+
+  test 'other errors from a Julia sync still stop the sweep' do
+    @registry.save!
+    @registry.expects(:sync_missing_packages_async).raises(ArgumentError, 'boom')
+    scope = stub
+    scope.stubs(:find_each).yields(@registry)
+    Registry.stubs(:frequently_synced).returns(scope)
+
+    assert_raises(ArgumentError) { Registry.sync_all_missing_packages_async }
   end
 
   test 'check_status falls back to the docs endpoint when the catalog is unavailable' do

@@ -2,8 +2,6 @@
 
 module Ecosystem
   class Julia < Base
-    class CatalogUnavailable < RuntimeError; end
-
     # The General registry's own index of every registered package, keyed by UUID
     REGISTRY_TOML_URL = "https://raw.githubusercontent.com/JuliaRegistries/General/master/Registry.toml"
 
@@ -73,11 +71,14 @@ module Ecosystem
         entries = TomlRB.parse(response.body)['packages']
         raise CatalogUnavailable, 'Julia General Registry.toml lists no packages' unless entries.is_a?(Hash) && entries.any?
 
-        entries.filter_map do |uuid, entry|
+        catalog = entries.filter_map do |uuid, entry|
           next unless entry.is_a?(Hash) && entry['name'].present?
 
           { 'name' => entry['name'], 'uuid' => uuid, 'path' => entry['path'] }
         end
+        raise CatalogUnavailable, 'Julia General Registry.toml has no usable package entries' if catalog.empty?
+
+        catalog
       rescue TomlRB::Error, Faraday::Error => e
         raise CatalogUnavailable, "Julia General Registry.toml could not be loaded: #{e.class}: #{e.message}"
       end
