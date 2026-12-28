@@ -282,6 +282,33 @@ class PackageTest < ActiveSupport::TestCase
     assert_equal @package.latest_release_number, '2.0.0'
   end
 
+  test 'update_details distinguishes stable, prerelease and yanked versions in a backfill' do
+    package = @registry.packages.create!(name: 'backfill', ecosystem: 'rubygems')
+    earliest = package.versions.create!(number: '1.0.0', published_at: 1.day.ago)
+    stable = package.versions.create!(number: '2.0.0', published_at: 3.days.ago)
+    package.versions.create!(number: '3.0.0.pre', published_at: 2.days.ago)
+    package.versions.create!(number: '4.0.0', status: 'yanked', published_at: 4.days.ago)
+
+    package.update_details
+
+    assert_equal stable.number, package.reload.latest_release_number
+    assert_equal [stable.number], package.versions.where(latest: true).pluck(:number)
+    assert_equal '4.0.0', package.latest_published_release_number
+    assert_equal earliest.published_at, package.first_release_published_at
+  end
+
+  test 'mixed version numbers keep the sorted endpoints when dates disagree with release order' do
+    package = @registry.packages.create!(name: 'mixed', ecosystem: 'rubygems')
+    package.versions.load
+    %w[2.0.0 main 1.0.0].each_with_index do |number, index|
+      package.versions.build(number: number, published_at: Time.utc(2025, 1, index + 1))
+    end
+
+    sorted = package.versions.sort
+    assert_equal sorted.first.number, package.latest_published_version.number
+    assert_equal sorted.last.number, package.first_version.number
+  end
+
   test 'set_latest_release_number follows the npm dist-tag latest' do
     registry = Registry.create(name: 'registry.npmjs.org', url: 'https://registry.npmjs.org', ecosystem: 'npm')
     package = registry.packages.create(name: 'fresh', ecosystem: 'npm', metadata: { 'dist-tags' => { 'latest' => '0.5.2' } })
