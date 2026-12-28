@@ -378,6 +378,41 @@ module Ecosystem
       metadata
     end
 
+    def indexed_version_metadata(name, version)
+      mod = fetch_package_metadata(name, version: version)[:module]
+      mod = fetch_indexed_module(name, version) unless matching_module?(mod, name, version)
+      if matching_module?(mod, name, version) && (time = indexed_timestamp(mod['commitTime']))
+        return { number: version, published_at: time, status: version_status(mod) }
+      end
+
+      info = get_version(name, version)
+      time = indexed_timestamp(info['Time']) if info.is_a?(Hash) && info['Version'] == version
+      raise "Missing Go proxy metadata for #{name}@#{version}" unless time
+
+      { number: version, published_at: time, status: nil }
+    end
+
+    def matching_module?(mod, name, version)
+      mod.is_a?(Hash) && mod['path'] == name && mod['version'] == version
+    end
+
+    def fetch_indexed_module(name, version)
+      response = request("#{PKGSITE_API}/module/#{name}?version=#{CGI.escape(version)}")
+      if [408, 429].include?(response.status) || response.status >= 500
+        raise "pkg.go.dev returned #{response.status} for #{name}@#{version}"
+      end
+
+      Oj.load(response.body) if response.success?
+    rescue Oj::ParseError
+      nil
+    end
+
+    def indexed_timestamp(value)
+      Time.iso8601(value) if value.is_a?(String)
+    rescue ArgumentError
+      nil
+    end
+
     def versions_metadata(pkg_metadata, existing_version_numbers = [])
       existing_version_numbers = existing_version_numbers.to_set
       name = module_path_for(pkg_metadata)
