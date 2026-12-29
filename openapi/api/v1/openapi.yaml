@@ -730,6 +730,7 @@ paths:
       tags:
         - keywords
       parameters:
+        - $ref: '#/components/parameters/Compact'
         - in: path
           name: keywordName
           schema:
@@ -3150,7 +3151,9 @@ components:
         packages:
           type: array
           items:
-            $ref: '#/components/schemas/Package'
+            oneOf:
+              - $ref: '#/components/schemas/Package'
+              - $ref: '#/components/schemas/CompactPackage'
     CodeMeta:
       required:
         - "@context"

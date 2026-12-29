@@ -11,7 +11,7 @@ class Api::V1::KeywordsController < Api::V1::ApplicationController
   def show
     @keyword = params[:id]
 
-    scope = Package.keyword(@keyword).includes(:registry, maintainers: :registry)
+    scope = package_list_scope(Package.keyword(@keyword))
     if (page = keyword_page(scope))
       @pagy, @packages, @related_keywords = page
     else
@@ -20,6 +20,10 @@ class Api::V1::KeywordsController < Api::V1::ApplicationController
       end
       @pagy, @packages = pagy_countless(scope)
     end
-    stale_package_response?(@packages)
+    if params[:compact] == "true"
+      fresh_when(etag: [:compact, @keyword, @pagy.count, @packages, @related_keywords], public: true)
+    else
+      stale_package_response?(@packages)
+    end
   end
 end
