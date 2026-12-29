@@ -7,6 +7,25 @@ class ApiV1KeywordsControllerTest < ActionDispatch::IntegrationTest
     @registry.packages.create!(name: 'b', ecosystem: 'cargo', keywords: %w[cli yaml])
   end
 
+  test 'compact keyword responses keep related keywords and only trim the packages' do
+    path = api_v1_keyword_path(id: 'cli')
+    get path
+    full = response.parsed_body
+    etag = response.headers.fetch('ETag')
+
+    assert_no_queries_match(/FROM "(maintainerships|maintainers)"/) do
+      get path, params: {compact: true}, headers: {'If-None-Match' => etag}
+    end
+    assert_response :success
+    body = response.parsed_body
+    assert_equal full.except('packages'), body.except('packages')
+    assert_equal full.fetch('packages').pluck('id'), body.fetch('packages').pluck('id')
+    assert body.fetch('packages').all? { |row| row.key?('package_url') && !row.key?('metadata') }
+
+    get path, params: {compact: true}, headers: {'If-None-Match' => response.headers.fetch('ETag')}
+    assert_response :not_modified
+  end
+
   test 'show returns packages and related keywords for a keyword' do
     get api_v1_keyword_path(id: 'cli')
     assert_response :success

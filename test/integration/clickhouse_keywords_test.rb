@@ -64,6 +64,12 @@ class ClickhouseKeywordsTest < ActionDispatch::IntegrationTest
     assert_equal "no-store", response.headers["Cache-Control"]
     assert_equal ["second"], response.parsed_body.fetch("packages").pluck("name")
     assert_equal [["json", 2], ["yaml", 1]], response.parsed_body.fetch("related_keywords").pluck("name", "packages_count")
+
+    get api_v1_keyword_path(id: "cli"), params: {clickhouse: true, page: 2, per_page: 1, compact: true}
+    assert_equal "clickhouse", response.headers["X-Source"]
+    assert_equal ["second"], response.parsed_body.fetch("packages").pluck("name")
+    assert response.parsed_body.fetch("packages").first.key?("package_url")
+
     @a.update_column(:keywords, [])
     get api_v1_keyword_path(id: "cli"), params: {clickhouse: true}
     assert_equal "postgresql", response.headers["X-Source"]
