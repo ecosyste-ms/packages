@@ -38,11 +38,47 @@ class MavenMirrorWorkerTest < ActiveSupport::TestCase
     assert_equal %w[1.0 2.0], @package.versions.order(:number).pluck(:number)
   end
 
-  test 'a missing metadata file falls back to the Google directory listing' do
+  test 'a listing-only release stays active after the full sync and remains eligible for polling' do
     stub_request(:get, @url).to_return(status: 404)
+    stub_request(:head, @url).to_return(status: 404)
     stub_request(:get, "#{@base}/index.html").to_return(body: '<a href="1.0/">1.0/</a>')
+    stub_request(:get, "#{@base}/1.0/jcip-annotations-1.0.pom").to_return(
+      body: file_fixture('maven/jcip-annotations-1.0.pom'),
+      headers: { 'x-goog-meta-last-modified' => 'Thu, 14 Aug 2008 02:49:00 GMT' })
+    stub_request(:get, "#{@base}/1.0/jcip-annotations-1.0.jar.sha1").to_return(status: 404)
+    stub_request(:get, "#{@registry.url}/net/jcip/index.html").to_return(body: '<html></html>')
     MavenMirrorWorker.new.perform(@registry.id, @package.id)
-    assert_equal [[@registry.id, @package.name, true]], SyncPackageWorker.jobs.pluck('args')
+    SyncPackageWorker.new.perform(*SyncPackageWorker.jobs.fetch(0)['args'])
+    assert_equal 'active', @package.reload[:status]
+    assert_not_equal 'removed', @package.versions.find_by!(number: '1.0').status
+    @registry.sync_recently_updated_packages_async
+    assert_equal [[@registry.id, @package.id]], MavenMirrorWorker.jobs.pluck('args')
+  end
+
+  test 'Central status requires a missing directory before marking releases removed' do
+    @package.update!(status: 'active')
+    version = @package.versions.create!(number: '1.0')
+    stub_request(:head, @url).to_return(status: 404)
+    stub_request(:get, "#{@base}/index.html").to_return({ status: 503 }, { status: 404 })
+    @package.check_status
+    assert_equal 'active', @package.reload[:status]
+    assert_not_equal 'removed', version.reload.status
+    @package.check_status
+    assert_equal 'removed', @package.reload.status
+    assert_equal 'removed', version.reload.status
+  end
+
+  test 'mirror listing outages raise for retry while empty or missing directories finish normally' do
+    stub_request(:get, @url).to_return(status: 404)
+    listing = "#{@base}/index.html"
+    stub_request(:get, listing).to_return(status: 503)
+    worker = MavenMirrorWorker.new
+    assert_raises(Ecosystem::Maven::ListingUnavailable) { worker.perform(@registry.id, @package.id) }
+    stub_request(:get, listing).to_timeout
+    assert_raises(Faraday::TimeoutError) { worker.perform(@registry.id, @package.id) }
+    stub_request(:get, listing).to_return({ status: 200, body: '<a href="../">../</a>' }, { status: 404 })
+    2.times { worker.perform(@registry.id, @package.id) }
+    assert_empty SyncPackageWorker.jobs
   end
 
   test 'a missing POM can retry after a day and a new release does not have to wait' do

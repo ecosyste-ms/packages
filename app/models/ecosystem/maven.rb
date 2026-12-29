@@ -1,5 +1,6 @@
 module Ecosystem
   class Maven < Base
+    class ListingUnavailable < StandardError; end
 
     def purl_params(package, version = nil)
       group_id, artifact_id = *package.name.split(':', 2)
@@ -19,6 +20,21 @@ module Ecosystem
     def check_status_url(package)
       group_id, artifact_id = *package.name.split(':', 2)
       "#{@registry_url}/#{group_id.gsub(".", "/")}/#{artifact_id}/maven-metadata.xml"
+    end
+
+    def check_status(package)
+      status = super
+      return status unless status == 'removed' && is_maven_central?
+
+      group, artifact = package.name.split(':', 2)
+      versions = central_directory_versions(directory_listing_url(group, artifact))
+      return 'removed' if versions.nil?
+      return false if versions.empty?
+
+      nil
+    rescue Faraday::Error, ListingUnavailable => error
+      Rails.logger.warn("Could not confirm Maven status for #{package.name}: #{error.message}")
+      false
     end
 
     # Maven artifact handlers map packaging to the published file extension.
@@ -121,8 +137,8 @@ module Ecosystem
       numbers = mirror_metadata_versions(response)
       metadata_etag = response.headers['etag'] if numbers.any?
       if numbers.empty?
-        numbers = fetch_versions_from_html_directory(group, artifact, directory_url: "#{base}/index.html")
-        return if numbers.empty?
+        numbers = central_directory_versions("#{base}/index.html")
+        return if numbers.blank?
       end
 
       if (numbers - package.versions.pluck(:number)).empty?
@@ -235,11 +251,25 @@ module Ecosystem
       nil
     end
 
-    def fetch_versions_from_html_directory(group_id, artifact_id, directory_url: directory_listing_url(group_id, artifact_id))
-      Rails.logger.info "Fetching versions from HTML directory: #{directory_url}"
-      html = get_html(directory_url)
+    def central_directory_versions(url)
+      response = request(url)
+      return nil if [404, 410].include?(response.status)
+      raise ListingUnavailable, "Maven listing returned HTTP #{response.status}" unless response.success?
 
-      version_numbers = html.css("a").map do |a|
+      versions_from_listing(Nokogiri::HTML(response.body))
+    end
+
+    def fetch_versions_from_html_directory(group_id, artifact_id)
+      directory_url = directory_listing_url(group_id, artifact_id)
+      Rails.logger.info "Fetching versions from HTML directory: #{directory_url}"
+      versions_from_listing(get_html(directory_url))
+    rescue => e
+      Rails.logger.error "Failed to fetch versions from HTML directory for #{group_id}:#{artifact_id}: #{e.message}"
+      []
+    end
+
+    def versions_from_listing(html)
+      html.css("a").filter_map do |a|
         next if a.text == "../"
         next unless a.text.end_with?("/")
 
@@ -248,12 +278,7 @@ module Ecosystem
         next if !is_snapshot_repository? && version.ends_with?("-SNAPSHOT")
 
         version
-      end.compact
-
-      version_numbers
-    rescue => e
-      Rails.logger.error "Failed to fetch versions from HTML directory for #{group_id}:#{artifact_id}: #{e.message}"
-      []
+      end
     end
 
     def fetch_latest_available_pom(group_id, artifact_id, version_numbers)
