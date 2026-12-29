@@ -32,6 +32,127 @@ class ClickhouseDependentReadsTest < ActionDispatch::IntegrationTest
     query("FROM all_counts").to_return(body: {data: [{ historical: 5000, current_count: 201 }]}.to_json)
   end
 
+  test "compact dependents load declarations for the displayed releases in one query" do
+    counts
+    query("ORDER BY source", limit: 2, offset: 0).to_return(body: {data: [{source: @b.id}, {source: @a.id}]}.to_json)
+    attrs = {package_id: @target.id, package_name: "rand", ecosystem: "cargo", kind: "runtime"}
+    @a.update!(latest_release_number: "2.0.0")
+    @b.update!(latest_release_number: "1.0.0")
+    @a.versions.create!(number: "1.0.0").dependencies.create!(**attrs, requirements: "old")
+    v = @a.versions.create!(number: "2.0.0", latest: true)
+    dep = v.dependencies.create!(**attrs, requirements: "^0.8", optional: true)
+    v.dependencies.create!(**attrs, requirements: "0.9", kind: "development")
+    v.dependencies.create!(**attrs, package_id: @b.id, package_name: "second", requirements: "*")
+    @b.versions.create!(number: "1.0.0", latest: true).dependencies.create!(**attrs, package_id: nil, requirements: ">= 0.7")
+
+    path = dependent_packages_api_v1_registry_package_path(**@params, clickhouse: true, per_page: 2, compact: true)
+    get path
+    original = response.parsed_body
+    refute original.first.key?("dependency_requirements")
+    assert_queries_match(/FROM "dependencies"/, count: 1) do
+      get path, params: {include_requirements: true}, headers: {"If-None-Match" => response.headers["ETag"]}
+    end
+    assert_response :success
+    assert_equal "clickhouse", response.headers["X-Source"]
+    assert_equal original, response.parsed_body.map { |p| p.except("dependency_requirements") }
+    compact = YAML.load_file(Rails.root.join("openapi/api/v1/openapi.yaml")).dig("components", "schemas", "CompactPackage")
+    assert_empty response.parsed_body.first.keys - compact.fetch("properties").keys
+    assert_equal [[">= 0.7"], ["^0.8", "0.9"]], response.parsed_body.map { |p| p.fetch("dependency_requirements").pluck("requirements") }
+    assert_equal true, response.parsed_body.last["dependency_requirements"].first["optional"]
+
+    etag = response.headers["ETag"]
+    dep.update!(requirements: "^0.9")
+    get path, params: {include_requirements: true}, headers: {"If-None-Match" => etag}
+    assert_response :success
+    assert_equal "^0.9", response.parsed_body.last["dependency_requirements"].first["requirements"]
+  end
+
+  test "full dependent listings filter declarations by kind and keep historical rows" do
+    attrs = {package_id: @target.id, package_name: "rand", ecosystem: "cargo", kind: "runtime"}
+    @a.update!(latest_release_number: "2.0.0")
+    @b.update!(latest_release_number: "2.0.0")
+    v = @a.versions.create!(number: "2.0.0", latest: true)
+    v.dependencies.create!(**attrs, requirements: "0.8")
+    v.dependencies.create!(**attrs, kind: "development", requirements: "0.9")
+    @b.versions.create!(number: "1.0.0").dependencies.create!(**attrs, requirements: "0.7")
+    @b.versions.create!(number: "2.0.0", latest: true)
+    get dependent_packages_api_v1_registry_package_path(**@params, latest: false, kind: "runtime", include_requirements: true)
+    assert_response :success
+    rows = response.parsed_body.index_by { |p| p["name"] }
+    assert_equal [{"requirements" => "0.8", "kind" => "runtime", "optional" => false}], rows.fetch("first").fetch("dependency_requirements")
+    assert_empty rows.fetch("second").fetch("dependency_requirements")
+  end
+
+  test "cached dependents match PyPI extras without borrowing other packages' requirements" do
+    registry = Registry.create!(name: "pypi.org", url: "https://pypi.org", ecosystem: "PyPI")
+    target = registry.packages.create!(name: "some-lib", ecosystem: "pypi")
+    source = registry.packages.create!(name: "client", ecosystem: "pypi", latest_release_number: "1.0")
+    release = source.versions.create!(number: "1.0", latest: true)
+    attrs = {package_name: "Some_Lib[http]", ecosystem: "pypi", kind: "runtime"}
+    release.dependencies.create!(**attrs, requirements: "<2")
+    release.dependencies.create!(**attrs, ecosystem: "npm", requirements: "^1")
+    release.dependencies.create!(**attrs, package_name: "some-lib-other", requirements: "*")
+    release.dependencies.create!(**attrs, package_id: source.id, requirements: "==1")
+    TopDependentPackage.create!(package: target, sort: "downloads", dependent_ids: [source.id])
+
+    get dependent_packages_api_v1_registry_package_path(registry_id: registry.name, id: target.name,
+      sort: "downloads", compact: true, include_requirements: true)
+    assert_equal "top_dependent_packages", response.headers["X-Source"]
+    assert_equal ["<2"], response.parsed_body.first.fetch("dependency_requirements").pluck("requirements")
+  end
+
+  test "PyPI and SwiftPM prefer exact names and ignore ambiguous aliases" do
+    [
+      ["pypi", "Other.A", "Other_A", "Other_A[test]", "other-a[test]"],
+      ["swiftpm", "github.com/org/Tool", "github.com/org/TOOL", "github.com/org/TOOL", "github.com/org/tool"]
+    ].each do |ecosystem, name, other, exact, ambiguous|
+      registry = Registry.create!(name: "#{ecosystem}.org", url: "https://#{ecosystem}.org", ecosystem: ecosystem)
+      target = registry.packages.create!(name: name, ecosystem: ecosystem)
+      source = registry.packages.create!(name: "client", ecosystem: ecosystem, latest_release_number: "1.0")
+      release = source.versions.create!(number: "1.0", latest: true)
+      release.dependencies.create!(package_name: name, package_id: target.id, ecosystem: ecosystem, requirements: "==1")
+      release.dependencies.create!(package_name: exact, ecosystem: ecosystem, requirements: "==2")
+      release.dependencies.create!(package_name: ambiguous, ecosystem: ecosystem, requirements: "==3")
+      path = dependent_packages_api_v1_registry_package_path(registry_id: registry.name, id: name, include_requirements: true)
+
+      get path
+      assert_response :success
+      assert_equal %w[==1 ==2 ==3], response.parsed_body.first.fetch("dependency_requirements").pluck("requirements")
+      registry.packages.create!(name: other, ecosystem: ecosystem)
+      get path
+      assert_response :success
+      assert_equal ["==1"], response.parsed_body.first.fetch("dependency_requirements").pluck("requirements")
+    end
+  end
+
+  test "full ClickHouse pages resolve cross-registry CocoaPods subspecs and handle a missing latest release" do
+    registry = Registry.create!(name: "cocoapods.org", url: "https://cocoapods.org", ecosystem: "cocoapods")
+    @target = registry.packages.create!(name: "Pod", ecosystem: "cocoapods")
+    source = registry.packages.create!(name: "client", ecosystem: "cocoapods", latest_release_number: "1.0")
+    blank = registry.packages.create!(name: "blank", ecosystem: "cocoapods")
+    release = source.versions.create!(number: "1.0", latest: true)
+    attrs = {package_name: "Pod/Core", package_id: @a.id, ecosystem: "cocoapods"}
+    dep = release.dependencies.create!(**attrs, requirements: "~> 1")
+    counts
+    query("ORDER BY source", limit: 2, offset: 0).to_return(body: {data: [{source: source.id}, {source: blank.id}]}.to_json)
+    path = dependent_packages_api_v1_registry_package_path(registry_id: registry.name, id: @target.name,
+      clickhouse: true, per_page: 2, include_requirements: true)
+    previous = ENV["SHARED_PACKAGE_TAGS"]
+    ENV["SHARED_PACKAGE_TAGS"] = "true"
+    get path
+    assert_response :success
+    assert_equal "clickhouse", response.headers["X-Source"]
+    assert_equal ["~> 1"], response.parsed_body.first.fetch("dependency_requirements").pluck("requirements")
+    assert_empty response.parsed_body.last.fetch("dependency_requirements")
+    etag = response.headers.fetch("ETag")
+    dep.update!(requirements: "~> 2")
+    get path, headers: {"If-None-Match" => etag}
+    assert_response :success
+    assert_equal ["~> 2"], response.parsed_body.first.fetch("dependency_requirements").pluck("requirements")
+  ensure
+    ENV["SHARED_PACKAGE_TAGS"] = previous
+  end
+
   test "repository reads require opt-in and fall back when the dictionary is unavailable" do
     ENV["CLICKHOUSE_DEPENDENTS_REGISTRIES"] = "*"
     args = @params.merge(sort: "stargazers_count")

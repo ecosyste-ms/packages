@@ -15,3 +15,4 @@ json.related_packages_url "#{base}/related_packages"
 json.codemeta_url "#{base}/codemeta"
 
 package_maintainers(json, package)
+json.dependency_requirements @dependency_requirements.fetch(package.id, []) if @dependency_requirements

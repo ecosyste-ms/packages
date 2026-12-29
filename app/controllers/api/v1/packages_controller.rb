@@ -222,7 +222,7 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
     if (page = clickhouse_dependent_page)
       @pagy, ids = page
       @packages = dependent_records(ids, scope: package_list_scope)
-      return render_package_list(etag: [@package, @pagy.count, *@packages])
+      return render_dependent_packages(etag: [@package, @pagy.count, *@packages])
     end
 
     # Keep deep offsets away from PostgreSQL, including on ClickHouse failure.
@@ -234,7 +234,7 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
       page_ids ||= []
       @packages = dependent_records(page_ids, scope: package_list_scope)
       response.headers['X-Source'] = 'top_dependent_packages'
-      return render_package_list([cached, *@packages])
+      return render_dependent_packages([cached, *@packages])
     end
 
     if params[:latest] == 'false'
@@ -253,7 +253,15 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
     end
 
     @pagy, @packages = pagy_countless(package_list_scope(scope))
-    render_package_list
+    render_dependent_packages
+  end
+
+  def render_dependent_packages(records = @packages, etag: nil)
+    if params[:include_requirements] == "true"
+      @dependency_requirements = DependentPackageRequirements.new(@package).for_page(@packages, kind: params[:kind])
+      etag = [etag || records, :dependency_requirements, @dependency_requirements.to_json]
+    end
+    render_package_list(records, etag: etag)
   end
 
   def dependent_package_kinds

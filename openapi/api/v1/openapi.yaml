@@ -1475,6 +1475,15 @@ paths:
         - packages
       parameters:
         - $ref: '#/components/parameters/Compact'
+        - name: include_requirements
+          in: query
+          description: >-
+            Include the declarations for this dependency in each package's latest release.
+            The kind filter applies to these declarations too. With latest=false, historical
+            dependents can have an empty array if the latest release no longer depends on this package.
+          schema:
+            type: boolean
+            default: false
         - in: path
           name: registryName
           schema:
@@ -2280,6 +2289,22 @@ components:
         unlisted:
           type: integer
           description: Names in Packages absent from the index. Only complete scans include this count, which can change during concurrent imports.
+    DependencyRequirements:
+      type: array
+      description: Returned by dependent_packages when include_requirements=true.
+      items:
+        type: object
+        required: [requirements, kind, optional]
+        properties:
+          requirements:
+            type: string
+            nullable: true
+          kind:
+            type: string
+            nullable: true
+          optional:
+            type: boolean
+            nullable: true
     CompactPackage:
       type: object
       additionalProperties: false
@@ -2304,6 +2329,8 @@ components:
         - purl
         - package_url
       properties:
+        dependency_requirements:
+          $ref: '#/components/schemas/DependencyRequirements'
         updated_at:
           type: string
           format: date-time
@@ -2423,6 +2450,8 @@ components:
         - issue_metadata
       type: object
       properties:
+        dependency_requirements:
+          $ref: '#/components/schemas/DependencyRequirements'
         id:
           type: integer
         name:
