@@ -1475,6 +1475,15 @@ paths:
         - packages
       parameters:
         - $ref: '#/components/parameters/Compact'
+        - name: include_requirements
+          in: query
+          description: >-
+            Include the declarations for this dependency in each package's latest release.
+            The kind filter applies to these declarations too. With latest=false, historical
+            dependents can have an empty array if the latest release no longer depends on this package.
+          schema:
+            type: boolean
+            default: false
         - in: path
           name: registryName
           schema:
@@ -1560,9 +1569,28 @@ paths:
               schema:
                 type: array
                 items:
-                  oneOf:
-                    - $ref: '#/components/schemas/Package'
-                    - $ref: '#/components/schemas/CompactPackage'
+                  allOf:
+                    - oneOf:
+                        - $ref: '#/components/schemas/Package'
+                        - $ref: '#/components/schemas/CompactPackage'
+                    - type: object
+                      properties:
+                        dependency_requirements:
+                          type: array
+                          description: Present only when include_requirements=true.
+                          items:
+                            type: object
+                            required: [requirements, kind, optional]
+                            properties:
+                              requirements:
+                                type: string
+                                nullable: true
+                              kind:
+                                type: string
+                                nullable: true
+                              optional:
+                                type: boolean
+                                nullable: true
   /registries/{registryName}/packages/{packageName}/codemeta:
     get:
       summary: get CodeMeta metadata for a package
