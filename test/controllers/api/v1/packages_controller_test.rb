@@ -466,6 +466,10 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_equal [packages.first.id], Oj.load(@response.body).pluck('id')
 
+    get lookup_api_v1_packages_path, params: { purl: packages.first.purl, compact: true }
+    assert_response :success
+    assert_equal ['pkg:rpm/fedora/curl?arch=x86_64&distro=fedora-44'], response.parsed_body.pluck('purl')
+
     post bulk_lookup_api_v1_packages_path, params: { purls: ['pkg:rpm/fedora/curl'] }
     assert_response :success
     assert_equal packages.first(2).map(&:id).sort, Oj.load(@response.body).pluck('id').sort
