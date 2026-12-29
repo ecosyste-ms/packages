@@ -1,5 +1,6 @@
 module Ecosystem
   class Maven < Base
+    class ListingUnavailable < StandardError; end
 
     def purl_params(package, version = nil)
       group_id, artifact_id = *package.name.split(':', 2)
@@ -19,6 +20,21 @@ module Ecosystem
     def check_status_url(package)
       group_id, artifact_id = *package.name.split(':', 2)
       "#{@registry_url}/#{group_id.gsub(".", "/")}/#{artifact_id}/maven-metadata.xml"
+    end
+
+    def check_status(package)
+      status = super
+      return status unless status == 'removed' && is_maven_central?
+
+      group, artifact = package.name.split(':', 2)
+      versions = central_directory_versions(directory_listing_url(group, artifact))
+      return 'removed' if versions.nil?
+      return false if versions.empty?
+
+      nil
+    rescue Faraday::Error, ListingUnavailable => error
+      Rails.logger.warn("Could not confirm Maven status for #{package.name}: #{error.message}")
+      false
     end
 
     # Maven artifact handlers map packaging to the published file extension.
@@ -79,8 +95,7 @@ module Ecosystem
       end.compact
     end
 
-    # Multi-module releases publish many artifacts at once and the recent feed
-    # only catches some, so list the namespace to queue the siblings we lack.
+    # A multi-module release may introduce new sibling artifacts.
     def sync_subpackages_async(package)
       namespace = package.namespace
       return if namespace.blank? || !is_maven_central?
@@ -96,55 +111,59 @@ module Ecosystem
       Rails.logger.error("Error syncing namespace siblings for #{package.name}: #{e.class} #{e.message}")
     end
 
+    def sync_recent_packages_incrementally?
+      is_maven_central?
+    end
+
+    def sync_recently_updated_packages_async(period: 15.minutes)
+      MavenMirrorPoll.new(@registry).enqueue(period)
+    end
+
     def recently_updated_package_names
-      if is_maven_central?
-        # maven.libraries.io/mavenCentral/recent stopped updating on 2026-09-24
-        # (recently_updated_package_names_from_sonatype + recently_updated_package_names_from_libraries_io).uniq
-        recently_updated_package_names_from_sonatype.uniq
-      elsif supports_archetype_catalog?
-        recently_updated_package_names_from_archetype_catalog
-      else
-        []
+      return [] if is_maven_central? || !supports_archetype_catalog?
+      recently_updated_package_names_from_archetype_catalog
+    end
+
+    def check_mirror_versions(package)
+      group, artifact = package.name.split(':', 2)
+      return if group.blank? || artifact.blank?
+
+      base = "#{MAVEN_CENTRAL_GCS_MIRROR}/#{group.tr('.', '/')}/#{artifact}"
+      key = "maven-mirror/#{package.id}/#{package.versions_count}/#{package.versions_updated_at&.to_i}"
+      etag = Rails.cache.read(key)
+      response = request("#{base}/maven-metadata.xml", headers: etag ? { 'If-None-Match' => etag } : {})
+      return if response.status == 304
+
+      numbers = mirror_metadata_versions(response)
+      metadata_etag = response.headers['etag'] if numbers.any?
+      if numbers.empty?
+        numbers = central_directory_versions("#{base}/index.html")
+        return if numbers.blank?
+      end
+
+      if (numbers - package.versions.pluck(:number)).empty?
+        Rails.cache.write(key, metadata_etag, expires_in: 10.days) if metadata_etag.present?
+        return
+      end
+
+      retry_key = "maven-mirror/missing/#{package.id}"
+      # A partial import shrinks the local gap without changing the mirror.
+      fingerprint = Digest::SHA256.hexdigest(numbers.uniq.sort.to_json)
+      return if Rails.cache.read(retry_key) == fingerprint
+
+      if SyncPackageWorker.perform_async(@registry.id, package.name, true)
+        Rails.cache.write(retry_key, fingerprint, expires_in: 1.day)
       end
     end
 
-    def recently_updated_package_names_from_sonatype
-      return [] unless is_maven_central?
-      
-      url = "https://central.sonatype.com/api/internal/browse/components?repository=maven-central"
-      connection = Faraday.new(url, headers: { "User-Agent" => "packages.ecosyste.ms", "Content-Type" => "application/json" }) do |builder|
-        builder.use Faraday::FollowRedirects::Middleware
-        builder.request :retry, { max: 5, interval: 0.05, interval_randomness: 0.5, backoff_factor: 2 }
-        builder.request :instrumentation
-        builder.adapter Faraday.default_adapter, accept_encoding: "gzip"
-      end
+    def mirror_metadata_versions(response)
+      return [] if [404, 410].include?(response.status)
+      raise "Maven mirror returned HTTP #{response.status}" unless response.success?
 
-      names = []
-      # The API caps size at 20, so page to see more than one release burst.
-      SONATYPE_RECENT_PAGES.times do |page|
-        response = connection.post do |req|
-          req.body = {
-            size: 20,
-            page: page,
-            sortField: "publishedDate",
-            sortDirection: "desc"
-          }.to_json
-        end
-
-        components = JSON.parse(response.body)["components"]
-        break if components.blank?
-        names.concat(components.map { |c| c["id"].gsub('pkg:maven/', '').gsub('/', ':') })
-      end
-      names
-    rescue => e
-      Rails.logger.error("Error fetching recently updated from Sonatype: #{e}")
-      Array(names)
-    end
-
-    def recently_updated_package_names_from_libraries_io
-      return [] unless is_maven_central?
-      
-      get_json("https://maven.libraries.io/mavenCentral/recent").sort_by{|h| Time.at(h['lastModified']/1000)}.reverse.map{|h| h["name"]}.uniq.first(20) rescue []
+      xml = Nokogiri::XML(response.body) { |config| config.strict.nonet }
+      xml.css('versioning versions version').map(&:text).select { |v| valid_version?(v) && !v.end_with?('-SNAPSHOT') }
+    rescue Nokogiri::XML::SyntaxError
+      []
     end
 
     def recently_updated_package_names_from_archetype_catalog
@@ -232,12 +251,25 @@ module Ecosystem
       nil
     end
 
+    def central_directory_versions(url)
+      response = request(url)
+      return nil if [404, 410].include?(response.status)
+      raise ListingUnavailable, "Maven listing returned HTTP #{response.status}" unless response.success?
+
+      versions_from_listing(Nokogiri::HTML(response.body))
+    end
+
     def fetch_versions_from_html_directory(group_id, artifact_id)
       directory_url = directory_listing_url(group_id, artifact_id)
       Rails.logger.info "Fetching versions from HTML directory: #{directory_url}"
-      html = get_html(directory_url)
+      versions_from_listing(get_html(directory_url))
+    rescue => e
+      Rails.logger.error "Failed to fetch versions from HTML directory for #{group_id}:#{artifact_id}: #{e.message}"
+      []
+    end
 
-      version_numbers = html.css("a").map do |a|
+    def versions_from_listing(html)
+      html.css("a").filter_map do |a|
         next if a.text == "../"
         next unless a.text.end_with?("/")
 
@@ -246,12 +278,7 @@ module Ecosystem
         next if !is_snapshot_repository? && version.ends_with?("-SNAPSHOT")
 
         version
-      end.compact
-
-      version_numbers
-    rescue => e
-      Rails.logger.error "Failed to fetch versions from HTML directory for #{group_id}:#{artifact_id}: #{e.message}"
-      []
+      end
     end
 
     def fetch_latest_available_pom(group_id, artifact_id, version_numbers)
@@ -739,8 +766,6 @@ module Ecosystem
     MAVEN_CENTRAL_GCS_MIRROR = "https://maven-central.storage-download.googleapis.com/maven2"
 
     MAVEN_CENTRAL_ORIGIN = "https://repo1.maven.org/maven2"
-
-    SONATYPE_RECENT_PAGES = 5
 
     def directory_listing_url(group_id, artifact_id)
       listing_url("#{group_id.gsub(".", "/")}/#{artifact_id}")

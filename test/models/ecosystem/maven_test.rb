@@ -86,35 +86,6 @@ class MavenTest < ActiveSupport::TestCase
     assert_equal all_package_names.last, 'am.ik.archetype:elm-spring-boot-blank-archetype'
   end
 
-  test 'recently_updated_package_names pages through the Sonatype feed' do
-    sonatype = "https://central.sonatype.com/api/internal/browse/components?repository=maven-central"
-    stub_request(:post, sonatype)
-      .with(body: { size: 20, page: 0, sortField: 'publishedDate', sortDirection: 'desc' }.to_json)
-      .to_return(status: 200, body: { components: [{ id: 'pkg:maven/com.bucket4j/bucket4j_jdk17-core' }, { id: 'pkg:maven/com.bucket4j/bucket4j_jdk17-jcache' }] }.to_json)
-    stub_request(:post, sonatype)
-      .with(body: { size: 20, page: 1, sortField: 'publishedDate', sortDirection: 'desc' }.to_json)
-      .to_return(status: 200, body: { components: [{ id: 'pkg:maven/net.serenity-bdd/serenity-core' }] }.to_json)
-    stub_request(:post, sonatype)
-      .with(body: { size: 20, page: 2, sortField: 'publishedDate', sortDirection: 'desc' }.to_json)
-      .to_return(status: 200, body: { components: [] }.to_json)
-
-    assert_equal ['com.bucket4j:bucket4j_jdk17-core', 'com.bucket4j:bucket4j_jdk17-jcache', 'net.serenity-bdd:serenity-core'], @ecosystem.recently_updated_package_names
-    assert_not_requested :post, sonatype, body: { size: 20, page: 3, sortField: 'publishedDate', sortDirection: 'desc' }.to_json
-    assert_not_requested :get, "https://maven.libraries.io/mavenCentral/recent"
-  end
-
-  test 'recently_updated_package_names keeps earlier Sonatype pages when a later one fails' do
-    sonatype = "https://central.sonatype.com/api/internal/browse/components?repository=maven-central"
-    stub_request(:post, sonatype)
-      .with(body: { size: 20, page: 0, sortField: 'publishedDate', sortDirection: 'desc' }.to_json)
-      .to_return(status: 200, body: { components: [{ id: 'pkg:maven/com.bucket4j/bucket4j_jdk17-core' }] }.to_json)
-    stub_request(:post, sonatype)
-      .with(body: { size: 20, page: 1, sortField: 'publishedDate', sortDirection: 'desc' }.to_json)
-      .to_return(status: 200, body: 'not json')
-
-    assert_equal ['com.bucket4j:bucket4j_jdk17-core'], @ecosystem.recently_updated_package_names
-  end
-
   test 'package_metadata' do
     stub_request(:get, "https://repo1.maven.org/maven2/dev/zio/zio-aws-autoscaling_3/maven-metadata.xml")
       .to_return({ status: 200, body: file_fixture('maven/maven-metadata.xml') })

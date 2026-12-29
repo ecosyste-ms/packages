@@ -1279,13 +1279,13 @@ class Package < ApplicationRecord
     changes.each do |ecosystem, revisions|
       Registry.where('lower(ecosystem) = ?', ecosystem).each do |registry|
         revisions.keys.each_slice(500) do |names|
-          enqueue_advisory_updates(registry.packages.where(name: names).select(:id, :name).to_a, revisions)
+          enqueue_advisory_updates(registry.packages.where(name: names).select(:id, :name).to_a, revisions, registry)
         end
       end
     end
   end
 
-  def self.enqueue_advisory_updates(packages, revisions)
+  def self.enqueue_advisory_updates(packages, revisions, registry)
     return if packages.empty?
 
     seen = Rails.cache.read_multi(*packages.map(&:advisory_refresh_key))
@@ -1294,6 +1294,9 @@ class Package < ApplicationRecord
       next if (revisions.fetch(package.name) - stored).empty?
 
       package.update_advisories_async
+      if registry.ecosystem.casecmp?('maven') && registry.ecosystem_instance.sync_recent_packages_incrementally?
+        MavenMirrorWorker.perform_async(registry.id, package.id)
+      end
     end
   end
 
