@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_23_141000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_29_220342) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "pg_stat_statements"
@@ -133,6 +133,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_141000) do
     t.string "latest_published_release_number"
     t.bigint "repository_id"
     t.bigint "clickhouse_upstream_repository_id"
+    t.datetime "last_status_checked_at"
     t.index "(((rankings ->> 'average'::text))::double precision)", name: "index_packages_on_rankings_average"
     t.index "(((repo_metadata ->> 'stargazers_count'::text))::integer) DESC NULLS LAST", name: "index_packages_on_stargazers_desc", where: "(length((repo_metadata)::text) > 2)"
     t.index "lower((metadata ->> 'upstream_repository_url'::text))", name: "index_packages_on_lower_upstream_repository_url", where: "((metadata ->> 'upstream_repository_url'::text) IS NOT NULL)"

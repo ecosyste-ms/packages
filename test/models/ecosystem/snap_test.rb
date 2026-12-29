@@ -355,14 +355,16 @@ class SnapTest < ActiveSupport::TestCase
       .to_return(status: 200, body: file_fixture('snap/info_gimp.json'))
     @registry.sync_package('gimp', force: true)
     package = @registry.packages.find_by!(name: 'gimp')
-    package.update_columns(last_synced_at: 2.days.ago)
+    package.update_columns(last_synced_at: 2.days.ago, last_status_checked_at: nil)
+    synced_at = package.reload.last_synced_at
 
     stub_request(:get, %r{\Ahttps://api\.snapcraft\.io/v2/snaps/info/gimp})
       .to_return(status: 404, body: '{"error-list":[{"code":"resource-not-found","message":"No snap named"}]}')
     Registry.find(@registry.id).sync_package('gimp', force: true)
 
     assert_equal 'removed', package.reload.status
-    assert_operator package.last_synced_at, :>, 1.minute.ago
+    assert_equal synced_at, package.last_synced_at
+    assert_operator package.last_status_checked_at, :>, 1.minute.ago
   end
 
   test 'sync_package restores versions when a removed snap is served again' do

@@ -252,7 +252,11 @@ class Package < ApplicationRecord
 
   def self.check_statuses_async
     return if Sidekiq::Queue.new('default').size > 20_000
-    Package.frequently_synced.active.where.not(registries: { ecosystem: 'rpm' }).where('last_synced_at < ?', 5.weeks.ago).limit(1000).select('packages.id, packages.registry_id').each(&:check_status_async)
+    cutoff = 5.weeks.ago
+    Package.frequently_synced.active.where.not(registries: { ecosystem: 'rpm' })
+      .where('packages.last_synced_at < ?', cutoff)
+      .where('packages.last_status_checked_at IS NULL OR packages.last_status_checked_at < ?', cutoff)
+      .limit(1000).select('packages.id, packages.registry_id').each(&:check_status_async)
   end
 
   def self.sync_download_counts_async
@@ -570,6 +574,8 @@ class Package < ApplicationRecord
     return if registry.deno_archive?
 
     result = registry.sync_package(name)
+    return if result.nil? # The registry deferred the sync until the cooldown expires.
+
     if result
       update_dependent_repos_count_async
     else
@@ -692,9 +698,9 @@ class Package < ApplicationRecord
 
     result = registry.ecosystem_instance.check_status(self)
     if result == false
-      update_columns(last_synced_at: Time.now)
+      update_columns(last_status_checked_at: Time.current)
     else
-      update(status: result || 'active', last_synced_at: Time.now)
+      update(status: result || 'active', last_status_checked_at: Time.current)
     end
   end
 
