@@ -18,7 +18,7 @@ class Api::V1::KeywordsController < Api::V1::ApplicationController
       @related_keywords = Rails.cache.fetch(["related_keywords", "api", @keyword], expires_in: 1.day) do
         Package.related_keywords(@keyword)
       end
-      @pagy, @packages = pagy_countless(scope)
+      @pagy, @packages = pagy_countless(scope.order(:id))
     end
     if params[:compact] == "true"
       fresh_when(etag: [:compact, @keyword, @pagy.count, @packages, @related_keywords], public: true)
