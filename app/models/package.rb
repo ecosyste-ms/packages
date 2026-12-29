@@ -579,7 +579,7 @@ class Package < ApplicationRecord
     if result
       update_dependent_repos_count_async
     else
-      check_status
+      check_status(after_failed_sync: true)
     end
   end
 
@@ -693,15 +693,17 @@ class Package < ApplicationRecord
     Dependency.where(package_id: id).update_all(package_id: nil)
   end
 
-  def check_status
+  def check_status(after_failed_sync: false)
     return registry.sync_package(name, force: true) if registry.syncs_package_status?
 
     result = registry.ecosystem_instance.check_status(self)
-    if result == false
-      update_columns(last_status_checked_at: Time.current)
-    else
-      update(status: result || 'active', last_status_checked_at: Time.current)
-    end
+    timestamps = { last_status_checked_at: Time.current }
+    next_status = result == false ? self[:status] : (result || 'active')
+    # Give failed imports the usual retry interval while the package remains in the active queue.
+    timestamps[:last_synced_at] = timestamps[:last_status_checked_at] if after_failed_sync && next_status == 'active'
+    return update_columns(timestamps) if result == false
+
+    update(timestamps.merge(status: next_status))
   end
 
   def check_status_async

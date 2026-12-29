@@ -59,7 +59,7 @@ module Ecosystem
     end
 
     def handle_missing_package(name)
-      @registry.packages.find_by(name: name)&.check_status
+      @registry.packages.find_by(name: name)&.check_status(after_failed_sync: true)
       false
     end
 

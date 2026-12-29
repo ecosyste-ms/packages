@@ -63,7 +63,7 @@ module Ecosystem
       ActiveRecord.after_all_transactions_commit(&block)
     end
 
-    # The status is written under the index lock, so Package#check_status only updates last_synced_at.
+    # Write status under the index lock and leave timestamp updates to Package.
     def check_status(package)
       data = fetch_package_metadata(package.name)
       with_index_lock { package.reload.update(status: data ? "active" : "removed") }
@@ -71,7 +71,7 @@ module Ecosystem
     end
 
     def handle_missing_package(name)
-      @registry.packages.find_by(name: name)&.check_status
+      @registry.packages.find_by(name: name)&.check_status(after_failed_sync: true)
       false
     end
 

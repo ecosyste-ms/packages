@@ -118,7 +118,7 @@ module Ecosystem
     end
 
     def handle_missing_package(name)
-      @registry.packages.find_by(name: name)&.check_status if fetch_package_metadata(name).nil?
+      @registry.packages.find_by(name: name)&.check_status(after_failed_sync: true) if fetch_package_metadata(name).nil?
       false
     end
 

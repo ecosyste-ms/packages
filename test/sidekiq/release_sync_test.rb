@@ -117,6 +117,25 @@ class ReleaseSyncTest < ActionDispatch::IntegrationTest
     assert_latest_release '1.5.1', @published_at
   end
 
+  test 'an unsuccessful release import backs off when the crate still exists' do
+    @package.update!(last_synced_at: 6.weeks.ago)
+    stub_request(:get, 'https://crates.io/api/v1/crates/lazy_static/versions?per_page=100&sort=date')
+      .to_return(body: { versions: [] }.to_json)
+
+    SyncPackageByIdWorker.new.perform(@registry.id, @package.id)
+
+    assert_nil @package.reload.status
+    assert_equal ['1.5.0'], @package.versions.pluck(:number)
+    assert_operator @package.last_status_checked_at, :>, 1.minute.ago
+    refute Package.active.outdated.exists?(@package.id)
+    @package.sync_async
+    assert_empty SyncPackageByIdWorker.jobs
+    travel 25.hours do
+      @package.sync_async
+      assert_equal [@registry.id, @package.id], SyncPackageByIdWorker.jobs.sole['args']
+    end
+  end
+
   test 'a deferred sync by id keeps the original deadline without checking status' do
     deadline = @package.next_sync_at
     SyncPackageByIdWorker.new.perform(@registry.id, @package.id)
