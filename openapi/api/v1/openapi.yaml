@@ -633,6 +633,8 @@ paths:
       operationId: bulkLookupPackages
       tags:
         - packages
+      parameters:
+        - $ref: '#/components/parameters/Compact'
       requestBody:
         required: true
         content:
@@ -640,6 +642,10 @@ paths:
             schema:
               type: object
               properties:
+                compact:
+                  type: boolean
+                  default: false
+                  description: Set to true to return CompactPackage records. The query parameter takes precedence.
                 repository_urls:
                   type: array
                   description: array of repository URLs to lookup
@@ -667,7 +673,9 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/PackageWithRegistry'
+                  oneOf:
+                    - $ref: '#/components/schemas/PackageWithRegistry'
+                    - $ref: '#/components/schemas/CompactPackage'
         400:
           description: Bad Request - too many PURLs provided
           content:

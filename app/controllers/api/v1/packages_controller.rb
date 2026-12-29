@@ -163,6 +163,7 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
   end
 
   def bulk_lookup
+    params[:compact] = "true" if params[:compact] == true
     if params[:purls].present? && Array(params[:purls]).length > 100
       render json: { error: "Maximum 100 PURLs allowed per request" }, status: :bad_request and return
     end
@@ -183,8 +184,10 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
       @packages = @packages.where(registry_id: Registry.for_ecosystem_lookup(params[:ecosystem]).select(:id)) if params[:ecosystem].present?
       @packages = @packages.limit(1000)
     end
-    @packages = @packages.includes(:registry, {maintainers: :registry})
+    @packages = package_list_scope(@packages)
     @packages = @packages.where(ecosystem: params[:ecosystem]) if params[:ecosystem].present?
+    return render :compact if params[:compact] == "true"
+
     PackageResponseTags.new(@packages).load if ENV["SHARED_PACKAGE_TAGS"] == "true"
   end
 
