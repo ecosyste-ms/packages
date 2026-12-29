@@ -163,6 +163,7 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
   end
 
   def bulk_lookup
+    params[:compact] = "true" if params[:compact] == true
     if params[:purls].present? && Array(params[:purls]).length > 100
       render json: { error: "Maximum 100 PURLs allowed per request" }, status: :bad_request and return
     end

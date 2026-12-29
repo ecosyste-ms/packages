@@ -945,6 +945,27 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test 'bulk lookup accepts a JSON compact boolean and gives the query parameter precedence' do
+    input = {purls: [@package.purl]}
+    post bulk_lookup_api_v1_packages_path(compact: true), params: input, as: :json
+    assert_response :success
+    expected = response.parsed_body
+
+    assert_no_queries_match(/FROM "(maintainerships|maintainers)"/) do
+      post bulk_lookup_api_v1_packages_path, params: input.merge(compact: true), as: :json
+    end
+    assert_response :success
+    assert_equal expected, response.parsed_body
+
+    post bulk_lookup_api_v1_packages_path, params: input.merge(compact: false), as: :json
+    assert_response :success
+    assert response.parsed_body.first.key?('maintainers')
+
+    post bulk_lookup_api_v1_packages_path(compact: false), params: input.merge(compact: true), as: :json
+    assert_response :success
+    assert response.parsed_body.first.key?('maintainers')
+  end
+
   test 'bulk_lookup by purls' do
     post bulk_lookup_api_v1_packages_path, params: { purls: ['pkg:cargo/rand'] }
     assert_response :success
