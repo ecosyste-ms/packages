@@ -23,14 +23,27 @@ module TimestampedChanges
       entry = [time.utc.iso8601(9), name]
       entry if (entry <=> cursor).positive?
     end.sort
-    budget = @registry.sync_budget(period)
-    changes = changes.first(budget) if budget
     return if changes.empty?
 
     @registry.with_lock do
       next unless @registry.metadata.to_h[key] == cursor
-      @registry.enqueue_recent_packages(changes.map(&:last), period: period)
+      budget = @registry.sync_budget(period)
+      changes = changes.first(budget) if budget
+      next if changes.empty?
+      enqueue_changes(changes)
       @registry.merge_metadata_key(key, changes.last)
+    end
+  end
+
+  def enqueue_changes(changes)
+    recent = @registry.packages.where(name: changes.map(&:last))
+      .where('last_synced_at > ?', 10.minutes.ago).pluck(:name, :last_synced_at).to_h
+    changes.each_slice(1_000) do |batch|
+      jobs = batch.map { |timestamp, name| [@registry.id, name, true, timestamp] }
+      times = batch.map do |_, name|
+        recent[name] ? (recent[name] + 10.minutes).to_f : Time.current.to_f
+      end
+      SyncPackageWorker.perform_bulk(jobs, at: times)
     end
   end
 end

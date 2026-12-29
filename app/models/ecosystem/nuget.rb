@@ -6,7 +6,7 @@ module Ecosystem
 
     def recent_changes_since(since)
       pages = get("https://api.nuget.org/v3/catalog0/index.json").fetch("items")
-      pages.reverse_each.take_while { |page| Time.iso8601(page.fetch("commitTimeStamp")) >= since }.flat_map do |page|
+      pages.select { |page| Time.iso8601(page.fetch("commitTimeStamp")) >= since }.flat_map do |page|
         catalog = get(page.fetch("@id"))
         through = Time.iso8601(page.fetch("commitTimeStamp"))
         raise 'Stale NuGet catalog page' if Time.iso8601(catalog.fetch("commitTimeStamp")) < through

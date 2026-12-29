@@ -7,8 +7,13 @@ module Ecosystem
     def recent_changes_since(since)
       changes = []
       page = 1
+      previous_total = nil
       loop do
         data = get("#{@registry_url}/api/v1/crates?sort=recent-updates&per_page=100&page=#{page}")
+        total = data.fetch("meta").fetch("total")
+        # A deletion can move the first unread crate onto the previous page.
+        raise 'Cargo result count fell during pagination' if previous_total && total < previous_total
+        previous_total = total
         crates = data.fetch("crates")
         break if crates.empty?
         crates.each do |crate|

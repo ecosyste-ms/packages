@@ -112,7 +112,7 @@ class ReleaseSyncTest < ActionDispatch::IntegrationTest
 
       assert_equal 1, SyncPackageWorker.jobs.size
       job = SyncPackageWorker.jobs.first
-      assert_equal [@registry.id, @package.name, true], job['args']
+      assert_equal [@registry.id, @package.name, true, 1.minute.ago.utc.iso8601(9)], job['args']
       assert_in_delta 5.minutes.from_now.to_f, job['at'], 1
 
       stub_crates(1, [])
@@ -125,10 +125,43 @@ class ReleaseSyncTest < ActionDispatch::IntegrationTest
     end
   end
 
-  def stub_crates(page, names, updated_at: 1.minute.ago, more: false)
+  def stub_crates(page, names, updated_at: 1.minute.ago, more: false, total: 101)
     crates = names.map { |name| { name: name, updated_at: updated_at.iso8601(6) } }
     stub_request(:get, "https://crates.io/api/v1/crates?sort=recent-updates&per_page=100&page=#{page}")
-      .to_return(body: { crates: crates, meta: { next_page: more ? "?page=#{page + 1}" : nil } }.to_json)
+      .to_return(body: { crates: crates, meta: { total: total, next_page: more ? "?page=#{page + 1}" : nil } }.to_json)
+  end
+
+  test 'Cargo keeps the cursor when a deletion shifts a page boundary' do
+    stub_crates(1, %w[first], updated_at: 5.minutes.ago)
+    @registry.sync_recently_updated_packages_async
+    cursor = @registry.reload.metadata.fetch('cargo_changes_cursor')
+    stub_crates(1, %w[second], more: true)
+    stub_crates(2, [], total: 100)
+    assert_raises(RuntimeError) { @registry.sync_recently_updated_packages_async }
+    assert_equal cursor, @registry.reload.metadata.fetch('cargo_changes_cursor')
+  end
+
+  test 'two Cargo releases keep distinct job locks while a duplicate poll queues nothing' do
+    [5.minutes.ago, 1.minute.ago].each do |time|
+      stub_crates(1, %w[lazy_static], updated_at: time)
+      2.times { @registry.sync_recently_updated_packages_async }
+    end
+    jobs = SyncPackageWorker.jobs
+    assert_equal 2, jobs.size
+    assert_equal 2, jobs.pluck('args').uniq.size
+  end
+
+  test 'a reduced rate limit during discovery leaves the next name for the next poll' do
+    @registry.update!(rate_limit: 1)
+    time = 1.second.ago
+    @registry.ecosystem_instance.define_singleton_method(:recent_changes_since) do |_since|
+      Registry.find(@registry.id).update!(rate_limit: 0.5)
+      [[time, 'first'], [time, 'second']]
+    end
+    @registry.sync_recently_updated_packages_async(period: 2.seconds)
+    assert_equal ['first'], SyncPackageWorker.jobs.map { |job| job['args'][1] }
+    @registry.sync_recently_updated_packages_async(period: 2.seconds)
+    assert_equal %w[first second], SyncPackageWorker.jobs.map { |job| job['args'][1] }
   end
 
   test 'Cargo retries a failed second page even after a missed polling interval' do
@@ -157,13 +190,14 @@ class ReleaseSyncTest < ActionDispatch::IntegrationTest
       stub_request(:get, url).to_return(body: { commitTimeStamp: time, items: items }.to_json)
       { '@id' => url, commitTimeStamp: time }
     end
+    pages << { '@id' => "#{base}/old.json", commitTimeStamp: 1.hour.ago.iso8601 }
     stub_request(:get, "#{base}/index.json").to_return(body: { items: pages }.to_json)
 
     registry.sync_recently_updated_packages_async(period: 3.seconds)
     assert_equal %w[sequrus lib2 lib3], SyncPackageWorker.jobs.map { |job| job['args'][1] }
     travel 30.minutes do
       2.times { registry.sync_recently_updated_packages_async(period: 3.seconds) }
-      assert_equal %w[sequrus lib2 lib3 zed].map { |name| [registry.id, name, true] }, SyncPackageWorker.jobs.map { |job| job['args'] }
+      assert_equal %w[sequrus lib2 lib3 zed].map { |name| [registry.id, name, true] }, SyncPackageWorker.jobs.map { |job| job['args'].first(3) }
     end
   end
 
