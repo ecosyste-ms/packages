@@ -55,6 +55,8 @@ class ClickhouseDependentReadsTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_equal "clickhouse", response.headers["X-Source"]
     assert_equal original, response.parsed_body.map { |p| p.except("dependency_requirements") }
+    compact = YAML.load_file(Rails.root.join("openapi/api/v1/openapi.yaml")).dig("components", "schemas", "CompactPackage")
+    assert_empty response.parsed_body.first.keys - compact.fetch("properties").keys
     assert_equal [[">= 0.7"], ["^0.8", "0.9"]], response.parsed_body.map { |p| p.fetch("dependency_requirements").pluck("requirements") }
     assert_equal true, response.parsed_body.last["dependency_requirements"].first["optional"]
 
@@ -97,6 +99,58 @@ class ClickhouseDependentReadsTest < ActionDispatch::IntegrationTest
       sort: "downloads", compact: true, include_requirements: true)
     assert_equal "top_dependent_packages", response.headers["X-Source"]
     assert_equal ["<2"], response.parsed_body.first.fetch("dependency_requirements").pluck("requirements")
+  end
+
+  test "PyPI and SwiftPM prefer exact names and ignore ambiguous aliases" do
+    [
+      ["pypi", "Other.A", "Other_A", "Other_A[test]", "other-a[test]"],
+      ["swiftpm", "github.com/org/Tool", "github.com/org/TOOL", "github.com/org/TOOL", "github.com/org/tool"]
+    ].each do |ecosystem, name, other, exact, ambiguous|
+      registry = Registry.create!(name: "#{ecosystem}.org", url: "https://#{ecosystem}.org", ecosystem: ecosystem)
+      target = registry.packages.create!(name: name, ecosystem: ecosystem)
+      source = registry.packages.create!(name: "client", ecosystem: ecosystem, latest_release_number: "1.0")
+      release = source.versions.create!(number: "1.0", latest: true)
+      release.dependencies.create!(package_name: name, package_id: target.id, ecosystem: ecosystem, requirements: "==1")
+      release.dependencies.create!(package_name: exact, ecosystem: ecosystem, requirements: "==2")
+      release.dependencies.create!(package_name: ambiguous, ecosystem: ecosystem, requirements: "==3")
+      path = dependent_packages_api_v1_registry_package_path(registry_id: registry.name, id: name, include_requirements: true)
+
+      get path
+      assert_response :success
+      assert_equal %w[==1 ==2 ==3], response.parsed_body.first.fetch("dependency_requirements").pluck("requirements")
+      registry.packages.create!(name: other, ecosystem: ecosystem)
+      get path
+      assert_response :success
+      assert_equal ["==1"], response.parsed_body.first.fetch("dependency_requirements").pluck("requirements")
+    end
+  end
+
+  test "full ClickHouse pages resolve cross-registry CocoaPods subspecs and handle a missing latest release" do
+    registry = Registry.create!(name: "cocoapods.org", url: "https://cocoapods.org", ecosystem: "cocoapods")
+    @target = registry.packages.create!(name: "Pod", ecosystem: "cocoapods")
+    source = registry.packages.create!(name: "client", ecosystem: "cocoapods", latest_release_number: "1.0")
+    blank = registry.packages.create!(name: "blank", ecosystem: "cocoapods")
+    release = source.versions.create!(number: "1.0", latest: true)
+    attrs = {package_name: "Pod/Core", package_id: @a.id, ecosystem: "cocoapods"}
+    dep = release.dependencies.create!(**attrs, requirements: "~> 1")
+    counts
+    query("ORDER BY source", limit: 2, offset: 0).to_return(body: {data: [{source: source.id}, {source: blank.id}]}.to_json)
+    path = dependent_packages_api_v1_registry_package_path(registry_id: registry.name, id: @target.name,
+      clickhouse: true, per_page: 2, include_requirements: true)
+    previous = ENV["SHARED_PACKAGE_TAGS"]
+    ENV["SHARED_PACKAGE_TAGS"] = "true"
+    get path
+    assert_response :success
+    assert_equal "clickhouse", response.headers["X-Source"]
+    assert_equal ["~> 1"], response.parsed_body.first.fetch("dependency_requirements").pluck("requirements")
+    assert_empty response.parsed_body.last.fetch("dependency_requirements")
+    etag = response.headers.fetch("ETag")
+    dep.update!(requirements: "~> 2")
+    get path, headers: {"If-None-Match" => etag}
+    assert_response :success
+    assert_equal ["~> 2"], response.parsed_body.first.fetch("dependency_requirements").pluck("requirements")
+  ensure
+    ENV["SHARED_PACKAGE_TAGS"] = previous
   end
 
   test "repository reads require opt-in and fall back when the dictionary is unavailable" do
