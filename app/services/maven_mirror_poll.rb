@@ -1,3 +1,5 @@
+require 'sidekiq/api'
+
 class MavenMirrorPoll
   CURSOR_KEY = 'maven_mirror_poll'
 
@@ -6,6 +8,8 @@ class MavenMirrorPoll
   end
 
   def enqueue(period)
+    return 0 if %w[versions critical].any? { |queue| Sidekiq::Queue.new(queue).latency >= period.to_f }
+
     # Leave capacity for imports and other work on the same host.
     budget = @registry.sync_budget(period) || period.to_i
     return if budget.zero?

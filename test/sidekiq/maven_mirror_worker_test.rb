@@ -45,6 +45,71 @@ class MavenMirrorWorkerTest < ActiveSupport::TestCase
     assert_equal [[@registry.id, @package.name, true]], SyncPackageWorker.jobs.pluck('args')
   end
 
+  test 'a missing POM can retry after a day and a new release does not have to wait' do
+    stub_request(:get, @url).to_return(body: metadata('1.0', '2.0'))
+    worker = MavenMirrorWorker.new
+    worker.perform(@registry.id, @package.id)
+    assert_equal 1, SyncPackageWorker.jobs.size
+    SyncPackageWorker.clear
+    @package.versions.create!(number: '1.0')
+
+    travel 2.hours do
+      worker.perform(@registry.id, @package.id)
+      assert_empty SyncPackageWorker.jobs
+    end
+    travel 25.hours do
+      worker.perform(@registry.id, @package.id)
+      assert_equal 1, SyncPackageWorker.jobs.size
+      SyncPackageWorker.clear
+      stub_request(:get, @url).to_return(body: metadata('1.0', '2.0', '3.0'))
+      worker.perform(@registry.id, @package.id)
+      assert_equal 1, SyncPackageWorker.jobs.size
+    end
+  end
+
+  test 'a rejected enqueue leaves the same missing release eligible for retry' do
+    stub_request(:get, @url).to_return(body: metadata('1.0'))
+    SyncPackageWorker.expects(:perform_async).with(@registry.id, @package.name, true).twice.returns(nil, 'jid')
+    2.times { MavenMirrorWorker.new.perform(@registry.id, @package.id) }
+  end
+
+  test 'malformed and empty metadata cannot hide new directory entries behind a cached ETag' do
+    @package.versions.create!(number: '1.0')
+    stub_request(:get, @url).to_return({ body: '<metadata>', headers: { 'ETag' => 'bad' } },
+                                      { body: metadata('1-SNAPSHOT'), headers: { 'ETag' => 'empty' } })
+    listing = stub_request(:get, "#{@base}/index.html").to_return(
+      { body: '<a href="1.0/">1.0/</a>' }, { body: '<a href="2.0/">2.0/</a>' })
+    2.times { MavenMirrorWorker.new.perform(@registry.id, @package.id) }
+    assert_requested listing, times: 2
+    assert_not_requested(:get, @url) { |req| req.headers.key?('If-None-Match') }
+    assert_equal [[@registry.id, @package.name, true]], SyncPackageWorker.jobs.pluck('args')
+  end
+
+  test 'a mirror outage raises for retry without requesting the directory' do
+    stub_request(:get, @url).to_return(status: 503)
+    assert_raises(RuntimeError) { MavenMirrorWorker.new.perform(@registry.id, @package.id) }
+    assert_not_requested :get, "#{@base}/index.html"
+  end
+
+  test 'a backlog in either queue pauses the scan without moving either cursor' do
+    @registry.sync_recently_updated_packages_async
+    MavenMirrorWorker.clear
+    cursor = @registry.metadata.fetch('maven_mirror_poll')
+    next_package = @registry.packages.create!(name: 'org.example:next', ecosystem: 'maven', critical: true)
+    versions = stub(latency: 901)
+    critical = stub(latency: 901)
+    Sidekiq::Queue.stubs(:new).with('versions').returns(versions)
+    Sidekiq::Queue.stubs(:new).with('critical').returns(critical)
+    [versions, critical].each do |queue|
+      @registry.sync_recently_updated_packages_async
+      assert_empty MavenMirrorWorker.jobs
+      assert_equal cursor, @registry.reload.metadata.fetch('maven_mirror_poll')
+      queue.stubs(:latency).returns(0)
+    end
+    @registry.sync_recently_updated_packages_async
+    assert_equal [[@registry.id, next_package.id]], MavenMirrorWorker.jobs.pluck('args')
+  end
+
   test 'only a complete local version set allows a conditional request' do
     stub_request(:get, @url).to_return(body: metadata('1.0', '2.0-SNAPSHOT'), headers: { 'ETag' => '"one"' })
     @package.versions.create!(number: '1.0')

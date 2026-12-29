@@ -118,21 +118,36 @@ module Ecosystem
       response = request("#{base}/maven-metadata.xml", headers: etag ? { 'If-None-Match' => etag } : {})
       return if response.status == 304
 
-      numbers = if [404, 410].include?(response.status)
-                  fetch_versions_from_html_directory(group, artifact, directory_url: "#{base}/index.html")
-                elsif response.success?
-                  xml = Nokogiri::XML(response.body) { |config| config.strict.nonet }
-                  xml.css('versioning versions version').map(&:text).select { |v| valid_version?(v) && !v.end_with?('-SNAPSHOT') }
-                else
-                  raise "Maven mirror returned HTTP #{response.status}"
-                end
-      return if numbers.empty?
-
-      if (numbers - package.versions.pluck(:number)).any?
-        SyncPackageWorker.perform_async(@registry.id, package.name, true)
-      elsif response.success? && response.headers['etag'].present?
-        Rails.cache.write(key, response.headers['etag'], expires_in: 10.days)
+      numbers = mirror_metadata_versions(response)
+      metadata_etag = response.headers['etag'] if numbers.any?
+      if numbers.empty?
+        numbers = fetch_versions_from_html_directory(group, artifact, directory_url: "#{base}/index.html")
+        return if numbers.empty?
       end
+
+      if (numbers - package.versions.pluck(:number)).empty?
+        Rails.cache.write(key, metadata_etag, expires_in: 10.days) if metadata_etag.present?
+        return
+      end
+
+      retry_key = "maven-mirror/missing/#{package.id}"
+      # A partial import shrinks the local gap without changing the mirror.
+      fingerprint = Digest::SHA256.hexdigest(numbers.uniq.sort.to_json)
+      return if Rails.cache.read(retry_key) == fingerprint
+
+      if SyncPackageWorker.perform_async(@registry.id, package.name, true)
+        Rails.cache.write(retry_key, fingerprint, expires_in: 1.day)
+      end
+    end
+
+    def mirror_metadata_versions(response)
+      return [] if [404, 410].include?(response.status)
+      raise "Maven mirror returned HTTP #{response.status}" unless response.success?
+
+      xml = Nokogiri::XML(response.body) { |config| config.strict.nonet }
+      xml.css('versioning versions version').map(&:text).select { |v| valid_version?(v) && !v.end_with?('-SNAPSHOT') }
+    rescue Nokogiri::XML::SyntaxError
+      []
     end
 
     def recently_updated_package_names_from_archetype_catalog
