@@ -90,8 +90,7 @@ class ReleaseSyncTest < ActionDispatch::IntegrationTest
 
   test 'recent update polling imports a release within a day of the previous sync' do
     @registry.packages.create!(name: 'recently_synced', ecosystem: 'cargo', last_synced_at: 5.minutes.ago)
-    stub_request(:get, 'https://crates.io/api/v1/summary')
-      .to_return(status: 200, body: { just_updated: [{ name: 'lazy_static' }, { name: 'recently_synced' }], new_crates: [] }.to_json)
+    stub_crates(1, %w[lazy_static recently_synced])
 
     Registry.sync_all_recently_updated_packages_async
 
@@ -164,24 +163,98 @@ class ReleaseSyncTest < ActionDispatch::IntegrationTest
   test 'polling retains one deferred refresh after a release leaves the feed' do
     freeze_time do
       @package.update!(last_synced_at: 5.minutes.ago)
-      stub_request(:get, 'https://crates.io/api/v1/summary')
-        .to_return(body: { just_updated: [{ name: 'lazy_static' }], new_crates: [] }.to_json)
+      stub_crates(1, %w[lazy_static])
 
       2.times { invoke_task('packages:sync_recent') }
 
       assert_equal 1, SyncPackageWorker.jobs.size
       job = SyncPackageWorker.jobs.first
-      assert_equal [@registry.id, @package.name, true], job['args']
+      assert_equal [@registry.id, @package.name, true, 1.minute.ago.utc.iso8601(9)], job['args']
       assert_in_delta 5.minutes.from_now.to_f, job['at'], 1
 
-      stub_request(:get, 'https://crates.io/api/v1/summary')
-        .to_return(body: { just_updated: [], new_crates: [] }.to_json)
+      stub_crates(1, [])
       travel 6.minutes
       invoke_task('packages:sync_recent')
       assert_equal 1, SyncPackageWorker.jobs.size
       SyncPackageWorker.new.perform(*job['args'])
 
       assert_latest_release '1.5.1', @published_at
+    end
+  end
+
+  def stub_crates(page, names, updated_at: 1.minute.ago, more: false, total: 101)
+    crates = names.map { |name| { name: name, updated_at: updated_at.iso8601(6) } }
+    stub_request(:get, "https://crates.io/api/v1/crates?sort=recent-updates&per_page=100&page=#{page}")
+      .to_return(body: { crates: crates, meta: { total: total, next_page: more ? "?page=#{page + 1}" : nil } }.to_json)
+  end
+
+  test 'Cargo keeps the cursor when a deletion shifts a page boundary' do
+    stub_crates(1, %w[first], updated_at: 5.minutes.ago)
+    @registry.sync_recently_updated_packages_async
+    cursor = @registry.reload.metadata.fetch('cargo_changes_cursor')
+    stub_crates(1, %w[second], more: true)
+    stub_crates(2, [], total: 100)
+    assert_raises(RuntimeError) { @registry.sync_recently_updated_packages_async }
+    assert_equal cursor, @registry.reload.metadata.fetch('cargo_changes_cursor')
+  end
+
+  test 'two Cargo releases keep distinct job locks while a duplicate poll queues nothing' do
+    [5.minutes.ago, 1.minute.ago].each do |time|
+      stub_crates(1, %w[lazy_static], updated_at: time)
+      2.times { @registry.sync_recently_updated_packages_async }
+    end
+    jobs = SyncPackageWorker.jobs
+    assert_equal 2, jobs.size
+    assert_equal 2, jobs.pluck('args').uniq.size
+  end
+
+  test 'a reduced rate limit during discovery leaves the next name for the next poll' do
+    @registry.update!(rate_limit: 1)
+    time = 1.second.ago
+    @registry.ecosystem_instance.define_singleton_method(:recent_changes_since) do |_since|
+      Registry.find(@registry.id).update!(rate_limit: 0.5)
+      [[time, 'first'], [time, 'second']]
+    end
+    @registry.sync_recently_updated_packages_async(period: 2.seconds)
+    assert_equal ['first'], SyncPackageWorker.jobs.map { |job| job['args'][1] }
+    @registry.sync_recently_updated_packages_async(period: 2.seconds)
+    assert_equal %w[first second], SyncPackageWorker.jobs.map { |job| job['args'][1] }
+  end
+
+  test 'Cargo retries a failed second page even after a missed polling interval' do
+    names = 100.times.map { |i| "crate-#{i}" }
+    stub_crates(1, names, more: true)
+    stub_request(:get, 'https://crates.io/api/v1/crates?sort=recent-updates&per_page=100&page=2')
+      .to_return(status: 503, body: '{}')
+    assert_raises(KeyError) { @registry.sync_recently_updated_packages_async }
+    assert_empty SyncPackageWorker.jobs
+
+    stub_crates(2, %w[lazy_static], updated_at: 10.minutes.ago)
+    travel 30.minutes do
+      2.times { invoke_task('packages:sync_recent') }
+      assert_equal ['lazy_static', *names.sort], SyncPackageWorker.jobs.map { |job| job['args'][1] }
+    end
+  end
+
+  test 'NuGet catches up across catalog pages and a budget split inside a commit' do
+    registry = Registry.create!(name: 'nuget.org', url: 'https://www.nuget.org', ecosystem: 'nuget', rate_limit: 1)
+    base = 'https://api.nuget.org/v3/catalog0'
+    pages = [1, 2, 3].map do |i|
+      time = (1.second.ago + i / 1000.0).iso8601(7)
+      names = [%w[Sequrus SEQURUS], %w[Lib2], %w[Lib3 Zed]][i - 1]
+      items = names.map { |name| { 'nuget:id' => name, commitTimeStamp: time } }
+      url = "#{base}/page#{i}.json"
+      stub_request(:get, url).to_return(body: { commitTimeStamp: time, items: items }.to_json)
+      { '@id' => url, commitTimeStamp: time }
+    end
+    pages << { '@id' => "#{base}/old.json", commitTimeStamp: 1.hour.ago.iso8601 }
+    stub_request(:get, "#{base}/index.json").to_return(body: { items: pages }.to_json)
+
+    registry.sync_recently_updated_packages_async(period: 3.seconds)
+    assert_equal %w[sequrus lib2 lib3], SyncPackageWorker.jobs.map { |job| job['args'][1] }
+    travel 30.minutes do
+      2.times { registry.sync_recently_updated_packages_async(period: 3.seconds) }
+      assert_equal %w[sequrus lib2 lib3 zed].map { |name| [registry.id, name, true] }, SyncPackageWorker.jobs.map { |job| job['args'].first(3) }
     end
   end
 

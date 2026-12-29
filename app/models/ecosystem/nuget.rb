@@ -2,6 +2,22 @@
 
 module Ecosystem
   class Nuget < Base
+    include TimestampedChanges
+
+    def recent_changes_since(since)
+      pages = get("https://api.nuget.org/v3/catalog0/index.json").fetch("items")
+      pages.select { |page| Time.iso8601(page.fetch("commitTimeStamp")) >= since }.flat_map do |page|
+        catalog = get(page.fetch("@id"))
+        through = Time.iso8601(page.fetch("commitTimeStamp"))
+        raise 'Stale NuGet catalog page' if Time.iso8601(catalog.fetch("commitTimeStamp")) < through
+
+        catalog.fetch("items").filter_map do |item|
+          time = Time.iso8601(item.fetch("commitTimeStamp"))
+          [time, item.fetch("nuget:id").downcase] if time.between?(since, through)
+        end
+      end
+    end
+
     def registry_url(package, version = nil)
       "#{@registry_url}/packages/#{package.name}/#{version}"
     end
