@@ -33,7 +33,7 @@ class Api::V1::MaintainersController < Api::V1::ApplicationController
     @registry = Registry.find_by_name!(params[:registry_id])
     maintainers = @registry.maintainers.visible
     @maintainer = maintainers.find_by_login(params[:id]) || maintainers.find_by_uuid!(params[:id])
-    @pagy, @packages = pagy_countless(@maintainer.packages.includes(:registry,{maintainers: :registry}))
-    stale_package_response?(@packages)
+    @pagy, @packages = pagy_countless(package_list_scope(@maintainer.packages))
+    render_package_list
   end
 end

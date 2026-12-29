@@ -24,6 +24,36 @@ class Api::V1::CriticalControllerTest < ActionDispatch::IntegrationTest
     )
   end
 
+  test 'compact lists keep the same critical package and skip maintainer loads' do
+    @critical_package.update!(namespace: 'tools')
+    paths = [
+      api_v1_critical_index_path,
+      sole_maintainers_api_v1_critical_index_path,
+      critical_api_v1_packages_path,
+      packages_api_v1_registry_maintainer_path(@registry, @maintainer.login),
+      packages_api_v1_registry_namespace_path(@registry, 'tools')
+    ]
+
+    paths.each do |path|
+      get path
+      assert_response :success
+      assert_equal [@critical_package.id], response.parsed_body.pluck('id')
+      assert response.parsed_body.first.key?('maintainers')
+      etag = response.headers.fetch('ETag')
+
+      assert_no_queries_match(/FROM "maintainerships"/) do
+        get path, params: {compact: true}, headers: {'If-None-Match' => etag}
+      end
+      assert_response :success
+      assert_equal [@critical_package.id], response.parsed_body.pluck('id')
+      assert_equal({'name' => @registry.name}, response.parsed_body.first.fetch('registry'))
+      refute response.parsed_body.first.key?('maintainers')
+
+      get path, params: {compact: true}, headers: {'If-None-Match' => response.headers.fetch('ETag')}
+      assert_response :not_modified
+    end
+  end
+
   test 'should get index' do
     get api_v1_critical_index_path, as: :json
     assert_response :success

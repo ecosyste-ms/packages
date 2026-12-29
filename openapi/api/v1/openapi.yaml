@@ -128,6 +128,7 @@ paths:
       tags:
         - critical
       parameters:
+        - $ref: '#/components/parameters/Compact'
         - name: registry
           in: query
           description: filter by registry name
@@ -180,7 +181,9 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/PackageWithRegistry'
+                  oneOf:
+                    - $ref: '#/components/schemas/PackageWithRegistry'
+                    - $ref: '#/components/schemas/CompactPackage'
   /critical/sole_maintainers:
     get:
       summary: list critical packages with sole maintainers
@@ -188,6 +191,7 @@ paths:
       tags:
         - critical
       parameters:
+        - $ref: '#/components/parameters/Compact'
         - name: registry
           in: query
           description: filter by registry name
@@ -240,7 +244,9 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/PackageWithRegistry'
+                  oneOf:
+                    - $ref: '#/components/schemas/PackageWithRegistry'
+                    - $ref: '#/components/schemas/CompactPackage'
   /critical/maintainers:
     get:
       summary: list unique maintainers of critical packages
@@ -494,6 +500,7 @@ paths:
       tags:
         - packages
       parameters:
+        - $ref: '#/components/parameters/Compact'
         - name: page
           in: query
           description: pagination page number
@@ -574,7 +581,9 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/PackageWithRegistry'
+                  oneOf:
+                    - $ref: '#/components/schemas/PackageWithRegistry'
+                    - $ref: '#/components/schemas/CompactPackage'
   /packages/bulk_ping:
     post:
       summary: Request package refreshes for repositories
@@ -987,6 +996,7 @@ paths:
       tags:
         - maintainers
       parameters:
+        - $ref: '#/components/parameters/Compact'
         - in: path
           name: registryName
           schema:
@@ -1019,7 +1029,9 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/Package'
+                  oneOf:
+                    - $ref: '#/components/schemas/Package'
+                    - $ref: '#/components/schemas/CompactPackage'
   /registries/{registryName}/namespaces:
     get:
       summary: get a list of namespaces from a registry
@@ -1087,6 +1099,7 @@ paths:
       tags:
         - namespaces
       parameters:
+        - $ref: '#/components/parameters/Compact'
         - in: path
           name: registryName
           schema:
@@ -1119,7 +1132,9 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/Package'
+                  oneOf:
+                    - $ref: '#/components/schemas/Package'
+                    - $ref: '#/components/schemas/CompactPackage'
   /registries/{registryName}/packages:
     get:
       summary: get a list of packages from a registry

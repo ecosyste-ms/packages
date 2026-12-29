@@ -1,6 +1,6 @@
 class Api::V1::CriticalController < Api::V1::ApplicationController
   def index
-    scope = Package.critical.includes(:registry)
+    scope = Package.critical
 
     @registry = Registry.find_by_name!(params[:registry]) if params[:registry]
     scope = scope.where(registry_id: @registry.id) if params[:registry]
@@ -11,12 +11,12 @@ class Api::V1::CriticalController < Api::V1::ApplicationController
       scope = scope.order('downloads DESC nulls last')
     end
 
-    @pagy, @packages = pagy_countless(scope)
-    stale_package_response?(@packages)
+    @pagy, @packages = pagy_countless(package_list_scope(scope))
+    render_package_list
   end
 
   def sole_maintainers
-    scope = Package.critical.where(maintainers_count: 1).active.with_issue_metadata.sole_maintainer.includes(:registry, :maintainers)
+    scope = Package.critical.where(maintainers_count: 1).active.with_issue_metadata.sole_maintainer
 
     @registry = Registry.find_by_name!(params[:registry]) if params[:registry]
     scope = scope.where(registry_id: @registry.id) if params[:registry]
@@ -27,8 +27,8 @@ class Api::V1::CriticalController < Api::V1::ApplicationController
       scope = scope.order_by_maintainer_count_asc.order('downloads DESC nulls last')
     end
 
-    @pagy, @packages = pagy_countless(scope)
-    stale_package_response?(@packages)
+    @pagy, @packages = pagy_countless(package_list_scope(scope))
+    render_package_list
   end
 
   def maintainers

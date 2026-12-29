@@ -7,20 +7,6 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
   skip_before_action :set_cache_headers, only: [:ping, :ping_all, :bulk_ping, :bulk_lookup]
   skip_before_action :set_api_cache_headers, only: [:ping, :ping_all, :bulk_ping, :bulk_lookup]
 
-  def package_list_scope(scope = Package.all)
-    return scope.for_compact_response.preload(:registry) if params[:compact] == "true"
-
-    scope.includes(:registry, maintainers: :registry)
-  end
-
-  def render_package_list(records = @packages, etag: nil)
-    if params[:compact] == "true"
-      render :compact if stale?(etag: [:compact, etag || records], public: true, template: "api/v1/packages/compact")
-    else
-      stale_package_response?(@packages, records: records, etag: etag)
-    end
-  end
-
   def index
     @registry = Registry.find_by_name!(params[:registry_id])
     if (page = registry_package_page { |scope| package_list_scope(scope) })
@@ -60,10 +46,8 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
       scope = scope.order(package_sort_order)
     end
 
-    @pagy, @packages = pagy_countless(scope.includes(:registry, {maintainers: :registry}))
-    if stale_package_response?(@packages)
-      render :index
-    end
+    @pagy, @packages = pagy_countless(package_list_scope(scope))
+    render_package_list(full_template: :index)
   end
 
   def critical_sole_maintainers
