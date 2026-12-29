@@ -80,6 +80,15 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test 'compact Arch listings preserve the architecture and upstream PURL qualifiers' do
+    registry = Registry.create!(name: 'archlinux.org', url: 'https://archlinux.org', ecosystem: 'arch', default: true)
+    registry.packages.create!(name: 'jq', ecosystem: 'arch', metadata: {arch: 'x86_64', pkgbase: 'jq'})
+
+    get api_v1_registry_packages_path(registry), params: {compact: true, clickhouse: false}
+    assert_response :success
+    assert_equal 'pkg:alpm/arch/jq?arch=x86_64&upstream=jq', response.parsed_body.first.fetch('purl')
+  end
+
   test 'compact related and dependent lists include IDs for graph traversal' do
     @package.update!(repository_url: 'https://github.com/rust-random/rand')
     dependent = @registry.packages.create!(name: 'rand-core', ecosystem: 'cargo', repository_url: @package.repository_url)
@@ -456,6 +465,10 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     get lookup_api_v1_packages_path, params: { purl: packages.first.purl }
     assert_response :success
     assert_equal [packages.first.id], Oj.load(@response.body).pluck('id')
+
+    get lookup_api_v1_packages_path, params: { purl: packages.first.purl, compact: true }
+    assert_response :success
+    assert_equal ['pkg:rpm/fedora/curl?arch=x86_64&distro=fedora-44'], response.parsed_body.pluck('purl')
 
     post bulk_lookup_api_v1_packages_path, params: { purls: ['pkg:rpm/fedora/curl'] }
     assert_response :success
