@@ -183,8 +183,10 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
       @packages = @packages.where(registry_id: Registry.for_ecosystem_lookup(params[:ecosystem]).select(:id)) if params[:ecosystem].present?
       @packages = @packages.limit(1000)
     end
-    @packages = @packages.includes(:registry, {maintainers: :registry})
+    @packages = package_list_scope(@packages)
     @packages = @packages.where(ecosystem: params[:ecosystem]) if params[:ecosystem].present?
+    return render :compact if params[:compact] == "true"
+
     PackageResponseTags.new(@packages).load if ENV["SHARED_PACKAGE_TAGS"] == "true"
   end
 

@@ -927,6 +927,24 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_equal actual_response.first['name'], @package.name
   end
 
+  test 'compact bulk lookup returns the same package as compact lookup for each input type' do
+    @package.update!(repository_url: 'https://github.com/rust-random/rand', dependent_repos_count: 123,
+      dependent_packages_count: 45, repo_metadata: {id: 12, fork: false, tags: [{name: 'v1'}]})
+    get lookup_api_v1_packages_path(purl: @package.purl, compact: true)
+    assert_response :success
+    expected = response.parsed_body
+    assert_equal [@package.id, @package.purl, 123, 45],
+      expected.first.values_at('id', 'purl', 'dependent_repos_count', 'dependent_packages_count')
+
+    [{purls: [@package.purl]}, {names: [@package.name]}, {repository_urls: [@package.repository_url]}].each do |input|
+      assert_no_queries_match(/FROM "(maintainerships|maintainers)"/) do
+        post bulk_lookup_api_v1_packages_path(compact: true), params: input.merge(ecosystem: 'cargo'), as: :json
+      end
+      assert_response :success
+      assert_equal expected, response.parsed_body
+    end
+  end
+
   test 'bulk_lookup by purls' do
     post bulk_lookup_api_v1_packages_path, params: { purls: ['pkg:cargo/rand'] }
     assert_response :success
@@ -936,6 +954,8 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
 
     assert_equal 1, actual_response.length
     assert_equal @package.name, actual_response.first['name']
+    assert_equal @package.metadata, actual_response.first.fetch('metadata')
+    assert_equal @registry.ecosystem, actual_response.first.fetch('registry').fetch('ecosystem')
   end
 
   test 'bulk_lookup by multiple purls' do

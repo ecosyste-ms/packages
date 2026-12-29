@@ -633,6 +633,8 @@ paths:
       operationId: bulkLookupPackages
       tags:
         - packages
+      parameters:
+        - $ref: '#/components/parameters/Compact'
       requestBody:
         required: true
         content:
@@ -667,7 +669,9 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/PackageWithRegistry'
+                  oneOf:
+                    - $ref: '#/components/schemas/PackageWithRegistry'
+                    - $ref: '#/components/schemas/CompactPackage'
         400:
           description: Bad Request - too many PURLs provided
           content:
