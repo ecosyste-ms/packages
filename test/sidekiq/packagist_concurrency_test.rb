@@ -127,6 +127,107 @@ class PackagistConcurrencyTest < ActiveSupport::TestCase
     end
   end
 
+  test 'another package finishes while a sync holds its verified summary uncommitted' do
+    pause_after('SELECT pg_advisory_xact_lock_shared')
+    first = start_worker(:held) { perform('sync', @first) }
+    wait_for_write
+
+    second = start_worker(:other) { perform('sync', @second) }
+    finish(second)
+
+    assert_equal '2.0.0', @second.reload.latest_release_number
+    @release << true
+    finish(first)
+    assert_equal '2.0.0', @first.reload.latest_release_number
+  end
+
+  test 'a summary poll waits for a sync that has verified the summary' do
+    pause_after('SELECT pg_advisory_xact_lock_shared')
+    worker = start_worker(:held) { perform('sync', @first) }
+    wait_for_write
+
+    stub_request(:get, PackagistMalware::MALWARE_SUMMARY_URL)
+      .to_return(body: {filter: {malware: {@first.name => '1.0.0'}}}.to_json, headers: {'ETag' => 'changed'})
+    poll = start_worker(:poll) { Registry.find(@registry.id).ecosystem_instance.sync_malware_async }
+    wait_for_package_lock(poll)
+    assert_empty @registry.reload.metadata.dig('packagist_malware', 'packages')
+
+    @release << true
+    finish(worker)
+    finish(poll)
+    assert_equal '2.0.0', @first.reload.latest_release_number
+    assert_equal({@first.name => '1.0.0'}, @registry.reload.metadata.dig('packagist_malware', 'packages'))
+  end
+
+  test 'the summary poll requests the summary outside a transaction' do
+    stub_request(:get, PackagistMalware::MALWARE_SUMMARY_URL).to_return do
+      refute Registry.connection.transaction_open?
+      {body: {filter: {malware: {@first.name => '1.0.0'}}}.to_json, headers: {'ETag' => 'first'}}
+    end
+    SyncPackagistMalwareWorker.expects(:perform_bulk).with([[@registry.id, @first.name]]).returns(['job'])
+
+    Registry.find(@registry.id).ecosystem_instance.sync_malware_async
+
+    assert_equal 'first', @registry.reload.metadata.dig('packagist_malware', 'etag')
+  end
+
+  test 'a summary poll discards its response if another poll stored one during the request' do
+    newer = {'packages' => {@second.name => '2.0.0'}, 'etag' => 'newer'}
+    stub_request(:get, PackagistMalware::MALWARE_SUMMARY_URL).to_return do
+      Registry.find(@registry.id).update!(metadata: {'packagist_malware' => newer})
+      {body: {filter: {malware: {@first.name => '1.0.0'}}}.to_json, headers: {'ETag' => 'older'}}
+    end
+    SyncPackagistMalwareWorker.expects(:perform_bulk).never
+
+    Registry.find(@registry.id).ecosystem_instance.sync_malware_async
+
+    assert_equal newer, @registry.reload.metadata['packagist_malware']
+  end
+
+  test 'the changes feed is requested outside a transaction' do
+    cursor = @time.to_i * 10_000
+    @registry.update!(metadata: @registry.metadata.merge('packagist_changes' => {'cursor' => cursor}))
+    stub_request(:get, "https://packagist.org/metadata/changes.json?since=#{cursor}").to_return do
+      refute Registry.connection.transaction_open?
+      {body: {timestamp: cursor + 1, actions: []}.to_json}
+    end
+
+    Registry.find(@registry.id).sync_recently_updated_packages_async
+
+    assert_equal cursor + 1, @registry.reload.metadata.dig('packagist_changes', 'cursor')
+  end
+
+  test 'a changes run discards its window if another run advanced the cursor during the request' do
+    cursor = @time.to_i * 10_000
+    @registry.update!(metadata: @registry.metadata.merge('packagist_changes' => {'cursor' => cursor}))
+    stub_request(:get, "https://packagist.org/metadata/changes.json?since=#{cursor}").to_return do
+      other = Registry.find(@registry.id)
+      other.update!(metadata: other.metadata.merge('packagist_changes' => {'cursor' => cursor + 5}))
+      {body: {timestamp: cursor + 1, actions: [{type: 'update', package: @first.name, time: @time.to_i}]}.to_json}
+    end
+    SyncPackagistChangeWorker.expects(:set).never
+
+    Registry.find(@registry.id).sync_recently_updated_packages_async
+
+    assert_equal cursor + 5, @registry.reload.metadata.dig('packagist_changes', 'cursor')
+  end
+
+  test 'catalogue recovery requests the package list outside a transaction' do
+    cursor = @time.to_i * 10_000
+    state = {'cursor' => cursor, 'recovery' => {'phase' => 'catalogue', 'after' => ''}}
+    @registry.update!(metadata: @registry.metadata.merge('packagist_changes' => state))
+    stub_request(:get, "https://packagist.org/metadata/changes.json?since=#{cursor}")
+      .to_return(body: {timestamp: cursor, actions: []}.to_json)
+    stub_request(:get, 'https://packagist.org/packages/list.json').to_return do
+      refute Registry.connection.transaction_open?
+      {body: {packageNames: [@first.name, @second.name]}.to_json}
+    end
+
+    Registry.find(@registry.id).sync_recently_updated_packages_async
+
+    assert_nil @registry.reload.metadata.dig('packagist_changes', 'recovery')
+  end
+
   test 'a replacement cleanup waits for the expired owners writes to roll back' do
     pause_after_write
     first = start_worker(:held) { cleanup.run }
@@ -261,9 +362,13 @@ class PackagistConcurrencyTest < ActiveSupport::TestCase
   end
 
   def pause_after_write
+    pause_after('UPDATE "versions"')
+  end
+
+  def pause_after(sql)
     @subscriber = ActiveSupport::Notifications.subscribe('sql.active_record') do |*args|
       next unless Thread.current[:role] == :held && !Thread.current[:paused]
-      next unless args.last[:sql].start_with?('UPDATE "versions"')
+      next unless args.last[:sql].start_with?(sql)
 
       Thread.current[:paused] = true
       @entered << true

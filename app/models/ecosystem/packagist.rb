@@ -16,11 +16,14 @@ module Ecosystem
     end
 
     def sync_recently_updated_packages_async(period: 15.minutes)
+      stored_cursor = @registry.reload.metadata.to_h.dig(CHANGES_STATE_KEY, 'cursor')
+      data = metadata_changes(stored_cursor || 15.minutes.ago.to_i * 10_000)
+      actions = data.fetch('actions')
+
       @registry.with_lock do
         state = @registry.metadata.to_h.fetch(CHANGES_STATE_KEY, {}).dup
-        cursor = state['cursor'] || 15.minutes.ago.to_i * 10_000
-        data = metadata_changes(cursor)
-        actions = data.fetch('actions')
+        # An overlapping run enqueued this window during the request.
+        next unless state['cursor'] == stored_cursor
 
         if actions.any? { |action| action['type'] == 'resync' }
           state['recovery'] = {'phase' => 'known', 'after' => ''}
@@ -66,20 +69,24 @@ module Ecosystem
     end
 
     def recover_metadata_changes(period:)
+      previous = @registry.reload.metadata.to_h.fetch(CHANGES_STATE_KEY)
+      recovery = previous['recovery']
+      return unless recovery
+
+      limit = RECOVERY_BATCH_SIZE
+      if @registry.rate_limit
+        next_at = [previous['enqueue_at'].to_f, Time.current.to_f].max
+        available = ((Time.current.to_f + period.to_f - next_at) * @registry.rate_limit).floor
+        limit = [limit, available].min
+      end
+      return if limit <= 0
+
+      names, next_recovery = metadata_recovery_batch(recovery, limit: limit)
       @registry.with_lock do
         state = @registry.metadata.to_h.fetch(CHANGES_STATE_KEY).deep_dup
-        recovery = state['recovery']
-        return unless recovery
+        # An overlapping run moved the recovery position or spent the budget during the batch lookup.
+        next unless state == previous
 
-        limit = RECOVERY_BATCH_SIZE
-        if @registry.rate_limit
-          next_at = [state['enqueue_at'].to_f, Time.current.to_f].max
-          available = ((Time.current.to_f + period.to_f - next_at) * @registry.rate_limit).floor
-          limit = [limit, available].min
-        end
-        return if limit <= 0
-
-        names, next_recovery = metadata_recovery_batch(recovery, limit: limit)
         enqueue_metadata_actions(names.map { |name| {'type' => 'refresh', 'package' => name} }, state, period)
         next_recovery ? state['recovery'] = next_recovery : state.delete('recovery')
         @registry.update!(metadata: @registry.metadata.to_h.merge(CHANGES_STATE_KEY => state))
