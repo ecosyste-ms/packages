@@ -1445,6 +1445,7 @@ paths:
       tags:
         - packages
       parameters:
+        - $ref: '#/components/parameters/Compact'
         - in: path
           name: registryName
           schema:
@@ -1463,7 +1464,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Package'
+                oneOf:
+                  - $ref: '#/components/schemas/Package'
+                  - $ref: '#/components/schemas/CompactPackage'
   /registries/{registryName}/packages/{packageName}/dependent_packages:
     get:
       summary: get a list of packages that depend on a package
