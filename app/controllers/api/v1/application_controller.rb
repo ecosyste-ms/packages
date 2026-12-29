@@ -5,6 +5,20 @@ class Api::V1::ApplicationController < ApplicationController
   before_action :reject_deep_pagination
   after_action { pagy_headers_merge(@pagy) if @pagy }
 
+  def package_list_scope(scope = Package.all)
+    return scope.for_compact_response.preload(:registry) if params[:compact] == "true"
+
+    scope.includes(:registry, maintainers: :registry)
+  end
+
+  def render_package_list(records = @packages, etag: nil, full_template: nil)
+    if params[:compact] == "true"
+      render "api/v1/packages/compact" if stale?(etag: [:compact, etag || records], public: true, template: "api/v1/packages/compact")
+    elsif stale_package_response?(@packages, records: records, etag: etag)
+      render full_template if full_template
+    end
+  end
+
   def stale_package_response?(packages, records: packages, etag: nil)
     if ENV["SHARED_PACKAGE_TAGS"] == "true"
       tags = PackageResponseTags.new(packages)
