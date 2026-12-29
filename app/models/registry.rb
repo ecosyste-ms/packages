@@ -388,6 +388,10 @@ class Registry < ApplicationRecord
     names = Array(recently_updated_package_names).compact.map(&:to_s).uniq
     budget = sync_budget(period)
     names = names.first(budget) if budget
+    enqueue_recent_packages(names, period: period)
+  end
+
+  def enqueue_recent_packages(names, period:)
     recent_syncs = packages.where(name: names).where('last_synced_at > ?', 10.minutes.ago).pluck(:name, :last_synced_at)
     recent_syncs.each do |name, last_synced_at|
       SyncPackageWorker.perform_at(last_synced_at + 10.minutes, id, name, true)
