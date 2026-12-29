@@ -206,8 +206,13 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
 
   def show
     @registry = Registry.find_by_name!(params[:registry_id])
-    @package = find_package_with_normalization!(@registry, params[:id])
-    stale_package_response?([@package], records: @package)
+    if params[:compact] == "true"
+      @package = find_package_with_normalization!(@registry, params[:id], packages: @registry.packages.for_compact_response)
+      fresh_when(etag: [:compact, @package], public: true)
+    else
+      @package = find_package_with_normalization!(@registry, params[:id])
+      stale_package_response?([@package], records: @package)
+    end
   end
 
   def dependent_packages

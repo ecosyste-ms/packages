@@ -24,6 +24,32 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_equal 'ISC', rows.fetch('rand_chacha').fetch('licenses')
   end
 
+  test 'compact package details return one normalized package with a separate ETag' do
+    registry = Registry.create!(name: 'pypi.org', url: 'https://pypi.org', ecosystem: 'pypi')
+    package = registry.packages.create!(name: 'tomli-w', ecosystem: 'pypi', repo_metadata: {id: 12, license: 'MIT'})
+    path = api_v1_registry_package_path(registry, 'tomli_w')
+    get path
+    assert_response :success
+    assert response.parsed_body.key?('maintainers')
+    etag = response.headers.fetch('ETag')
+
+    assert_no_queries_match(/FROM "(maintainerships|maintainers|tags)"/) do
+      get path, params: {compact: true}, headers: {'If-None-Match' => etag}
+    end
+    assert_response :success
+    compact = response.parsed_body
+    assert_equal package.id, compact.fetch('id')
+    assert_equal 'MIT', compact.fetch('licenses')
+    refute compact.key?('maintainers')
+    compact_etag = response.headers.fetch('ETag')
+    get path, params: {compact: true}, headers: {'If-None-Match' => compact_etag}
+    assert_response :not_modified
+    get path, headers: {'If-None-Match' => compact_etag}
+    assert_response :success
+    get api_v1_registry_package_path(registry, 'missing'), params: {compact: true}
+    assert_response :not_found
+  end
+
   test 'compact lookup invalidates its ETag when only the compact template changes' do
     ActionView::Digestor.stubs(:digest).returns('unchanged')
     ActionView::Digestor.stubs(:digest).with { |opts| opts[:name] == 'api/v1/packages/compact' }.returns('original', 'changed')
