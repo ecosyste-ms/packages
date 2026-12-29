@@ -15,14 +15,15 @@ class DependentPackageRequirements
     versions = Version.where([:package_id, :number] => releases)
     scope = Dependency.joins(:version).merge(versions)
     scope = scope.where(kind: kind) if kind.present?
-    scope = matching_declarations(scope)
+    foreign_source_ids = packages.filter_map { |package| package.id if package.registry_id != @target.registry_id }
+    scope = matching_declarations(scope, foreign_source_ids)
     rows = scope.order(:id).pluck("versions.package_id", :requirements, :kind, :optional)
     rows.each_with_object({}) do |(source, requirement, type, optional), result|
       (result[source] ||= []) << { requirements: requirement, kind: type, optional: optional }
     end
   end
 
-  def matching_declarations(scope)
+  def matching_declarations(scope, foreign_source_ids)
     ecosystem = @target.ecosystem.to_s.downcase
     binds = { target: @target.id, registry: @target.registry_id, name: @target.name, ecosystem: ecosystem }
     requested = "dependencies.package_name"
@@ -43,14 +44,14 @@ class DependentPackageRequirements
         ))
       SQL
     end
-    scope.where(<<~SQL, binds)
-      dependencies.package_id = :target OR (
-        lower(dependencies.ecosystem) = :ecosystem AND (#{spelling})
-        AND NOT EXISTS (
-          SELECT 1 FROM packages linked WHERE linked.id = dependencies.package_id AND linked.registry_id = :registry
-        )
+    fallback_scope = scope.where.not(versions: { package_id: foreign_source_ids })
+    by_name = fallback_scope.where(<<~SQL, binds)
+      lower(dependencies.ecosystem) = :ecosystem AND (#{spelling})
+      AND NOT EXISTS (
+        SELECT 1 FROM packages linked WHERE linked.id = dependencies.package_id AND linked.registry_id = :registry
       )
     SQL
+    scope.where(package_id: @target.id).or(by_name)
   end
 
   def alias_match(ecosystem, requested, binds)

@@ -83,6 +83,27 @@ class ClickhouseDependentReadsTest < ActionDispatch::IntegrationTest
     assert_empty rows.fetch("second").fetch("dependency_requirements")
   end
 
+  test "historical dependents in another registry require an explicit link to the target" do
+    mirror = Registry.create!(name: "mirror.example", url: "https://mirror.example", ecosystem: "cargo")
+    local = mirror.packages.create!(name: @target.name, ecosystem: "cargo")
+    source = mirror.packages.create!(name: "client", ecosystem: "cargo", latest_release_number: "2.0")
+    attrs = {package_name: @target.name, ecosystem: "cargo", kind: "runtime"}
+    source.versions.create!(number: "1.0", latest: false).dependencies.create!(**attrs, package_id: @target.id, requirements: "0.7")
+    release = source.versions.create!(number: "2.0", latest: true)
+    release.dependencies.create!(**attrs, package_id: local.id, requirements: "0.8")
+    release.dependencies.create!(**attrs, requirements: "0.9")
+    path = dependent_packages_api_v1_registry_package_path(**@params, latest: false, include_requirements: true, compact: true)
+
+    get path
+    assert_response :success
+    assert_empty response.parsed_body.first.fetch("dependency_requirements")
+
+    release.dependencies.create!(**attrs, package_id: @target.id, requirements: "1.0")
+    get path
+    assert_response :success
+    assert_equal ["1.0"], response.parsed_body.first.fetch("dependency_requirements").pluck("requirements")
+  end
+
   test "cached dependents match PyPI extras without borrowing other packages' requirements" do
     registry = Registry.create!(name: "pypi.org", url: "https://pypi.org", ecosystem: "PyPI")
     target = registry.packages.create!(name: "some-lib", ecosystem: "pypi")
