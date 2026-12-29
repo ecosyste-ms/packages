@@ -26,6 +26,20 @@ class ApiV1KeywordsControllerTest < ActionDispatch::IntegrationTest
     assert_response :not_modified
   end
 
+  test 'keyword pages follow package ID order in both response formats' do
+    ids = @registry.packages.order(:id).pluck(:id)
+    @registry.packages.find(ids.first).touch
+
+    [false, true].each do |compact|
+      pages = [1, 2].flat_map do |page|
+        get api_v1_keyword_path(id: 'cli'), params: {compact: compact, page: page, per_page: 1}
+        assert_response :success
+        response.parsed_body.fetch('packages').pluck('id')
+      end
+      assert_equal ids, pages
+    end
+  end
+
   test 'show returns packages and related keywords for a keyword' do
     get api_v1_keyword_path(id: 'cli')
     assert_response :success
