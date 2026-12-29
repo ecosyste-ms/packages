@@ -242,7 +242,7 @@ class ReleaseSyncTest < ActionDispatch::IntegrationTest
     pages = [1, 2, 3].map do |i|
       time = (1.second.ago + i / 1000.0).iso8601(7)
       names = [%w[Sequrus SEQURUS], %w[Lib2], %w[Lib3 Zed]][i - 1]
-      items = names.map { |name| { 'nuget:id' => name, commitTimeStamp: time } }
+      items = names.map { |name| { 'nuget:id' => name, 'nuget:version' => '1.0.0', '@type' => 'nuget:PackageDetails', commitTimeStamp: time } }
       url = "#{base}/page#{i}.json"
       stub_request(:get, url).to_return(body: { commitTimeStamp: time, items: items }.to_json)
       { '@id' => url, commitTimeStamp: time }
@@ -256,6 +256,55 @@ class ReleaseSyncTest < ActionDispatch::IntegrationTest
       2.times { registry.sync_recently_updated_packages_async(period: 3.seconds) }
       assert_equal %w[sequrus lib2 lib3 zed].map { |name| [registry.id, name, true] }, SyncPackageWorker.jobs.map { |job| job['args'].first(3) }
     end
+  end
+
+  test 'NuGet retries absent and incomplete registration before importing all announced versions' do
+    registry = Registry.create!(name: 'nuget.org', url: 'https://www.nuget.org', ecosystem: 'nuget')
+    base = 'https://api.nuget.org/v3/catalog0'
+    time = 1.minute.ago.utc
+    events = [['1.0.0', 'PackageDetails'], ['1.0.1-RC', 'PackageDetails'], ['1.0.2', 'PackageDetails'], ['1.0.0', 'PackageDelete']]
+    items = events.each_with_index.map do |(version, type), index|
+      { 'nuget:id' => 'Example', 'nuget:version' => version, '@type' => "nuget:#{type}", commitTimeStamp: (time + index).iso8601 }
+    end
+    page = { '@id' => "#{base}/page1.json", commitTimeStamp: items.last[:commitTimeStamp] }
+    stub_request(:get, "#{base}/index.json").to_return(body: { items: [page] }.to_json)
+    stub_request(:get, page['@id']).to_return(body: page.merge(items: items).to_json)
+    registration = 'https://api.nuget.org/v3/registration5-gz-semver2/example/index.json'
+    entries = %w[1.0.1-rc 1.0.2].map do |version|
+      { catalogEntry: { id: 'Example', version: version, published: time.iso8601, listed: true, dependencyGroups: [] } }
+    end
+    stub_request(:get, registration).to_return({ status: 404 },
+      { body: { items: [{ items: entries.last(1) }] }.to_json },
+      { body: { items: [{ items: entries }] }.to_json })
+    stub_request(:get, 'https://azuresearch-usnc.nuget.org/query?q=packageid:example').to_return(body: '{"data":[]}')
+    stub_request(:get, %r{https://api.nuget.org/v3-flatcontainer/example/}).to_return(status: 404)
+
+    2.times { registry.sync_recently_updated_packages_async }
+    assert_equal 1, SyncPackageWorker.jobs.size
+    2.times do
+      SyncPackageWorker.perform_one
+      assert_equal 1, SyncPackageWorker.jobs.size
+      assert_not registry.packages.exists?(name: 'example')
+    end
+    SyncPackageWorker.perform_one
+    assert_empty SyncPackageWorker.jobs
+    assert_equal %w[1.0.1-rc 1.0.2], registry.packages.find_by!(name: 'example').versions.order(:number).pluck(:number)
+    assert_requested :get, registration, times: 3
+  end
+
+  test 'NuGet stops retrying when a catalog release never appears' do
+    registry = Registry.create!(name: 'nuget.org', url: 'https://www.nuget.org', ecosystem: 'nuget')
+    stub_request(:get, 'https://api.nuget.org/v3/registration5-gz-semver2/example/index.json').to_return(status: 404)
+    stub_request(:get, 'https://azuresearch-usnc.nuget.org/query?q=packageid:example').to_return(body: '{"data":[]}')
+    SyncPackageWorker.perform_async(registry.id, 'example', true, Time.current.iso8601, ['1.0.0'])
+
+    [2, 5, 15].each do |minutes|
+      SyncPackageWorker.perform_one
+      assert_in_delta minutes.minutes.from_now.to_f, SyncPackageWorker.jobs.fetch(0).fetch('at'), 2
+    end
+    SyncPackageWorker.perform_one
+    assert_empty SyncPackageWorker.jobs
+    assert_not registry.packages.exists?(name: 'example')
   end
 
   def invoke_task(name)
