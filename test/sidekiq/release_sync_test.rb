@@ -31,6 +31,63 @@ class ReleaseSyncTest < ActionDispatch::IntegrationTest
     SyncPackageByIdWorker.clear
   end
 
+  test 'authenticated npm changes coalesce and import a release during the popular package cooldown' do
+    previous = ENV['NPM_UPDATE_STREAM_TOKEN']
+    ENV['NPM_UPDATE_STREAM_TOKEN'] = 'stream-secret'
+    registry = Registry.create!(name: 'npmjs.org', url: 'https://registry.npmjs.org', ecosystem: 'npm')
+    package = registry.packages.create!(name: 'node-forge', ecosystem: 'npm', last_synced_at: 2.hours.ago,
+      rankings: { average: 0.47 }, latest_release_number: '1.5.0')
+    package.versions.create!(number: '1.5.0', latest: true, published_at: 1.day.ago)
+    path = ping_api_v1_registry_package_path(registry_id: registry.name, id: package.name)
+    headers = { 'User-Agent' => 'npm.ecosyste.ms', 'X-Npm-Update-Token' => 'stream-secret' }
+
+    2.times do
+      get path, headers: headers
+      assert_response :success
+      assert_equal 'pong', response.parsed_body['message']
+    end
+    assert_empty SyncPackageByIdWorker.jobs
+    assert_equal 1, SyncPackageWorker.jobs.size
+    job = SyncPackageWorker.jobs.first
+    assert_in_delta 1.minute.from_now.to_f, job['at'], 2
+
+    stub_request(:get, 'https://registry.npmjs.org/node-forge').to_return(body: {
+      '_id' => package.name, 'dist-tags' => { latest: '1.6.0' },
+      versions: { '1.5.0' => { version: '1.5.0' }, '1.6.0' => { version: '1.6.0', license: 'MIT' } },
+      time: { '1.5.0' => 1.day.ago.iso8601, '1.6.0' => 3.seconds.ago.iso8601 }
+    }.to_json)
+    stub_request(:get, 'https://api.npmjs.org/downloads/point/last-month/node-forge')
+      .to_return(body: { downloads: 100 }.to_json)
+    SyncPackageWorker.new.perform(*job['args'])
+    assert_equal '1.6.0', package.reload.latest_release_number
+    assert_equal ['1.6.0'], package.versions.where(latest: true).pluck(:number)
+  ensure
+    ENV['NPM_UPDATE_STREAM_TOKEN'] = previous
+  end
+
+  test 'only the configured npm stream can request a refresh inside the cooldown' do
+    previous = ENV['NPM_UPDATE_STREAM_TOKEN']
+    registry = Registry.create!(name: 'npmjs.org', url: 'https://registry.npmjs.org', ecosystem: 'npm')
+    package = registry.packages.create!(name: '@scope/pkg', ecosystem: 'npm', last_synced_at: 2.minutes.ago)
+    path = ping_api_v1_registry_package_path(registry_id: registry.name, id: package.name)
+    headers = { 'User-Agent' => 'npm.ecosyste.ms', 'X-Npm-Update-Token' => 'stream-secret' }
+    ENV.delete('NPM_UPDATE_STREAM_TOKEN')
+    get path, headers: headers
+    ENV['NPM_UPDATE_STREAM_TOKEN'] = 'stream-secret'
+    get path, headers: { 'User-Agent' => 'npm.ecosyste.ms' }
+    get path, headers: headers.merge('X-Npm-Update-Token' => 'wrong')
+    get ping_api_v1_registry_package_path(registry_id: @registry.name, id: @package.name), headers: headers
+    assert_empty SyncPackageWorker.jobs
+    assert_empty SyncPackageByIdWorker.jobs
+
+    get path, headers: headers
+    assert_response :success
+    assert_equal 1, SyncPackageWorker.jobs.size
+    assert_in_delta (package.last_synced_at + 10.minutes).to_f, SyncPackageWorker.jobs.first['at'], 1
+  ensure
+    ENV['NPM_UPDATE_STREAM_TOKEN'] = previous
+  end
+
   test 'recent update polling imports a release within a day of the previous sync' do
     @registry.packages.create!(name: 'recently_synced', ecosystem: 'cargo', last_synced_at: 5.minutes.ago)
     stub_request(:get, 'https://crates.io/api/v1/summary')

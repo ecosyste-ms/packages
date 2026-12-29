@@ -305,7 +305,9 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
       @package = packages.find_by_name(sync_name)
     end
 
-    if @package
+    if @package && npm_update_ping?
+      @package.sync_npm_change_async
+    elsif @package
       @package.sync_async
       @package.refresh_repo_metadata_if_stale if request.user_agent&.include?('repos.ecosyste.ms')
       @package.update_advisories_async if request.user_agent&.include?('advisories.ecosyste.ms')
@@ -313,6 +315,12 @@ class Api::V1::PackagesController < Api::V1::ApplicationController
       @registry.sync_package_async(sync_name)
     end
     render json: { message: 'pong' }
+  end
+
+  def npm_update_ping?
+    token = ENV['NPM_UPDATE_STREAM_TOKEN']
+    token.present? && @registry.name.casecmp?('npmjs.org') && @registry.ecosystem.casecmp?('npm') &&
+      ActiveSupport::SecurityUtils.secure_compare(token, request.headers['X-Npm-Update-Token'].to_s)
   end
 
   def bulk_ping

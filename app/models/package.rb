@@ -85,7 +85,7 @@ class Package < ApplicationRecord
   end
 
   scope :ecosystem, ->(ecosystem) { where(ecosystem: ecosystem.downcase) }
-  scope :for_ping, -> { select(:id, :registry_id, :last_synced_at, :rankings, :repository_url, :homepage, :repo_metadata_updated_at) }
+  scope :for_ping, -> { select(:id, :name, :registry_id, :last_synced_at, :rankings, :repository_url, :homepage, :repo_metadata_updated_at) }
   # Keep JSON extraction outside the sort so it runs only for the requested page.
   def self.cards_for_page(page)
     page = page.order(:id)
@@ -590,6 +590,13 @@ class Package < ApplicationRecord
     return if next_sync_at && next_sync_at > Time.current
     return if registry&.deno_archive? || registry&.sync_in_batches?
     SyncPackageByIdWorker.perform_async(registry_id, id)
+  end
+
+  def sync_npm_change_async
+    # Coalesce bursts under the same job lock as recent release polling.
+    at = 1.minute.from_now
+    at = [at, last_synced_at + 10.minutes].max if last_synced_at
+    SyncPackageWorker.perform_at(at, registry_id, name, true)
   end
 
   def update_versions
