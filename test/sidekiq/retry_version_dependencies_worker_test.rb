@@ -4,6 +4,25 @@ class RetryVersionDependenciesWorkerTest < ActiveSupport::TestCase
   setup { RetryVersionDependenciesWorker.clear }
   teardown { RetryVersionDependenciesWorker.clear }
 
+  test 'CRAN retries a missing source and imports its dependencies once' do
+    registry = Registry.create!(name: 'cran.r-project.org', url: 'https://cran.r-project.org', ecosystem: 'cran')
+    page = file_fixture('cran/index.html').read.gsub('0.1-1', '2.1.0')
+    stub_request(:get, 'https://cran.r-project.org/web/packages/ggroups/index.html').to_return(body: page)
+    stub_request(:get, 'https://cranlogs.r-pkg.org/downloads/total/last-month/ggroups').to_return(body: '[]')
+    stub_request(:get, 'https://cran.r-project.org/src/contrib/Archive/ggroups/').to_return(body: '<table></table>')
+    url = 'https://cran.r-project.org/src/contrib/ggroups_2.1.0.tar.gz'
+    stub_request(:get, url).to_return({ status: 404 }, { body: file_fixture('cran/ggroups_2.1.0.tar.gz') })
+    stub_request(:get, 'https://cran.r-project.org/src/contrib/Archive/ggroups/ggroups_2.1.0.tar.gz').to_return(status: 404)
+
+    SyncPackageWorker.new.perform(registry.id, 'ggroups', true)
+    version = registry.packages.sole.versions.sole
+    args = RetryVersionDependenciesWorker.jobs.sole.fetch('args')
+    assert_equal [registry.id, version.id], args
+    2.times { RetryVersionDependenciesWorker.new.perform(*args) }
+    assert_equal %w[doParallel foreach], version.dependencies.pluck(:package_name).sort
+    assert_requested :get, url, times: 2
+  end
+
   test 'PyPI sync checks wheels only for new releases and still imports older JSON requirements' do
     registry = stub_wheel_sync
     package = registry.packages.create!(name: 'client', ecosystem: 'pypi')

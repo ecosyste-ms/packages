@@ -111,31 +111,18 @@ module Ecosystem
     def find_dependencies(name, version)
       return [] unless name.to_s.match?(VALID_NAME)
 
-      begin
-        url = "https://cran.rstudio.com/src/contrib/#{name}_#{version}.tar.gz"
-        connection = Faraday.new do |builder|
-          builder.use Faraday::FollowRedirects::Middleware
-          builder.request :instrumentation
-          builder.adapter Faraday.default_adapter
-        end
+      base = "https://cran.r-project.org/src/contrib"
+      filename = "#{name}_#{version}.tar.gz"
+      body = dependency_body("#{base}/#{filename}", accept: "application/octet-stream")
+      body ||= dependency_body("#{base}/Archive/#{name}/#{filename}", accept: "application/octet-stream")
+      raise DependenciesUnavailable, "Missing CRAN source for #{filename}" unless body
 
-        head_response = connection.head(url)
-        raise if head_response.status != 200
-      rescue StandardError
-        url = "https://cran.rstudio.com/src/contrib/Archive/#{name}/#{name}_#{version}.tar.gz"
-      end
-
-      connection = Faraday.new do |builder|
-        builder.request :instrumentation
-        builder.adapter Faraday.default_adapter
-      end
-      response = connection.get(url)
-      return [] if response.status != 200
-
-      contents = tarball_entry(response.body, "DESCRIPTION")
-      return [] if contents.blank?
+      contents = tarball_entry(body, "DESCRIPTION")
+      raise DependenciesUnavailable, "Missing DESCRIPTION for #{filename}" if contents.blank?
 
       Bibliothecary.analyse_file("DESCRIPTION", contents).first.fetch(:dependencies)
+    rescue Zlib::Error, Gem::Package::TarInvalidError, EOFError => e
+      raise DependenciesUnavailable, e.message
     end
 
     def maintainers_metadata(name)

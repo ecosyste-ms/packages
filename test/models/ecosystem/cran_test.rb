@@ -133,9 +133,7 @@ class CranTest < ActiveSupport::TestCase
   end
 
   test 'dependencies_metadata' do
-    stub_request(:head, "https://cran.rstudio.com/src/contrib/AssetAllocation_0.1.0.tar.gz")
-      .to_return({ status: 200 })
-    stub_request(:get, "https://cran.rstudio.com/src/contrib/AssetAllocation_0.1.0.tar.gz")
+    stub_request(:get, "https://cran.r-project.org/src/contrib/AssetAllocation_0.1.0.tar.gz")
       .to_return({ status: 200, body: file_fixture('cran/AssetAllocation_0.1.0.tar.gz') })
     dependencies_metadata = @ecosystem.dependencies_metadata('AssetAllocation', '0.1.0', nil)
 
@@ -151,9 +149,32 @@ class CranTest < ActiveSupport::TestCase
     ]
   end
 
+  test 'dependency downloads respect rate limits without switching to the archive' do
+    stub_request(:get, "https://cran.r-project.org/src/contrib/pack_0.1-1.tar.gz")
+      .to_return(status: 429, headers: { "Retry-After" => "900" })
+
+    error = assert_raises(Ecosystem::Base::DependenciesUnavailable) do
+      @ecosystem.dependencies_metadata("pack", "0.1-1", nil)
+    end
+    assert_in_delta 900, error.retry_after, 1
+  end
+
+  test 'unpublished and truncated tarballs can be retried' do
+    stub_request(:get, "https://cran.r-project.org/src/contrib/pack_0.1-1.tar.gz")
+      .to_return({ status: 404 }, { body: "incomplete" })
+    stub_request(:get, "https://cran.r-project.org/src/contrib/Archive/pack/pack_0.1-1.tar.gz")
+      .to_return(status: 404)
+
+    2.times do
+      assert_raises(Ecosystem::Base::DependenciesUnavailable) do
+        @ecosystem.dependencies_metadata("pack", "0.1-1", nil)
+      end
+    end
+  end
+
   test 'dependencies_metadata for older versions' do
-    stub_request(:head, "https://cran.rstudio.com/src/contrib/ggroups_2.1.0.tar.gz").to_return({ status: 404 })
-    stub_request(:get, "https://cran.rstudio.com/src/contrib/Archive/ggroups/ggroups_2.1.0.tar.gz")
+    stub_request(:get, "https://cran.r-project.org/src/contrib/ggroups_2.1.0.tar.gz").to_return({ status: 404 })
+    stub_request(:get, "https://cran.r-project.org/src/contrib/Archive/ggroups/ggroups_2.1.0.tar.gz")
       .to_return({ status: 200, body: file_fixture('cran/ggroups_2.1.0.tar.gz') })
 
     dependencies_metadata = @ecosystem.dependencies_metadata('ggroups', '2.1.0', nil)
@@ -165,9 +186,7 @@ class CranTest < ActiveSupport::TestCase
   end
 
   test 'dependencies_metadata leaves no files in /tmp' do
-    stub_request(:head, "https://cran.rstudio.com/src/contrib/AssetAllocation_0.1.0.tar.gz")
-      .to_return({ status: 200 })
-    stub_request(:get, "https://cran.rstudio.com/src/contrib/AssetAllocation_0.1.0.tar.gz")
+    stub_request(:get, "https://cran.r-project.org/src/contrib/AssetAllocation_0.1.0.tar.gz")
       .to_return({ status: 200, body: file_fixture('cran/AssetAllocation_0.1.0.tar.gz') })
 
     @ecosystem.dependencies_metadata('AssetAllocation', '0.1.0', nil)
