@@ -591,11 +591,17 @@ class Registry < ApplicationRecord
           .pluck(:id)
           .to_set
 
+        retry_offset = 0
         all_versions.each do |version|
           next unless version_ids_without_dependencies.include?(version.id)
 
           deps = begin
                   ecosystem_instance.dependencies_metadata(name, version.number, package_metadata)
+                rescue Ecosystem::Base::DependenciesUnavailable => error
+                  delay = [60, error.retry_after].max + retry_offset + rand(60)
+                  RetryVersionDependenciesWorker.perform_in(delay, id, version.id)
+                  retry_offset += 1
+                  []
                 rescue StandardError
                   []
                 end
@@ -607,7 +613,6 @@ class Registry < ApplicationRecord
         end
 
         all_deps.flatten!
-        PypiExtraLinks.assign(package, all_deps) if ecosystem_instance.is_a?(Ecosystem::Pypi)
         insert_missing_dependencies(package, all_deps)
       end
 
@@ -636,6 +641,7 @@ class Registry < ApplicationRecord
   end
 
   def insert_missing_dependencies(package, rows)
+    PypiExtraLinks.assign(package, rows) if ecosystem_instance.is_a?(Ecosystem::Pypi)
     by_version = rows.group_by { |row| row.fetch(:version_id) }
     by_version.keys.sort.each_slice(100) do |ids|
       Version.transaction do
