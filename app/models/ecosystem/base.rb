@@ -369,8 +369,13 @@ module Ecosystem
       []
     end
 
-    def update_existing_versions(_package, _versions_metadata)
-      nil
+    def update_existing_versions(package, _versions_metadata)
+      return unless respond_to?(:catalog_version_numbers)
+      return if package.previously_new_record? || package.status == 'removed'
+
+      # Some importers omit known releases from versions_metadata.
+      numbers = catalog_version_numbers(package.name).compact_blank
+      package.versions.where(status: 'removed', number: numbers).update_all(status: nil, updated_at: Time.current)
     end
 
     def with_package_sync_lock(_package_metadata)

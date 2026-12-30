@@ -43,6 +43,10 @@ class GentooTest < ActiveSupport::TestCase
 
     @registry.sync_missing_packages_async
     assert_equal ["1.0-r1", "2.0"], package.versions.order(:number).pluck(:number)
+    revision = package.versions.find_by!(number: "1.0-r1")
+    revision.update!(status: "removed")
+    @registry.sync_missing_packages_async
+    assert_nil revision.reload.status
     @registry.expects(:sync_package).never
     @registry.sync_missing_packages_async
   end

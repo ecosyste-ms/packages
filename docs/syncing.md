@@ -82,7 +82,7 @@ Polling and pings handle most updates, but packages can still fall behind. Sever
 | Every 20 min | `packages:sync_worst_one_percent` | [`Registry.sync_worst_one_percent`](../app/models/registry.rb) -- finds the registry with the highest [`outdated_percentage`](../app/models/registry.rb) and syncs a batch of its outdated packages at random, capped at that registry's throttle budget |
 | Hourly | `packages:sync_batch_registries_outdated` | [`Registry.sync_in_batches_outdated`](../app/models/registry.rb) -- for batch-sync registries (deb, conda, vcpkg, alpine, nixpkgs, bower, julia, adelie, postmarketos), syncs a batch of outdated packages each |
 | Hourly | `packages:sync_outdated_docker` | a random batch of [outdated](../app/models/package.rb) Docker packages |
-| Daily (midnight) | `packages:sync_missing` | [`Registry.sync_all_missing_packages_async`](../app/models/registry.rb) -- compares each registry's full package list against the database and syncs anything missing, capped per registry |
+| Daily (midnight) | `packages:sync_missing` | [`Registry.sync_all_missing_packages_async`](../app/models/registry.rb) -- imports up to 5,000 missing package names per registry. Distribution importers that compare catalogue versions also refresh up to 1,000 active packages with missing or relisted releases. The version scan continues after the new package limit is reached. |
 
 A package is considered ["outdated"](../app/models/package.rb) when `last_synced_at` is older than one month. Batch sizes for each sweep are set in the linked methods and tuned against the per-registry throttle budgets described in [throttling.md](throttling.md), so they change as rate limits change.
 

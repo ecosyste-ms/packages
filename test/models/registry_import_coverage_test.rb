@@ -11,13 +11,27 @@ class RegistryImportCoverageTest < ActiveSupport::TestCase
     Registry.find(@registry.id).metadata.fetch('import_coverage')
   end
 
-  test 'a version lookup failure does not discard new packages or fail name coverage' do
+  test 'one malformed version does not block other updates or new packages' do
     @registry.packages.create!(name: 'openssl', ecosystem: 'debian')
-    @source.stubs(:all_package_names).returns(%w[openssl redis])
-    @source.stubs(:catalog_version_numbers).raises(ArgumentError, 'invalid entry')
+    @registry.packages.create!(name: 'curl', ecosystem: 'debian')
+    @source.stubs(:all_package_names).returns(%w[openssl curl redis])
+    @source.stubs(:catalog_version_numbers).with('openssl').raises(ArgumentError, 'invalid entry')
+    @source.stubs(:catalog_version_numbers).with('curl').returns(['2.0'])
     @registry.expects(:sync_package).with('redis', force: false)
+    @registry.expects(:sync_package).with('curl', force: true)
     @registry.sync_missing_packages_async
     assert_equal ['complete', 1], coverage.values_at('state', 'missing')
+  end
+
+  test 'daily sync still checks existing packages beyond the new name limit' do
+    names = Array.new(10_000) { |i| "new-#{i}" }
+    @registry.packages.create!(name: 'curl', ecosystem: 'debian')
+    @source.stubs(:all_package_names).returns(names + ['curl'])
+    @source.stubs(:catalog_version_numbers).with('curl').returns(['2.0'])
+    @registry.expects(:sync_packages).with(names.first(Registry::MISSING_PACKAGE_NAMES_LIMIT))
+    @registry.expects(:sync_packages).with(['curl'], force: true)
+    @registry.sync_missing_packages_async
+    assert_equal ['complete', 10_001, 10_000], coverage.values_at('state', 'scanned', 'missing')
   end
 
   test 'a registry loaded before a scan preserves coverage when extra counts change' do
@@ -203,9 +217,34 @@ class RegistryImportCoverageTest < ActiveSupport::TestCase
     assert_equal %w[0.0.9 0.1.0], package.versions.order(:number).pluck(:number)
     assert_equal 1, registry.reload.metadata.dig('import_coverage', 'missing')
 
+    current = package.versions.find_by!(number: '0.1.0')
+    current.update!(status: 'removed')
+    registry.sync_missing_packages_async
+    assert_nil current.reload.status
     registry.expects(:sync_package).never
     registry.sync_missing_packages_async
     assert_equal 0, registry.reload.metadata.dig('import_coverage', 'missing')
+  end
+
+  test 'daily sync restores only the published APK revision when an Alpine package returns' do
+    registry = Registry.create!(name: 'alpine-edge', ecosystem: 'alpine', version: 'edge', url: 'https://example.org/alpine')
+    registry.ecosystem_instance.stubs(:packages).returns([
+      { 'P' => 'busybox', 'V' => '1.37.0-r18', 'A' => 'x86_64', 'r' => 'main', 't' => '1750000000' }
+    ])
+    package = registry.packages.create!(name: 'busybox', ecosystem: 'alpine', last_synced_at: Time.current)
+    historical = package.versions.create!(registry: registry, number: '1.37.0-r17')
+    current = package.versions.create!(registry: registry, number: '1.37.0-r18')
+    package.update!(status: 'removed')
+    package.check_status
+    assert_equal 'active', package.reload[:status]
+    assert_equal 'removed', current.reload.status
+
+    registry.sync_missing_packages_async
+    assert_nil current.reload.status
+    assert_equal 'removed', historical.reload.status
+    assert_equal current.number, package.reload.latest_release_number
+    registry.expects(:sync_package).never
+    registry.sync_missing_packages_async
   end
 
   %w[alpine adelie postmarketos].each do |ecosystem|

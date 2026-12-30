@@ -305,7 +305,7 @@ class Registry < ApplicationRecord
 
   MISSING_PACKAGE_NAMES_LIMIT = 5_000
 
-  def missing_package_names(&block)
+  def missing_package_names(&compare_versions)
     coverage = ImportCoverage.for(self)
     all_names = all_package_names
     all_names = all_names.keys if all_names.is_a?(Hash)
@@ -317,22 +317,25 @@ class Registry < ApplicationRecord
     end
 
     missing = []
+    missing_count = 0
+    compare_versions = nil if compare_versions && !ecosystem_instance.respond_to?(:catalog_version_numbers)
     scanned = 0
     all_names.each_slice(10_000) do |batch|
       scanned += batch.length
       existing_in_batch = if coverage
-                            coverage.existing_names(batch, &block)
+                            coverage.existing_names(batch, &compare_versions)
                           else
                             packages.where(name: batch).pluck(:name).to_set
                           end
-      missing.concat(batch.reject { |name| existing_in_batch.include?(name) })
-      break if missing.length >= MISSING_PACKAGE_NAMES_LIMIT
+      absent = batch.reject { |name| existing_in_batch.include?(name) }
+      missing_count += absent.length
+      missing.concat(absent.first(MISSING_PACKAGE_NAMES_LIMIT - missing.length))
+      break if missing_count >= MISSING_PACKAGE_NAMES_LIMIT && !compare_versions
     end
     coverage&.finish(all_names.length, scanned)
-    if missing.length >= MISSING_PACKAGE_NAMES_LIMIT
+    if missing_count >= MISSING_PACKAGE_NAMES_LIMIT
       more = scanned < all_names.length ? '+' : ''
-      Rails.logger.warn("missing_package_names for #{name} (#{ecosystem}) found #{missing.length}#{more} names; capping at #{MISSING_PACKAGE_NAMES_LIMIT}")
-      missing = missing.first(MISSING_PACKAGE_NAMES_LIMIT)
+      Rails.logger.warn("missing_package_names for #{name} (#{ecosystem}) found #{missing_count}#{more} names; capping at #{MISSING_PACKAGE_NAMES_LIMIT}")
     end
     missing
   rescue Ecosystem::Base::CatalogUnavailable
@@ -352,22 +355,20 @@ class Registry < ApplicationRecord
   CATALOG_REFRESH_LIMIT = 1_000
 
   def packages_missing_versions(names_by_id)
-    versions = Version.where(package_id: names_by_id.keys)
-    if ecosystem_instance.is_a?(Ecosystem::Deb) || ecosystem_instance.is_a?(Ecosystem::Rpm)
-      versions = versions.where("status IS DISTINCT FROM 'removed'")
-    end
+    versions = Version.where(package_id: names_by_id.keys).where("status IS DISTINCT FROM 'removed'")
     stored = versions.pluck(:package_id, :number).to_set
     names_by_id.filter_map do |id, name|
       numbers = ecosystem_instance.catalog_version_numbers(name)
       name if numbers.any? { |number| number.present? && !stored.include?([id, number.to_s]) }
+    rescue StandardError => error
+      Rails.logger.error("Version comparison failed for #{self.name}/#{name}: #{error.class}: #{error.message}")
+      nil
     end
   end
 
   def sync_missing_packages
     changed = []
     names = missing_package_names do |names_by_id|
-      next unless ecosystem_instance.respond_to?(:catalog_version_numbers)
-
       changed.concat(packages_missing_versions(names_by_id))
     rescue StandardError => error
       Rails.logger.error("Version comparison failed for #{name} (#{ecosystem}): #{error.class}: #{error.message}")
