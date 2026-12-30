@@ -67,8 +67,16 @@ module Ecosystem
       end
     end
 
+    def packages_by_name
+      @packages_by_name ||= packages.each_with_object({}) { |pkg, index| index[pkg['P']] ||= pkg }
+    end
+
+    def catalog_version_numbers(name)
+      [packages_by_name.dig(name, 'V')]
+    end
+
     def all_package_names
-      packages.map{|p| p['P'] }
+      packages_by_name.keys
     end
 
     def recently_updated_package_names
@@ -76,7 +84,7 @@ module Ecosystem
     end
 
     def fetch_package_metadata_uncached(name)
-      packages.find{|p| p['P'] == name }
+      packages_by_name[name]
     end
 
     def map_package_metadata(pkg_metadata)

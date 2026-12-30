@@ -17,6 +17,19 @@ class NixpkgsTest < ActiveSupport::TestCase
     Ecosystem::Nixpkgs.class_variable_set(:@@packages_cache, { 'unstable' => { 'packages' => packages } })
   end
 
+  test 'daily sync skips entries without pname and imports valid attribute paths once' do
+    @registry.save!
+    stub_packages('bad' => { 'version' => '2' },
+                  'python313Packages.numpy' => { 'pname' => 'numpy', 'version' => '2.3.5' })
+    bad = @registry.packages.create!(name: 'bad', ecosystem: 'nixpkgs')
+    good = @registry.packages.create!(name: 'python313Packages.numpy', ecosystem: 'nixpkgs')
+    @registry.sync_missing_packages_async
+    assert_empty bad.versions
+    assert_equal ['2.3.5'], good.versions.pluck(:number)
+    @registry.expects(:sync_package).never
+    @registry.sync_missing_packages_async
+  end
+
   test 'registry_url' do
     registry_url = @ecosystem.registry_url(@package)
     assert_equal registry_url, 'https://search.nixos.org/packages?channel=unstable&query=numpy'

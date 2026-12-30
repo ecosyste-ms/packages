@@ -11,6 +11,29 @@ class RegistryImportCoverageTest < ActiveSupport::TestCase
     Registry.find(@registry.id).metadata.fetch('import_coverage')
   end
 
+  test 'one malformed version does not block other updates or new packages' do
+    @registry.packages.create!(name: 'openssl', ecosystem: 'debian')
+    @registry.packages.create!(name: 'curl', ecosystem: 'debian')
+    @source.stubs(:all_package_names).returns(%w[openssl curl redis])
+    @source.stubs(:catalog_version_numbers).with('openssl').raises(ArgumentError, 'invalid entry')
+    @source.stubs(:catalog_version_numbers).with('curl').returns(['2.0'])
+    @registry.expects(:sync_package).with('redis', force: false)
+    @registry.expects(:sync_package).with('curl', force: true)
+    @registry.sync_missing_packages_async
+    assert_equal ['complete', 1], coverage.values_at('state', 'missing')
+  end
+
+  test 'daily sync still checks existing packages beyond the new name limit' do
+    names = Array.new(10_000) { |i| "new-#{i}" }
+    @registry.packages.create!(name: 'curl', ecosystem: 'debian')
+    @source.stubs(:all_package_names).returns(names + ['curl'])
+    @source.stubs(:catalog_version_numbers).with('curl').returns(['2.0'])
+    @registry.expects(:sync_packages).with(names.first(Registry::MISSING_PACKAGE_NAMES_LIMIT))
+    @registry.expects(:sync_packages).with(['curl'], force: true)
+    @registry.sync_missing_packages_async
+    assert_equal ['complete', 10_001, 10_000], coverage.values_at('state', 'scanned', 'missing')
+  end
+
   test 'a registry loaded before a scan preserves coverage when extra counts change' do
     stale = Registry.find(@registry.id)
     @source.stubs(:all_package_names).returns(['redis'])
@@ -57,6 +80,7 @@ class RegistryImportCoverageTest < ActiveSupport::TestCase
     registry.packages.create!(name: 'org.andstatus.game2048', ecosystem: 'fdroid')
     stub_request(:get, 'https://f-droid.org/repo/index-v1.json').to_return(body: file_fixture('fdroid/index-v1.json'))
     registry.expects(:sync_packages).with(%w[eu.quelltext.counting org.secuso.privacyfriendly2048])
+    registry.expects(:sync_packages).with(['org.andstatus.game2048'], force: true)
     registry.sync_missing_packages_async
     scan = registry.reload.metadata.fetch('import_coverage')
     assert_equal ['complete', 3, 1, 2], scan.values_at('state', 'published', 'matched', 'missing')
@@ -166,7 +190,8 @@ class RegistryImportCoverageTest < ActiveSupport::TestCase
     @registry.packages.create!(name: 'redis', ecosystem: 'debian', status: 'removed')
     @registry.packages.create!(name: 'openssl', ecosystem: 'debian')
     @registry.packages.create!(name: 'old', ecosystem: 'debian')
-    @source.stubs(:all_package_names).returns(%w[openssl redis redis evince])
+    @source.stubs(:packages).returns(%w[openssl redis redis evince].map { |name| { name: name, version: '1.0' } })
+    @registry.expects(:sync_packages).with(['openssl'], force: true)
     @registry.expects(:sync_packages).with(%w[redis evince])
     @registry.sync_missing_packages_async
 
@@ -179,6 +204,94 @@ class RegistryImportCoverageTest < ActiveSupport::TestCase
     assert_equal 1, coverage['missing']
     assert_equal 1, coverage['unlisted']
     assert_in_delta Time.current, Time.iso8601(coverage['checked_at']), 2
+  end
+
+  test 'daily sync imports a changed FreeBSD port once even inside the cooldown' do
+    registry = Registry.create!(name: 'freebsd-14-amd64', ecosystem: 'freebsd',
+                                url: 'https://pkg.freebsd.org/FreeBSD:14:amd64/latest')
+    registry.ecosystem_instance.stubs(:packagesite_yaml_path).returns(file_fixture('freebsd/packagesite.yaml').to_s)
+    package = registry.packages.create!(name: 'aa-styled', ecosystem: 'freebsd', last_synced_at: 1.hour.ago)
+    package.versions.create!(registry: registry, number: '0.0.9')
+
+    registry.sync_missing_packages_async
+    assert_equal %w[0.0.9 0.1.0], package.versions.order(:number).pluck(:number)
+    assert_equal 1, registry.reload.metadata.dig('import_coverage', 'missing')
+
+    current = package.versions.find_by!(number: '0.1.0')
+    current.update!(status: 'removed')
+    registry.sync_missing_packages_async
+    assert_nil current.reload.status
+    registry.expects(:sync_package).never
+    registry.sync_missing_packages_async
+    assert_equal 0, registry.reload.metadata.dig('import_coverage', 'missing')
+  end
+
+  test 'daily sync restores only the published APK revision when an Alpine package returns' do
+    registry = Registry.create!(name: 'alpine-edge', ecosystem: 'alpine', version: 'edge', url: 'https://example.org/alpine')
+    registry.ecosystem_instance.stubs(:packages).returns([
+      { 'P' => 'busybox', 'V' => '1.37.0-r18', 'A' => 'x86_64', 'r' => 'main', 't' => '1750000000' }
+    ])
+    package = registry.packages.create!(name: 'busybox', ecosystem: 'alpine', last_synced_at: Time.current)
+    historical = package.versions.create!(registry: registry, number: '1.37.0-r17')
+    current = package.versions.create!(registry: registry, number: '1.37.0-r18')
+    package.update!(status: 'removed')
+    package.check_status
+    assert_equal 'active', package.reload[:status]
+    assert_equal 'removed', current.reload.status
+
+    registry.sync_missing_packages_async
+    assert_nil current.reload.status
+    assert_equal 'removed', historical.reload.status
+    assert_equal current.number, package.reload.latest_release_number
+    registry.expects(:sync_package).never
+    registry.sync_missing_packages_async
+  end
+
+  %w[alpine adelie postmarketos].each do |ecosystem|
+    test "daily #{ecosystem} sync imports APK revisions and skips inactive packages" do
+      registry = Registry.create!(name: ecosystem, ecosystem: ecosystem, url: "https://example.org/#{ecosystem}")
+      registry.ecosystem_instance.stubs(:packages).returns(%w[busybox retired].map do |name|
+        { 'P' => name, 'V' => '1.37.0-r18', 'A' => 'x86_64', 'r' => 'main', 't' => '1750000000' }
+      end)
+      package = registry.packages.create!(name: 'busybox', ecosystem: ecosystem, last_synced_at: 1.hour.ago)
+      package.versions.create!(registry: registry, number: '1.37.0-r17')
+      retired = registry.packages.create!(name: 'retired', ecosystem: ecosystem, status: 'removed')
+
+      registry.sync_missing_packages_async
+      assert_equal %w[1.37.0-r17 1.37.0-r18], package.versions.order(:number).pluck(:number)
+      assert_empty retired.versions
+      assert_equal 0, registry.reload.metadata.dig('import_coverage', 'missing')
+    end
+  end
+
+  test 'daily Debian sync finds a missing suite version even when the newest is stored' do
+    @source.stubs(:packages).returns([{ name: 'openssl', version: '3.0.1', suite: 'stable' },
+                                      { name: 'openssl', version: '3.0.2', suite: 'security' }])
+    package = @registry.packages.create!(name: 'openssl', ecosystem: 'debian')
+    package.versions.create!(registry: @registry, number: '3.0.2')
+    @registry.expects(:sync_package).with('openssl', force: true).once
+    @registry.sync_missing_packages_async
+    assert_equal 0, coverage['missing']
+  end
+
+  test 'the refresh limit leaves room for new names and later scans drain the backlog' do
+    registry = Registry.create!(name: 'guix', ecosystem: 'guix', url: 'https://guix.gnu.org')
+    registry.ecosystem_instance.stubs(:packages).returns(%w[hello bash grep].to_h do |name|
+      [name, [{ 'name' => name, 'version' => '1.0' }, { 'name' => name, 'version' => '2.0' }]]
+    end)
+    %w[hello bash].each do |name|
+      package = registry.packages.create!(name: name, ecosystem: 'guix')
+      package.versions.create!(registry: registry, number: '2.0')
+    end
+
+    Rails.logger.expects(:warn).with(regexp_matches(/guix .*2 packages need updates, deferring 1/))
+    stub_const(Registry, :CATALOG_REFRESH_LIMIT, 1) do
+      registry.sync_missing_packages_async
+      assert_equal 2, registry.packages.find_by!(name: 'grep').versions.count
+      assert_equal 5, registry.versions.count
+      registry.sync_missing_packages_async
+      assert_equal 6, registry.versions.count
+    end
   end
 
   test 'a missing Alpine component leaves the scan partial and available packages can still sync' do

@@ -136,6 +136,10 @@ module Ecosystem
       @atom_paths
     end
 
+    def catalog_version_numbers(name)
+      atom_paths.fetch(name, []).map { |path| rec_path_pv(path) }
+    end
+
     def all_package_names
       @incomplete_index = refresh_md5_cache.nil?
       atom_paths.keys.sort

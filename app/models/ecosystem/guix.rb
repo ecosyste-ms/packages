@@ -71,6 +71,10 @@ module Ecosystem
       index
     end
 
+    def catalog_version_numbers(name)
+      packages.fetch(name, []).pluck('version')
+    end
+
     def all_package_names
       packages.keys
     end

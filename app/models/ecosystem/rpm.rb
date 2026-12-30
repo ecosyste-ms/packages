@@ -75,6 +75,10 @@ module Ecosystem
       false
     end
 
+    def catalog_version_numbers(name)
+      packages_by_name.fetch(name, {}).keys
+    end
+
     def all_package_names
       prepare_batch_sync
       packages_by_name.keys

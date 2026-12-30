@@ -20,7 +20,7 @@ class Registry::ImportCoverage
 
   def existing_names(batch)
     columns = @rpm ? [:name, :status, :last_synced_at] : [:name, :status]
-    rows = @registry.packages.where(name: batch).pluck(*columns)
+    rows = @registry.packages.where(name: batch).pluck(*columns, :id)
     @matched += rows.length
     @inactive += rows.count { |_, status| status != 'active' }
     # Relisted Debian and Ubuntu packages count as present but still need a sync.
@@ -29,6 +29,10 @@ class Registry::ImportCoverage
     if @rpm
       interrupted, rows = rows.partition { |_, status, synced_at| status == 'active' && synced_at.nil? }
       @interrupted += interrupted.size
+    end
+    if block_given?
+      active = rows.select { |row| row[1] == 'active' }
+      yield active.to_h { |row| [row.last, row.first] }
     end
     rows.map(&:first).to_set
   end

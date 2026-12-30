@@ -36,6 +36,18 @@ class OpenbsdTest < ActiveSupport::TestCase
     @row = @ecosystem.fetch_package_metadata_uncached("devel/git")
   end
 
+  test "daily sync imports the indexed versions once" do
+    @registry.save!
+    @registry.stubs(:ecosystem_instance).returns(@ecosystem)
+    @registry.stubs(:all_package_names).returns(["devel/git"])
+    package = @registry.packages.create!(name: "devel/git", ecosystem: "openbsd", last_synced_at: Time.current)
+
+    @registry.sync_missing_packages_async
+    assert_equal ["2.49.0"], package.versions.order(:number).pluck(:number)
+    @registry.expects(:sync_package).never
+    @registry.sync_missing_packages_async
+  end
+
   test "registry_url" do
     assert_equal "https://cvsweb.openbsd.org/cgi-bin/cvsweb/ports/devel/git/", @ecosystem.registry_url(@package)
   end

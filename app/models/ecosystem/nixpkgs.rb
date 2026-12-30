@@ -142,6 +142,13 @@ module Ecosystem
       connection.get
     end
 
+    def catalog_version_numbers(name)
+      pkg = packages[name]
+      return [] if pkg.blank? || pkg['pname'].blank?
+
+      [pkg['version']]
+    end
+
     def all_package_names
       packages.keys
     end

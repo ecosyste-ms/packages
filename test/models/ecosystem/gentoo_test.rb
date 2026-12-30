@@ -35,6 +35,22 @@ class GentooTest < ActiveSupport::TestCase
     FileUtils.rm_rf(@fixture_tmpdir) if @fixture_tmpdir.present?
   end
 
+  test "daily sync imports the indexed versions once" do
+    @registry.save!
+    @registry.stubs(:ecosystem_instance).returns(@ecosystem)
+    @registry.stubs(:all_package_names).returns(["app-misc/demo"])
+    package = @registry.packages.create!(name: "app-misc/demo", ecosystem: "gentoo", last_synced_at: Time.current)
+
+    @registry.sync_missing_packages_async
+    assert_equal ["1.0-r1", "2.0"], package.versions.order(:number).pluck(:number)
+    revision = package.versions.find_by!(number: "1.0-r1")
+    revision.update!(status: "removed")
+    @registry.sync_missing_packages_async
+    assert_nil revision.reload.status
+    @registry.expects(:sync_package).never
+    @registry.sync_missing_packages_async
+  end
+
   test "registry_url points at packages.gentoo.org" do
     pkg = Package.new(ecosystem: "gentoo", name: "app-misc/demo")
 

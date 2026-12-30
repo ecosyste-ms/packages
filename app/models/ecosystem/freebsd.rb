@@ -146,6 +146,10 @@ module Ecosystem
       @packages_by_name ||= {}
     end
 
+    def catalog_version_numbers(name)
+      [packages_by_name.dig(name, 'version')]
+    end
+
     def all_package_names
       packages_by_name.keys.sort
     end
@@ -206,6 +210,7 @@ module Ecosystem
     end
 
     def update_existing_versions(package, versions_metadata)
+      super
       metadata_by_number = versions_metadata.each_with_object({}) do |version, result|
         version = version.with_indifferent_access
         result[version[:number].to_s] = (version[:metadata] || {}).stringify_keys

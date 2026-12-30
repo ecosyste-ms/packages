@@ -30,6 +30,20 @@ class DebSuitesTest < ActiveSupport::TestCase
     @ecosystem = @registry.ecosystem_instance
   end
 
+  test 'daily sync restores a relisted version of an active source package' do
+    package = @registry.packages.create!(name: 'openssl', ecosystem: 'debian', last_synced_at: Time.current)
+    version = package.versions.create!(number: '3.0.20-1', status: 'removed')
+    Dir.mktmpdir do |dir|
+      release = write_sources(dir, 'release', sources_entry(version.number), :gz)
+      @ecosystem.stubs(:components).returns(['main'])
+      @ecosystem.stubs(:download_sources).returns(release)
+      @registry.sync_missing_packages_async
+      assert_nil version.reload.status
+      @registry.expects(:sync_package).never
+      @registry.sync_missing_packages_async
+    end
+  end
+
   test 'Docker usage matches the distro even when packages share a component and name' do
     load Rails.root.join('db/deb_seeds.rb')
     parrot, devuan = %w[parrot-7 devuan-6].map do |name|
