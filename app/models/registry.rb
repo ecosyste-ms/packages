@@ -591,13 +591,16 @@ class Registry < ApplicationRecord
           .pluck(:id)
           .to_set
 
+        retry_offset = 0
         all_versions.each do |version|
           next unless version_ids_without_dependencies.include?(version.id)
 
           deps = begin
                   ecosystem_instance.dependencies_metadata(name, version.number, package_metadata)
-                rescue Ecosystem::Base::DependenciesUnavailable
-                  RetryVersionDependenciesWorker.perform_in(1.minute + rand(60), id, version.id)
+                rescue Ecosystem::Base::DependenciesUnavailable => error
+                  delay = [60, error.retry_after].max + retry_offset + rand(60)
+                  RetryVersionDependenciesWorker.perform_in(delay, id, version.id)
+                  retry_offset += 1
                   []
                 rescue StandardError
                   []

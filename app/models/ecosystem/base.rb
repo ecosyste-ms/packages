@@ -6,7 +6,16 @@ module Ecosystem
   class Base
     # Raised when a registry's package catalog cannot be loaded, so the failure is not mistaken for an empty catalog
     class CatalogUnavailable < RuntimeError; end
-    class DependenciesUnavailable < RuntimeError; end
+    class DependenciesUnavailable < RuntimeError
+      def initialize(message, retry_at: nil)
+        @retry_at = retry_at
+        super(message)
+      end
+
+      def retry_after
+        @retry_at ? [(@retry_at - Time.current).ceil, 0].max : 0
+      end
+    end
 
     attr_accessor :registry
     attr_accessor :registry_url
@@ -162,8 +171,16 @@ module Ecosystem
     end
 
     def dependency_json(url)
+      if @dependency_retry_at && @dependency_retry_at > Time.current
+        raise DependenciesUnavailable.new("Dependency requests paused", retry_at: @dependency_retry_at)
+      end
+
       response = request(url, headers: { "Accept" => "application/json" })
       return nil if [400, 404, 410].include?(response.status)
+      if response.status == 429 || (response.status == 503 && response.headers['Retry-After'].present?)
+        @dependency_retry_at = dependency_retry_time(response.headers['Retry-After'].to_s)
+        raise DependenciesUnavailable.new("HTTP #{response.status} fetching #{url}", retry_at: @dependency_retry_at)
+      end
       raise DependenciesUnavailable, "HTTP #{response.status} fetching #{url}" unless response.success?
 
       json = Oj.load(response.body)
@@ -171,6 +188,13 @@ module Ecosystem
       json
     rescue Faraday::Error, Oj::ParseError => e
       raise DependenciesUnavailable, e.message
+    end
+
+    def dependency_retry_time(value)
+      delay = value.match?(/\A\d+\z/) ? value.to_i : (Time.httpdate(value) - Time.current).ceil
+      delay.clamp(60, 1.day.to_i).seconds.from_now
+    rescue ArgumentError
+      1.minute.from_now
     end
 
     def fetch_package_metadata(name, version: nil)

@@ -4,6 +4,11 @@ class RetryVersionDependenciesWorker
   sidekiq_options queue: :versions, retry: 5, lock: :until_executed, lock_ttl: 1.day.to_i
   sidekiq_throttle_as :registry_host
 
+  sidekiq_retry_in do |count, error|
+    minimum = error.is_a?(Ecosystem::Base::DependenciesUnavailable) ? error.retry_after : 0
+    [120 * (3**count), minimum].max
+  end
+
   def perform(registry_id, version_id)
     version = Version.find_by(id: version_id)
     package = version&.package

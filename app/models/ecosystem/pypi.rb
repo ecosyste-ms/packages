@@ -215,13 +215,23 @@ module Ecosystem
 
     def fetch_version(name, version)
       version_json(name, version) || {}
-    rescue DependenciesUnavailable
+    rescue StandardError
       {}
     end
 
     def version_json(name, version)
       @version_cache ||= {}
-      @version_cache[[name, version]] ||= dependency_json("#{@registry_url}/pypi/#{name}/#{version}/json")
+      key = [name, version]
+      unless @version_cache.key?(key)
+        @version_cache[key] = begin
+          dependency_json("#{@registry_url}/pypi/#{name}/#{version}/json")
+        rescue DependenciesUnavailable => e
+          e
+        end
+      end
+      result = @version_cache[key]
+      raise result if result.is_a?(DependenciesUnavailable)
+      result
     end
 
     def clear_version_cache

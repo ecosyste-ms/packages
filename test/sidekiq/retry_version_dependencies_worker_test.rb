@@ -15,7 +15,8 @@ class RetryVersionDependenciesWorkerTest < ActiveSupport::TestCase
     stub_request(:get, "#{url}/0.1.0-dev.2/dependencies").to_return(status: 404)
     stub_request(:get, "#{url}/0.1.0/dependencies").to_return(
       { status: 503, body: '{"errors":[{"detail":"Service unavailable"}]}' },
-      { status: 429 }, { body: file_fixture('cargo/dependencies') }
+      { status: 429, headers: { 'Retry-After' => 15.minutes.from_now.httpdate } },
+      { body: file_fixture('cargo/dependencies') }
     )
 
     SyncPackageWorker.new.perform(registry.id, 'parameters_lib', true)
@@ -26,11 +27,46 @@ class RetryVersionDependenciesWorkerTest < ActiveSupport::TestCase
     assert_equal [[registry.id, version.id]], RetryVersionDependenciesWorker.jobs.pluck('args')
 
     worker = RetryVersionDependenciesWorker.new
-    assert_raises(Ecosystem::Base::DependenciesUnavailable) { worker.perform(registry.id, version.id) }
+    error = assert_raises(Ecosystem::Base::DependenciesUnavailable) { worker.perform(registry.id, version.id) }
+    backoff = RetryVersionDependenciesWorker.sidekiq_retry_in_block
+    assert_operator backoff.call(0, error), :>=, 898
+    assert_operator backoff.call(4, error), :>=, 2.hours.to_i
     2.times { worker.perform(registry.id, version.id) }
     assert_equal [['regex', '^1.5.0']], version.reload.dependencies.pluck(:package_name, :requirements)
     assert_requested :get, "#{url}/0.1.0/dependencies", times: 3
     assert_requested :get, "#{url}/versions?per_page=100&sort=date", times: 1
+  end
+
+  test 'PyPI pauses the import after rate limiting and defers both dependency fetches' do
+    registry = Registry.create!(name: 'pypi.org', url: 'https://pypi.org', ecosystem: 'pypi')
+    release = [{ upload_time: '2026-01-01', digests: { sha256: 'abc' } }]
+    metadata = { info: { name: 'client' }, releases: { '1.0' => release, '2.0' => release } }
+    stub_request(:get, 'https://pypi.org/pypi/client/json').to_return(body: metadata.to_json)
+    stub_request(:get, 'https://pypistats.org/api/packages/client/recent').to_return(body: '{}')
+    versions = %r{https://pypi.org/pypi/client/[^/]+/json}
+    stub_request(:get, versions).to_return(status: 429, headers: { 'Retry-After' => '900' })
+    earliest = 15.minutes.from_now.to_f
+    SyncPackageWorker.new.perform(registry.id, 'client', true)
+
+    assert_requested :get, versions, times: 1
+    jobs = RetryVersionDependenciesWorker.jobs
+    assert_equal registry.packages.sole.versions.ids.sort, jobs.map { |job| job['args'].last }.sort
+    assert_equal 2, jobs.length
+    jobs.each { |job| assert_operator job['at'], :>=, earliest }
+  end
+
+  test 'PyPI shares failed lookups but retries only transient errors' do
+    registry = Registry.new(url: 'https://pypi.org', ecosystem: 'pypi')
+    importer = registry.ecosystem_instance
+    url = 'https://pypi.org/pypi/client/1.0/json'
+    stub_request(:get, url).to_return({ status: 503 }, { status: 404 })
+    assert_nil importer.version_licenses('client', '1.0')
+    assert_raises(Ecosystem::Base::DependenciesUnavailable) { importer.dependencies_metadata('client', '1.0', nil) }
+    importer.clear_version_cache
+    assert_nil importer.version_licenses('client', '1.0')
+    assert_empty importer.dependencies_metadata('client', '1.0', nil)
+    assert_requested :get, url, times: 2
+    assert_nil importer.version_licenses('client', "bad\x00version")
   end
 
   test 'PyPI retries link extras to the base package' do
