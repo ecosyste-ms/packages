@@ -202,14 +202,14 @@ class SwiftpmTest < ActiveSupport::TestCase
   test 'dependencies_metadata' do
     stub_request(:get, "https://repos.ecosyste.ms/api/v1/repositories/lookup?url=https://github.com/swift-cloud/Compute")
       .to_return({ status: 200, body: file_fixture('swiftpm/lookup?url=https:%2F%2Fgithub.com%2Fswift-cloud%2FCompute') })
-    stub_request(:get, "https://raw.githubusercontent.com/swift-cloud/Compute/1.11.0/Package.resolved")
-      .to_return({ status: 200, body: file_fixture('swiftpm/Package.resolved') })
+    stub_request(:get, "https://raw.githubusercontent.com/swift-cloud/Compute/1.11.0/Package.swift")
+      .to_return({ status: 200, body: file_fixture('swiftpm/Package.swift') })
     package_metadata = @ecosystem.package_metadata('github.com/swift-cloud/Compute')
     dependencies_metadata = @ecosystem.dependencies_metadata('github.com/swift-cloud/Compute', '1.11.0', package_metadata)
     
     assert_equal [
-      {:package_name=>"github.com/krzyzanowskim/cryptoswift", :requirements=>"1.6.0", :kind=>"runtime", :ecosystem=>"swiftpm"},
-      {:package_name=>"github.com/apple/swift-docc-plugin", :requirements=>"1.0.0", :kind=>"runtime", :ecosystem=>"swiftpm"}
+      {:package_name=>"github.com/krzyzanowskim/cryptoswift", :requirements=>">= 1.6.0, < 2.0.0", :kind=>"runtime", :ecosystem=>"swiftpm"},
+      {:package_name=>"github.com/apple/swift-docc-plugin", :requirements=>"= 1.0.0", :kind=>"runtime", :ecosystem=>"swiftpm"}
     ], dependencies_metadata
   end
 

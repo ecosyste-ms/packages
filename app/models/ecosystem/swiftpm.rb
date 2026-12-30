@@ -165,15 +165,14 @@ module Ecosystem
     end
 
     def dependencies_metadata(name, version, package)
-      url = resolved_file_url(package[:repository_url], version)
+      url = manifest_url(package&.dig(:repository_url) || "https://#{name}", version)
       return [] unless url
-      deps = get_raw_no_exception(url)
-      return [] unless deps.present?
-      result = Bibliothecary::Parsers::SwiftPM.parse_package_resolved(deps)
-      dependencies = result.is_a?(Bibliothecary::ParserResult) ? result.dependencies : result
-      dependencies.map do |dep|
-        dep_hash = dep.is_a?(Bibliothecary::Dependency) ? dep.to_h : dep
-        package_name = dep_hash[:name]
+      manifest = dependency_body(url, accept: 'text/plain')
+      return [] if manifest.blank?
+
+      result = Bibliothecary::Parsers::SwiftPM.parse_package_swift(manifest)
+      result.dependencies.map do |dep|
+        package_name = dep.name
         normalized_name = self.class.normalized_package_name(package_name)
         if normalized_name && normalized_name != package_name
           exact_id = registry.packages.where(name: package_name).pick(:id)
@@ -183,32 +182,30 @@ module Ecosystem
         end
         {
           package_name: package_name,
-          requirements: dep_hash[:requirement],
-          kind: dep_hash[:type],
+          requirements: dep.requirement,
+          kind: dep.type,
           ecosystem: 'swiftpm'
         }
-      end
-    rescue StandardError
-      []
+      end.uniq
     end
 
-    def resolved_file_url(repository_url, version)
+    def manifest_url(repository_url, version)
       uri = URI.parse(repository_url.to_s)
       return unless uri.is_a?(URI::HTTPS) && uri.userinfo.nil?
       ref = ERB::Util.url_encode(version.to_s)
 
       if full_name = github_repository_name(repository_url)
-        "https://raw.githubusercontent.com/#{full_name}/#{ref}/Package.resolved"
+        "https://raw.githubusercontent.com/#{full_name}/#{ref}/Package.swift"
       elsif uri.host&.casecmp?('gitlab.com') && (full_name = GitlabUrlParser.parse(repository_url))
-        "https://gitlab.com/api/v4/projects/#{ERB::Util.url_encode(full_name)}/repository/files/Package.resolved/raw?ref=#{ref}"
+        "https://gitlab.com/api/v4/projects/#{ERB::Util.url_encode(full_name)}/repository/files/Package.swift/raw?ref=#{ref}"
       elsif uri.host&.casecmp?('bitbucket.org') && (full_name = BitbucketUrlParser.parse(repository_url))
-        "https://api.bitbucket.org/2.0/repositories/#{full_name}/src/#{ref}/Package.resolved"
+        "https://api.bitbucket.org/2.0/repositories/#{full_name}/src/#{ref}/Package.swift"
       elsif full_name = ForgeUrlParser.parse(repository_url)
         base = ForgeUrlParser.parse_to_full_url(repository_url).delete_suffix("/#{full_name}")
         if ForgeUrlParser.new(repository_url).gitlab?
-          "#{base}/api/v4/projects/#{ERB::Util.url_encode(full_name)}/repository/files/Package.resolved/raw?ref=#{ref}"
+          "#{base}/api/v4/projects/#{ERB::Util.url_encode(full_name)}/repository/files/Package.swift/raw?ref=#{ref}"
         else
-          "#{base}/api/v1/repos/#{full_name}/raw/Package.resolved?ref=#{ref}"
+          "#{base}/api/v1/repos/#{full_name}/raw/Package.swift?ref=#{ref}"
         end
       end
     rescue URI::InvalidURIError
