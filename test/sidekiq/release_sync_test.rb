@@ -277,7 +277,7 @@ class ReleaseSyncTest < ActionDispatch::IntegrationTest
       { body: { items: [{ items: entries.last(1) }] }.to_json },
       { body: { items: [{ items: entries }] }.to_json })
     stub_request(:get, 'https://azuresearch-usnc.nuget.org/query?q=packageid:example').to_return(body: '{"data":[]}')
-    stub_request(:get, %r{https://api.nuget.org/v3-flatcontainer/example/}).to_return(status: 404)
+    stub_request(:get, %r{\Ahttps://api\.nuget\.org/v3-flatcontainer/example/}).to_return(status: 404)
 
     2.times { registry.sync_recently_updated_packages_async }
     assert_equal 1, SyncPackageWorker.jobs.size
