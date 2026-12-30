@@ -88,6 +88,8 @@ module Ecosystem
       response = request(url)
       return "removed" if [400, 404, 410].include?(response.status)
       return false unless response.success?
+    rescue RateLimited
+      raise
     rescue VersionsUnavailable, Faraday::Error, Oj::ParseError
       false
     end
