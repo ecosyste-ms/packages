@@ -219,7 +219,7 @@ namespace :packages do
     end
   end
 
-  desc 'refresh download counts for the top-download npm packages'
+  desc 'refresh npm downloads for critical packages and leaders by downloads or dependent repositories'
   task update_top_download_counts: :environment do
     with_rake_lock('packages:update_top_download_counts') do
       Registry.where(ecosystem: 'npm').find_each do |r|

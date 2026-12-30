@@ -83,6 +83,25 @@ class UpdateDownloadCountsWorkerTest < ActiveSupport::TestCase
     Sidekiq.unstub(:redis)
   end
 
+  test 'daily refresh combines both rankings and critical packages before batching' do
+    stub_download_queue(500)
+    package('popular', downloads: 500)
+    package('widely-used', dependent_repos_count: 500)
+    package('overlap', downloads: 400, dependent_repos_count: 400, critical: true)
+    package('@scope/critical', critical: true)
+    package('fresh', downloads: 300, dependent_repos_count: 300, downloads_updated_at: Time.current)
+    package('fresh-critical', critical: true, downloads_updated_at: Time.current)
+    package('below-cutoff', downloads: 200, dependent_repos_count: 200)
+    package('removed', downloads: 600, dependent_repos_count: 600, critical: true, status: 'removed')
+
+    stub_const(Registry, :DAILY_DOWNLOAD_RANK_LIMIT, 3) do
+      Rake::Task['packages:update_top_download_counts'].execute
+    end
+
+    names = UpdateDownloadCountsWorker.jobs.flat_map { |job| job['args'].last }
+    assert_equal %w[@scope/critical overlap popular widely-used], names.sort
+  end
+
   test 'top refresh rechecks freshness at execution and leaves the cursor alone' do
     stub_download_queue(500)
     a = package('aaa', downloads: 50)
