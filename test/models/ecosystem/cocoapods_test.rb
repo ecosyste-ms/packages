@@ -191,12 +191,27 @@ class CocoapodsTest < ActiveSupport::TestCase
     assert_empty pod_dependencies('Kit', '2.0', subspecs: children, default_subspecs: 'none')
   end
 
-  test 'an unavailable podspec is retried rather than recorded as dependency-free' do
+  test 'a missing podspec skips retries but a CDN failure is retryable' do
     stub_request(:get, "https://cdn.cocoapods.org/Specs/2/2/2/AppNetworkManager/1.0.0/AppNetworkManager.podspec.json")
-      .to_return(status: 404)
+      .to_return({ status: 404 }, { status: 503 })
+    assert_empty @ecosystem.dependencies_metadata('AppNetworkManager', '1.0.0', nil)
     assert_raises(Ecosystem::Base::DependenciesUnavailable) do
       @ecosystem.dependencies_metadata('AppNetworkManager', '1.0.0', nil)
     end
+  end
+
+  test 'legacy test specs and malformed entries do not affect runtime dependencies' do
+    deps = pod_dependencies('Kit', '1.0', ios: [], subspecs: [
+      nil, { name: 'Tests', test_type: 'unit', dependencies: { 'Quick' => [] } },
+      { name: 'Core', dependencies: { 'Broken' => [false], 'Logger' => '~> 2' } }
+    ])
+    assert_equal [['Logger', '~> 2']], deps.pluck(:package_name, :requirements)
+  end
+
+  test 'keeps distinct requirements across platforms without counting identical ones twice' do
+    deps = pod_dependencies('Kit', '1.0', ios: { dependencies: { 'Logger' => ['~> 2'] } },
+      tvos: { dependencies: { 'Logger' => ['~> 2'] } }, osx: { dependencies: { 'Logger' => ['~> 1'] } })
+    assert_equal ['~> 1', '~> 2'], deps.pluck(:requirements).sort
   end
 
   def pod_dependencies(name, version, **fields)
