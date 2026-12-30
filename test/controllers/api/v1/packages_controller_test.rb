@@ -6,6 +6,16 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     @package = @registry.packages.create(ecosystem: 'cargo', name: 'rand', metadata: {foo: 'bar'})
   end
 
+  test 'status check time stays internal on full and compact package responses' do
+    @package.update!(last_synced_at: 1.day.ago, last_status_checked_at: Time.current)
+    [false, true].each do |compact|
+      get api_v1_registry_package_path(@registry, @package), params: { compact: compact }
+      assert_response :success
+      refute response.parsed_body.key?('last_status_checked_at')
+      assert_equal @package.last_synced_at.as_json, response.parsed_body.fetch('last_synced_at') unless compact
+    end
+  end
+
   test 'registry lists preserve distinct snapshots of the same size and repository' do
     tags = 500.times.map { |i| {'name' => "v#{i}", 'sha' => i.to_s.rjust(40, '0')} }
     snapshot = {'id' => 123, 'tags' => tags, 'license' => 'MIT'}

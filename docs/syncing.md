@@ -90,7 +90,9 @@ A package is considered ["outdated"](../app/models/package.rb) when `last_synced
 
 Sync jobs are capped per registry host so we don't overwhelm upstream services. Each registry can have a `rate_limit` (jobs per second, fractional values allowed) stored in its `metadata`; sidekiq-throttled enforces it at fetch time across all worker processes, and the periodic sweeps above cap their per-registry enqueue at what that limit can drain before the next tick. See [throttling.md](throttling.md) for how it works, which workers are covered, and how to tune a limit.
 
-Separately, several checks prevent redundant syncing of the same package:
+When a release import fails and the fallback status check leaves the package active, the attempt advances `last_synced_at` so other packages get a turn. A deferred sync keeps its original deadline.
+
+A standalone status check normally records `last_status_checked_at` and leaves the release cooldown alone. For Packagist packages and Homebrew casks, the worker runs a forced sync instead. A successful sync advances `last_synced_at` and restarts the cooldown.
 
 - [`Package#sync_async`](../app/models/package.rb#L310) skips the job entirely if the package was synced in the last 24 hours.
 - [`Registry#sync_package`](../app/models/registry.rb#L145) checks the same 24-hour window. If a recently-synced package is requested again, it schedules the sync to run after the 24 hours expire rather than dropping it.
@@ -115,7 +117,7 @@ Beyond core package sync, several jobs enrich packages with data from other sour
 | Every 30 min | `packages:sync_maintainers` | [`Package.sync_maintainers_async`](../app/models/package.rb#L101) -- syncs maintainer data for up to 1000 packages in supported ecosystems |
 | Every 30 min | `packages:update_rankings` | [`Package.update_rankings_async`](../app/models/package.rb#L110) -- calculates ranking percentiles for up to 1000 unranked packages |
 | Hourly | `packages:update_advisories` | [`Package.update_advisories`](../app/models/package.rb#L754) -- fetches recently changed advisories and updates affected packages |
-| Hourly | `packages:check_statuses` | [`Package.check_statuses_async`](../app/models/package.rb#L89) -- checks if up to 1000 packages not synced in 5+ weeks still exist (catches removed/unpublished packages) |
+| Hourly | `packages:check_statuses` | [`Package.check_statuses_async`](../app/models/package.rb) checks up to 1,000 active packages whose last sync was over five weeks ago and whose status hasn't been checked in five weeks. |
 | Daily 3am | `packages:update_docker_usages` | [`Package.update_docker_usages`](../app/models/package.rb#L800) -- pulls Docker dependency and download counts from docker.ecosyste.ms |
 | Daily 5am | `packages:update_extra_counts` | [`Registry.update_extra_counts`](../app/models/registry.rb#L18) -- updates aggregate registry metadata (active package counts, version totals, etc.) |
 | Every 2 hours | `packages:crawl_recently_updated_github_marketplace` | Crawls GitHub Actions marketplace for recently updated actions |

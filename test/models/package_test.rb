@@ -982,30 +982,42 @@ class PackageTest < ActiveSupport::TestCase
     @package.registry.ecosystem_instance.expects(:check_status).with(@package).returns(nil)
     @package.check_status
     assert_equal 'active', @package.read_attribute(:status)
-    assert_not_nil @package.last_synced_at
+    assert_not_nil @package.last_status_checked_at
   end
 
   test 'check_status sets removed when ecosystem returns removed' do
     @package.registry.ecosystem_instance.expects(:check_status).with(@package).returns('removed')
     @package.check_status
     assert_equal 'removed', @package.read_attribute(:status)
-    assert_not_nil @package.last_synced_at
+    assert_not_nil @package.last_status_checked_at
   end
 
-  test 'check_status always updates last_synced_at' do
-    @package.update_column(:status, 'active')
-    @package.update_column(:last_synced_at, 2.months.ago)
+  test 'scheduled checks wait five weeks after a status check or sync' do
+    Sidekiq::Queue.any_instance.stubs(:size).returns(0)
+    @package.update!(status: 'active', last_synced_at: 2.months.ago)
     @package.registry.ecosystem_instance.expects(:check_status).with(@package).returns(nil)
     @package.check_status
-    assert @package.last_synced_at > 1.minute.ago
+
+    CheckPackageStatusWorker.expects(:perform_async).never
+    Package.check_statuses_async
+    travel 6.weeks do
+      @package.update!(last_synced_at: 1.day.ago)
+      Package.check_statuses_async
+    end
+    travel 12.weeks do
+      CheckPackageStatusWorker.expects(:perform_async).with(@registry.id, @package.id)
+      Package.check_statuses_async
+    end
   end
 
-  test 'check_status leaves status untouched and stamps last_synced_at when ecosystem returns false' do
+  test 'an inconclusive status check records the attempt without changing status or sync time' do
     @package.update_columns(status: 'deprecated', last_synced_at: 2.months.ago)
+    synced_at = @package.reload.last_synced_at
     @package.registry.ecosystem_instance.expects(:check_status).with(@package).returns(false)
     @package.check_status
     assert_equal 'deprecated', @package.reload.read_attribute(:status)
-    assert @package.last_synced_at > 1.minute.ago
+    assert_equal synced_at, @package.last_synced_at
+    assert_operator @package.last_status_checked_at, :>, 1.minute.ago
   end
 
   test 'dependent_packages returns packages that depend on this package' do

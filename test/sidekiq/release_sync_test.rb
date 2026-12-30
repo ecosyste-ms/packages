@@ -105,6 +105,51 @@ class ReleaseSyncTest < ActionDispatch::IntegrationTest
     assert_operator @package.last_synced_at, :>, 1.minute.ago
   end
 
+  test 'a status check leaves an overdue release sync eligible' do
+    @package.update!(last_synced_at: 6.weeks.ago)
+    synced_at = @package.reload.last_synced_at
+    CheckPackageStatusWorker.new.perform(@registry.id, @package.id)
+    assert_equal synced_at, @package.reload.last_synced_at
+    assert_not_nil @package.last_status_checked_at
+
+    @package.sync_async
+    SyncPackageByIdWorker.new.perform(*SyncPackageByIdWorker.jobs.fetch(0)['args'])
+    assert_latest_release '1.5.1', @published_at
+  end
+
+  test 'an unsuccessful release import backs off when the crate still exists' do
+    @package.update!(last_synced_at: 6.weeks.ago)
+    stub_request(:get, 'https://crates.io/api/v1/crates/lazy_static/versions?per_page=100&sort=date')
+      .to_return(body: { versions: [] }.to_json)
+
+    SyncPackageByIdWorker.new.perform(@registry.id, @package.id)
+
+    assert_nil @package.reload.status
+    assert_equal ['1.5.0'], @package.versions.pluck(:number)
+    assert_operator @package.last_status_checked_at, :>, 1.minute.ago
+    refute Package.active.outdated.exists?(@package.id)
+    @package.sync_async
+    assert_empty SyncPackageByIdWorker.jobs
+    travel 25.hours do
+      @package.sync_async
+      assert_equal [@registry.id, @package.id], SyncPackageByIdWorker.jobs.sole['args']
+    end
+  end
+
+  test 'a deferred sync by id keeps the original deadline without checking status' do
+    deadline = @package.next_sync_at
+    SyncPackageByIdWorker.new.perform(@registry.id, @package.id)
+    assert_nil @package.reload.last_status_checked_at
+    assert_in_delta deadline.to_f, @package.next_sync_at.to_f, 0.001
+    job = SyncPackageWorker.jobs.fetch(0)
+    assert_in_delta deadline.to_f, job['at'], 1
+
+    travel_to deadline + 1.second do
+      SyncPackageWorker.new.perform(*job['args'])
+      assert_latest_release '1.5.1', @published_at
+    end
+  end
+
   test 'ordinary syncs still defer packages synced within a day' do
     SyncPackageWorker.new.perform(@registry.id, @package.name)
 

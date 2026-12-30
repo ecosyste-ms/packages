@@ -360,7 +360,7 @@ class HuggingfaceTest < ActiveSupport::TestCase
       new_name = "new/model#{i}"
       original = sync_model(registry, old_name, stored)
       original.update_columns(last_synced_at: 2.months.ago)
-      before = original.attributes.except("last_synced_at")
+      before = original.attributes.except("last_synced_at", "last_status_checked_at")
       redirect_model(old_name, new_name, incoming)
 
       SyncPackageWorker.new.perform(registry.id, old_name, true)
@@ -368,7 +368,7 @@ class HuggingfaceTest < ActiveSupport::TestCase
       UpdateVersionsWorker.new.perform(original.id)
       SyncPackageByIdWorker.new.perform(registry.id, original.id)
 
-      assert_equal before, original.reload.attributes.except("last_synced_at")
+      assert_equal before, original.reload.attributes.except("last_synced_at", "last_status_checked_at")
       assert_equal "a" * 40, original.versions.sole.number
       refute registry.packages.exists?(name: new_name)
     end
@@ -400,17 +400,18 @@ class HuggingfaceTest < ActiveSupport::TestCase
     assert_equal 2, target.versions.count
   end
 
-  test "a redirected status check advances the cooldown without changing status or identity" do
+  test "a redirected status check leaves the model eligible for sync without changing its identity" do
     registry = @registry.tap(&:save!)
     original = sync_model(registry, "first/tool", "first")
-    original.update_columns(last_synced_at: 2.months.ago)
-    before = original.attributes.except("last_synced_at")
+    original.update_columns(last_synced_at: 2.months.ago, last_status_checked_at: nil)
+    before = original.reload.attributes.except("last_status_checked_at")
     redirect_model(original.name, "second/tool", "second")
 
     CheckPackageStatusWorker.new.perform(registry.id, original.id)
 
-    refute Package.active.outdated.exists?(original.id)
-    assert_equal before, original.reload.attributes.except("last_synced_at")
+    assert Package.active.outdated.exists?(original.id)
+    assert_operator original.reload.last_status_checked_at, :>, 1.minute.ago
+    assert_equal before, original.attributes.except("last_status_checked_at")
   end
 
   test "an occupied destination preserves both packages and advances only the source cooldown" do

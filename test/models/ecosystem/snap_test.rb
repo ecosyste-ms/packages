@@ -355,14 +355,30 @@ class SnapTest < ActiveSupport::TestCase
       .to_return(status: 200, body: file_fixture('snap/info_gimp.json'))
     @registry.sync_package('gimp', force: true)
     package = @registry.packages.find_by!(name: 'gimp')
-    package.update_columns(last_synced_at: 2.days.ago)
+    package.update_columns(last_synced_at: 2.days.ago, last_status_checked_at: nil)
+    synced_at = package.reload.last_synced_at
 
     stub_request(:get, %r{\Ahttps://api\.snapcraft\.io/v2/snaps/info/gimp})
       .to_return(status: 404, body: '{"error-list":[{"code":"resource-not-found","message":"No snap named"}]}')
     Registry.find(@registry.id).sync_package('gimp', force: true)
 
     assert_equal 'removed', package.reload.status
-    assert_operator package.last_synced_at, :>, 1.minute.ago
+    assert_equal synced_at, package.last_synced_at
+    assert_operator package.last_status_checked_at, :>, 1.minute.ago
+  end
+
+  test 'sync by id checks a missing snap only once after the metadata request' do
+    @registry.save!
+    package = @registry.packages.create!(name: 'gimp', ecosystem: 'snap', last_synced_at: 2.days.ago)
+    url = 'https://api.snapcraft.io/v2/snaps/info/gimp'
+    stub_request(:get, url).with(query: hash_including('fields' => Ecosystem::Snap::FIELDS))
+      .to_return(status: 404, body: '{"error-list":[{"code":"resource-not-found"}]}')
+    status = stub_request(:get, url).to_return({ status: 404 }, { status: 200 })
+
+    SyncPackageByIdWorker.new.perform(@registry.id, package.id)
+
+    assert_requested status, times: 1
+    assert_equal 'removed', package.reload.status
   end
 
   test 'sync_package restores versions when a removed snap is served again' do
@@ -441,6 +457,23 @@ class SnapTest < ActiveSupport::TestCase
     SyncPackageWorker.expects(:perform_bulk).with(expected)
 
     @registry.sync_recently_updated_packages_async(period: 6.seconds)
+  end
+
+  test 'a failed import frees the next spare slot for another stale snap' do
+    @registry.rate_limit = 1
+    @registry.save!
+    stub_search_index
+    oldest = @registry.packages.create!(name: 'oldest', ecosystem: 'snap', last_synced_at: 5.days.ago)
+    @registry.packages.create!(name: 'older', ecosystem: 'snap', last_synced_at: 3.days.ago)
+    stub_request(:get, %r{\Ahttps://api\.snapcraft\.io/v2/snaps/info/oldest}).to_return(status: 503, body: '{}')
+
+    SyncPackageWorker.new.perform(@registry.id, oldest.name, true)
+
+    assert_nil oldest.reload.status
+    assert_operator oldest.last_status_checked_at, :>, 1.minute.ago
+    expected = %w[gimp spotify zoom-client jq older].map { |name| [@registry.id, name, true] }
+    SyncPackageWorker.expects(:perform_bulk).with(expected)
+    @registry.sync_recently_updated_packages_async(period: 5.seconds)
   end
 
   test 'recent sync still sweeps stale packages when the search index is down' do

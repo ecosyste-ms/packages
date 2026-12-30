@@ -133,8 +133,8 @@ module Ecosystem
 
     # A removed snap never gets as far as the status check in a normal sync.
     def handle_missing_package(name)
-      @registry.packages.find_by(name: name)&.check_status
-      false
+      @registry.packages.find_by(name: name)&.check_status(after_failed_sync: true)
+      nil
     end
 
     def map_package_metadata(data)
