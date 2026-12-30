@@ -18,6 +18,7 @@ class Registry < ApplicationRecord
 
   THROTTLE_CACHE_TTL = 60
   DEFAULT_DOWNLOADS_RATE_LIMIT = 0.5
+  DAILY_DOWNLOAD_RANK_LIMIT = 10_000
 
   # Merges seeded metadata so values computed at runtime, like funded_packages_count, survive a re-seed.
   def self.seed(data)
@@ -135,8 +136,7 @@ class Registry < ApplicationRecord
     scope = packages.where("status IS NULL OR status <> ?", 'removed')
     today = Time.current.utc.beginning_of_day
     if top
-      rows = scope.order(Arel.sql('downloads DESC NULLS LAST')).limit(10_000).pluck(:name, :downloads_updated_at)
-      names = rows.filter_map { |name, updated| name if !updated || updated < today }
+      names = daily_download_names(scope, today)
       return UpdateDownloadCountsWorker.enqueue_batches(id, names)
     end
 
@@ -147,6 +147,17 @@ class Registry < ApplicationRecord
     names = download_cursor_names(scope, cursor)
     UpdateDownloadCountsWorker.enqueue_batches(id, names)
     merge_metadata_key('download_counts_cursor', names.last.to_s)
+  end
+
+  def daily_download_names(scope, today)
+    groups = [
+      scope.order(Arel.sql('downloads DESC NULLS LAST')).limit(DAILY_DOWNLOAD_RANK_LIMIT),
+      scope.order(Arel.sql('dependent_repos_count DESC NULLS LAST')).limit(DAILY_DOWNLOAD_RANK_LIMIT),
+      scope.critical
+    ]
+    groups.flat_map do |group|
+      group.pluck(:name, :downloads_updated_at).filter_map { |name, updated| name if !updated || updated < today }
+    end.uniq
   end
 
   def download_cursor_names(scope, cursor)
