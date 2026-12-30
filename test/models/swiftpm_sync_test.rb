@@ -7,7 +7,7 @@ class SwiftpmSyncTest < ActiveSupport::TestCase
     @lookup = JSON.parse(file_fixture('swiftpm/lookup?url=https:%2F%2Fgithub.com%2Fswift-cloud%2FCompute').read)
     Package.any_instance.stubs(:update_repo_metadata_async)
     Package.any_instance.stubs(:update_dependent_repos_count_async)
-    stub_request(:get, %r{\Ahttps://raw\.githubusercontent\.com/swift-cloud/Compute/.+/Package\.resolved\z})
+    stub_request(:get, %r{\Ahttps://raw\.githubusercontent\.com/swift-cloud/Compute/.+/Package\.swift\z})
       .to_return(status: 404)
   end
 
@@ -98,13 +98,13 @@ class SwiftpmSyncTest < ActiveSupport::TestCase
 
   test 'sync reads dependencies from supported non GitHub hosts' do
     repositories = {
-      'gitlab.com/example/group/Library' => 'https://gitlab.com/api/v4/projects/example%2Fgroup%2FLibrary/repository/files/Package.resolved/raw?ref=1.0.0',
-      'bitbucket.org/example/Library' => 'https://api.bitbucket.org/2.0/repositories/example/Library/src/1.0.0/Package.resolved',
-      'codeberg.org/example/Library' => 'https://codeberg.org/api/v1/repos/example/Library/raw/Package.resolved?ref=1.0.0'
+      'gitlab.com/example/group/Library' => 'https://gitlab.com/api/v4/projects/example%2Fgroup%2FLibrary/repository/files/Package.swift/raw?ref=1.0.0',
+      'bitbucket.org/example/Library' => 'https://api.bitbucket.org/2.0/repositories/example/Library/src/1.0.0/Package.swift',
+      'codeberg.org/example/Library' => 'https://codeberg.org/api/v1/repos/example/Library/raw/Package.swift?ref=1.0.0'
     }
     repositories.each do |name, url|
       @name = name
-      stub_request(:get, url).to_return(status: 200, body: file_fixture('swiftpm/Package.resolved'))
+      stub_request(:get, url).to_return(status: 200, body: file_fixture('swiftpm/Package.swift'))
       package = sync(tags: tags('1.0.0'))
       assert_equal 2, package.versions.first.dependencies.count, name
       assert_nil package.metadata['tuist_registry_identity'], name
@@ -116,8 +116,8 @@ class SwiftpmSyncTest < ActiveSupport::TestCase
     original = ENV['GITLAB_HOSTS']
     ENV['GITLAB_HOSTS'] = 'https://gitlab.example.org'
     @name = 'gitlab.example.org/example/group/Library'
-    url = 'https://gitlab.example.org/api/v4/projects/example%2Fgroup%2FLibrary/repository/files/Package.resolved/raw?ref=1.0.0'
-    stub_request(:get, url).to_return(status: 200, body: file_fixture('swiftpm/Package.resolved'))
+    url = 'https://gitlab.example.org/api/v4/projects/example%2Fgroup%2FLibrary/repository/files/Package.swift/raw?ref=1.0.0'
+    stub_request(:get, url).to_return(status: 200, body: file_fixture('swiftpm/Package.swift'))
 
     package = sync(tags: tags('1.0.0'))
 
@@ -133,18 +133,40 @@ class SwiftpmSyncTest < ActiveSupport::TestCase
     assert_empty package.versions.first.dependencies
   end
 
-  test 'failed dependency responses are not parsed even when they contain valid JSON' do
-    stub_request(:get, 'https://raw.githubusercontent.com/swift-cloud/Compute/1.0.0/Package.resolved')
-      .to_return(status: 500, body: file_fixture('swiftpm/Package.resolved'))
-    assert_empty sync(tags: tags('1.0.0')).versions.first.dependencies
+  test 'sync stores the declared range without importing transitive pins' do
+    root = 'https://raw.githubusercontent.com/swift-cloud/Compute/1.0.0'
+    stub_request(:get, "#{root}/Package.resolved").to_return(body: file_fixture('swiftpm/Package.resolved'))
+    stub_request(:get, "#{root}/Package.swift").to_return(body: <<~SWIFT)
+      let package = Package(name: "Compute", dependencies: [
+        .package(url: "https://github.com/krzyzanowskim/CryptoSwift.git", "1.5.0"..<"2.0.0")
+      ])
+    SWIFT
+
+    version = sync(tags: tags('1.0.0')).versions.sole
+    assert_equal [['github.com/krzyzanowskim/cryptoswift', '>= 1.5.0, < 2.0.0']],
+                 version.dependencies.pluck(:package_name, :requirements)
+    assert_not_requested(:get, "#{root}/Package.resolved")
+  end
+
+  test 'a transient failure retries the tagged manifest without package metadata' do
+    RetryVersionDependenciesWorker.clear
+    stub_request(:get, 'https://raw.githubusercontent.com/swift-cloud/Compute/1.0.0/Package.swift')
+      .to_return({ status: 500, body: file_fixture('swiftpm/Package.swift') },
+                 { status: 200, body: file_fixture('swiftpm/Package.swift') })
+    version = sync(tags: tags('1.0.0')).versions.sole
+    assert_empty version.dependencies
+    RetryVersionDependenciesWorker.new.perform(*RetryVersionDependenciesWorker.jobs.sole.fetch('args'))
+    assert_equal ['= 1.0.0', '>= 1.6.0, < 2.0.0'], version.reload.dependencies.pluck(:requirements).sort
+  ensure
+    RetryVersionDependenciesWorker.clear
   end
 
   test 'sync links existing GitHub case variants and refreshes dependent counts' do
     target = @registry.packages.create!(name: 'github.com/Krzyzanowskim/cryptoswift', ecosystem: 'swiftpm', metadata: {'normalized_name' => 'github.com/krzyzanowskim/cryptoswift'})
     other = Registry.create!(name: 'Other Swift', url: 'https://swift.example', ecosystem: 'swiftpm')
     other.packages.create!(name: 'github.com/krzyzanowskim/CryptoSwift', ecosystem: 'swiftpm')
-    stub_request(:get, 'https://raw.githubusercontent.com/swift-cloud/Compute/1.0.0/Package.resolved')
-      .to_return(status: 200, body: file_fixture('swiftpm/Package.resolved'))
+    stub_request(:get, 'https://raw.githubusercontent.com/swift-cloud/Compute/1.0.0/Package.swift')
+      .to_return(status: 200, body: file_fixture('swiftpm/Package.swift'))
     package = sync(tags: tags('1.0.0'))
     dependency = package.versions.first.dependencies.find_by!(package_name: 'github.com/krzyzanowskim/cryptoswift')
     assert_equal target.id, dependency.package_id
@@ -160,12 +182,12 @@ class SwiftpmSyncTest < ActiveSupport::TestCase
       declared_name = 'github.com/krzyzanowskim/CryptoSwift'
       target = @registry.packages.create!(name: declared_name, ecosystem: 'swiftpm', metadata: metadata)
       duplicate = @registry.packages.create!(name: duplicate_name, ecosystem: 'swiftpm', metadata: metadata)
-      stub_request(:get, 'https://raw.githubusercontent.com/swift-cloud/Compute/1.0.0/Package.resolved')
-        .to_return(status: 200, body: file_fixture('swiftpm/Package.resolved'))
+      stub_request(:get, 'https://raw.githubusercontent.com/swift-cloud/Compute/1.0.0/Package.swift')
+        .to_return(status: 200, body: file_fixture('swiftpm/Package.swift'))
 
       package = sync(tags: tags('1.0.0'))
 
-      dependency = package.versions.first.dependencies.find_by!(requirements: '1.6.0')
+      dependency = package.versions.first.dependencies.find_by!(requirements: '>= 1.6.0, < 2.0.0')
       assert_equal declared_name, dependency.package_name
       assert_equal target.id, dependency.package_id
       assert_equal 1, target.reload.dependent_packages_count
@@ -178,12 +200,12 @@ class SwiftpmSyncTest < ActiveSupport::TestCase
       declared_name = 'github.com/krzyzanowskim/CryptoSwift'
       metadata = normalized ? {'normalized_name' => declared_name.downcase} : {}
       target = @registry.packages.create!(name: declared_name, ecosystem: 'swiftpm', metadata: metadata)
-      stub_request(:get, 'https://raw.githubusercontent.com/swift-cloud/Compute/1.0.0/Package.resolved')
-        .to_return(status: 200, body: file_fixture('swiftpm/Package.resolved'))
+      stub_request(:get, 'https://raw.githubusercontent.com/swift-cloud/Compute/1.0.0/Package.swift')
+        .to_return(status: 200, body: file_fixture('swiftpm/Package.swift'))
 
       package = sync(tags: tags('1.0.0'))
 
-      dependency = package.versions.first.dependencies.find_by!(requirements: '1.6.0')
+      dependency = package.versions.first.dependencies.find_by!(requirements: '>= 1.6.0, < 2.0.0')
       expected_name = normalized ? declared_name.downcase : declared_name
       assert_equal expected_name, dependency.package_name
       assert_equal target.id, dependency.package_id
@@ -191,14 +213,14 @@ class SwiftpmSyncTest < ActiveSupport::TestCase
   end
 
   test 'sync links old dependency rows without a new version' do
-    stub_request(:get, 'https://raw.githubusercontent.com/swift-cloud/Compute/1.0.0/Package.resolved')
-      .to_return(status: 200, body: file_fixture('swiftpm/Package.resolved'))
+    stub_request(:get, 'https://raw.githubusercontent.com/swift-cloud/Compute/1.0.0/Package.swift')
+      .to_return(status: 200, body: file_fixture('swiftpm/Package.swift'))
     package = sync(tags: tags('1.0.0'))
     target = @registry.packages.create!(name: 'github.com/Krzyzanowskim/cryptoswift', ecosystem: 'swiftpm', metadata: {'normalized_name' => 'github.com/krzyzanowskim/cryptoswift'})
     sync(tags: tags('1.0.0'))
     assert_equal target.id, package.versions.first.dependencies.find_by!(package_name: 'github.com/krzyzanowskim/cryptoswift').package_id
     assert_equal 1, target.reload.dependent_packages_count
-    assert_requested(:get, 'https://raw.githubusercontent.com/swift-cloud/Compute/1.0.0/Package.resolved', times: 1)
+    assert_requested(:get, 'https://raw.githubusercontent.com/swift-cloud/Compute/1.0.0/Package.swift', times: 1)
   end
 
   test 'sync of a dependency target links previously imported case variants' do

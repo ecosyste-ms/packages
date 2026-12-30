@@ -15,7 +15,7 @@ GIT
 
 GIT
   remote: https://github.com/ecosyste-ms/bibliothecary.git
-  revision: fc409617c42586185aa5b97f048292fbc9d50364
+  revision: 11b91badbe07b18921d1247904a7a2dbecdb3bf2
   branch: main
   specs:
     ecosystems-bibliothecary (15.4.0)
