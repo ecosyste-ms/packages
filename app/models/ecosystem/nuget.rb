@@ -13,9 +13,22 @@ module Ecosystem
 
         catalog.fetch("items").filter_map do |item|
           time = Time.iso8601(item.fetch("commitTimeStamp"))
-          [time, item.fetch("nuget:id").downcase] if time.between?(since, through)
+          next unless time.between?(since, through)
+
+          [time, item.fetch("nuget:id").downcase, item.fetch("nuget:version").downcase, item.fetch("@type")]
         end
       end
+    end
+
+    def change_arguments(events)
+      latest = events.sort_by(&:first).to_h { |_, _, version, type| [version, type] }
+      [latest.select { |_, type| type == 'nuget:PackageDetails' }.keys.sort]
+    end
+
+    def missing_registration_versions(name, expected)
+      # The subsequent sync uses the same cached metadata on this registry instance.
+      releases = fetch_package_metadata(name)[:releases]
+      expected - Array(releases).map { |release| release.dig('catalogEntry', 'version').to_s.downcase }
     end
 
     def registry_url(package, version = nil)
