@@ -4,6 +4,43 @@ require 'rubygems/package'
 
 module Ecosystem
   class Base
+    class RequestCooldown
+      def self.remaining(key)
+        (REDIS.pttl(key) / 1000.0).ceil
+      end
+
+      def self.pause(key, seconds)
+        # Concurrent responses must not shorten a longer pause.
+        ttl = REDIS.eval(<<~LUA, keys: [key], argv: [seconds])
+          local remaining = redis.call('pttl', KEYS[1])
+          if remaining >= tonumber(ARGV[1]) * 1000 then return remaining end
+          redis.call('set', KEYS[1], '1', 'EX', ARGV[1])
+          return tonumber(ARGV[1]) * 1000
+        LUA
+        (ttl / 1000.0).ceil
+      end
+    end
+
+    class RateLimited < RuntimeError
+      attr_reader :delay
+
+      def initialize(message, delay)
+        @delay = delay
+        super(message)
+      end
+    end
+
+    def with_request_cooldown(key, url, error: RateLimited)
+      remaining = RequestCooldown.remaining(key)
+      raise error.new("#{URI(url).host} cooldown active", remaining) if remaining.positive?
+
+      response = yield
+      return response unless response.status == 429
+
+      delay = (dependency_retry_time(response.headers['Retry-After'].to_s) - Time.current).ceil
+      raise error.new("#{url} returned HTTP 429", RequestCooldown.pause(key, delay))
+    end
+
     # Raised when a registry's package catalog cannot be loaded, so the failure is not mistaken for an empty catalog
     class CatalogUnavailable < RuntimeError; end
     class DependenciesUnavailable < RuntimeError

@@ -184,8 +184,8 @@ module Ecosystem
       end
 
       def on_request(env)
-        ttl = REDIS.pttl(self.class.key(env.url.host))
-        raise Deferred.new(env.url.host, (ttl / 1000.0).ceil) if ttl.positive?
+        delay = Base::RequestCooldown.remaining(self.class.key(env.url.host))
+        raise Deferred.new(env.url.host, delay) if delay.positive?
       end
     end
 
@@ -198,13 +198,7 @@ module Ecosystem
       host = response.env.url.host
       key = Cooldown.key(host)
       delay = retry_delay(response.headers['retry-after'].to_s)
-      ttl = REDIS.eval(<<~LUA, keys: [key], argv: [delay])
-        local remaining = redis.call('pttl', KEYS[1])
-        if remaining >= tonumber(ARGV[1]) * 1000 then return remaining end
-        redis.call('set', KEYS[1], '1', 'EX', ARGV[1])
-        return tonumber(ARGV[1]) * 1000
-      LUA
-      raise RateLimited.new(host, (ttl / 1000.0).ceil)
+      raise RateLimited.new(host, RequestCooldown.pause(key, delay))
     end
 
     def retry_delay(value)

@@ -42,20 +42,7 @@ module Ecosystem
     def request(url, options = {})
       return super unless url.start_with?("#{@registry_url}/api/v1/")
 
-      remaining = REDIS.pttl(API_COOLDOWN)
-      raise RateLimited.new('crates.io cooldown active', (remaining / 1000.0).ceil) if remaining.positive?
-
-      response = super
-      return response unless response.status == 429
-
-      delay = (dependency_retry_time(response.headers['Retry-After'].to_s) - Time.current).ceil
-      remaining = REDIS.eval(<<~LUA, keys: [API_COOLDOWN], argv: [delay])
-        if redis.call('pttl', KEYS[1]) < tonumber(ARGV[1]) * 1000 then
-          redis.call('set', KEYS[1], '1', 'EX', ARGV[1])
-        end
-        return redis.call('pttl', KEYS[1])
-      LUA
-      raise RateLimited.new("#{url} returned HTTP 429", (remaining / 1000.0).ceil)
+      with_request_cooldown(API_COOLDOWN, url, error: RateLimited) { super }
     end
 
     def registry_url(package, version = nil)
