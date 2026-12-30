@@ -140,6 +140,8 @@ class Registry < ApplicationRecord
       return UpdateDownloadCountsWorker.enqueue_batches(id, names)
     end
 
+    return if UpdateDownloadCountsWorker.backlogged?(id)
+
     cursor = metadata.to_h['download_counts_cursor'].to_s
     scope = scope.where('downloads_updated_at IS NULL OR downloads_updated_at < ?', today)
     names = download_cursor_names(scope, cursor)

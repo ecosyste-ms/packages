@@ -46,7 +46,40 @@ class UpdateDownloadCountsWorkerTest < ActiveSupport::TestCase
     assert_equal '', @registry.reload.metadata['download_counts_cursor']
   end
 
+  test 'cursor waits for a full batch to drain and resumes after its saved name' do
+    %w[aaa bbb ccc].each { |name| package(name) }
+    @registry.update!(downloads_rate_limit: 0.25)
+    @registry.merge_metadata_key('download_counts_cursor', 'bbb')
+    queue = stub
+    Sidekiq::Queue.stubs(:new).with('npm_downloads').returns(queue)
+    queue.stubs(:size).returns(100, 99)
+    task = Rake::Task['packages:update_download_counts']
+    task.execute
+    assert_empty UpdateDownloadCountsWorker.jobs
+    assert_equal 'bbb', @registry.reload.metadata['download_counts_cursor']
+
+    task.execute
+    job = UpdateDownloadCountsWorker.jobs.sole
+    assert_equal 'npm_downloads', job['queue']
+    assert_equal [@registry.id, ['ccc']], job['args']
+    assert_equal 'ccc', @registry.reload.metadata['download_counts_cursor']
+  end
+
+  test 'throttled downloads already in low move to the downloads queue with the original job' do
+    UpdateDownloadCountsWorker.set(queue: 'low').perform_async(@registry.id, ['aaa'])
+    payload = Sidekiq.dump_json(UpdateDownloadCountsWorker.jobs.sole)
+    work = Struct.new(:queue, :job).new('queue:low', payload)
+    redis = mock
+    redis.expects(:lpush).with('queue:npm_downloads', payload)
+    Sidekiq.stubs(:redis).yields(redis)
+
+    Sidekiq::Throttled.requeue_throttled(work)
+  ensure
+    Sidekiq.unstub(:redis)
+  end
+
   test 'top refresh rechecks freshness at execution and leaves the cursor alone' do
+    Sidekiq::Queue.stubs(:new).with('npm_downloads').returns(stub(size: 500))
     a = package('aaa', downloads: 50)
     b = package('bbb', downloads: 30)
     Rake::Task['packages:update_top_download_counts'].execute
@@ -130,6 +163,7 @@ class UpdateDownloadCountsWorkerTest < ActiveSupport::TestCase
     stub_request(:get, 'https://registry.npmjs.org/base62').to_return(body: file_fixture('npm/base62'))
     2.times { SyncPackageWorker.new.perform(@registry.id, 'base62', true) }
     assert_equal [@registry.id, ['base62']], UpdateDownloadCountsWorker.jobs.sole['args']
+    assert_equal 'npm_downloads', UpdateDownloadCountsWorker.jobs.sole['queue']
   end
 
   test 'the manual missing counts task skips npm' do

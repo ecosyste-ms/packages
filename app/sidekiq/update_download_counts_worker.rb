@@ -1,13 +1,17 @@
+require 'sidekiq/api'
+
 class UpdateDownloadCountsWorker
   include Sidekiq::Worker
   include Sidekiq::Throttled::Job
   include NpmRateLimitRetry
 
-  sidekiq_options queue: :low, retry: 3, lock: :until_executed, lock_ttl: 1.day.to_i
+  QUEUE = 'npm_downloads'
+
+  sidekiq_options queue: QUEUE, retry: 3, lock: :until_executed, lock_ttl: 1.day.to_i
   sidekiq_throttle threshold: {
     limit: ->(registry_id, *) { request_limit(registry_id) },
     period: ->(registry_id, *) { request_period(registry_id) }
-  }
+  }, requeue: { to: QUEUE }
 
   def self.request_limit(registry_id)
     [Registry.downloads_rate_limit_for(registry_id).floor, 1].max
@@ -24,6 +28,10 @@ class UpdateDownloadCountsWorker
   def self.cursor_budget(registry_id)
     # Reserve one third of each ten-minute window for new packages, top refreshes and retries.
     [400 * request_limit(registry_id) / request_period(registry_id), 1].max
+  end
+
+  def self.backlogged?(registry_id)
+    Sidekiq::Queue.new(QUEUE).size >= cursor_budget(registry_id)
   end
 
   def self.enqueue_batches(registry_id, names)
