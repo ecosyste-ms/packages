@@ -35,7 +35,7 @@ module Ecosystem
       body = get_raw_no_exception("https://cdn.cocoapods.org/all_pods.txt")
       return [] if body.blank? || body.lstrip.start_with?('<', '{', '[')
 
-      body.encode('UTF-8').split("\n")
+      body.dup.force_encoding(Encoding::UTF_8).split("\n")
     rescue
       []
     end
@@ -45,10 +45,9 @@ module Ecosystem
       return nil if pkg.is_a?(Hash) && pkg["name"].present?
 
       names = all_package_names
-      return false if names.empty?
-      return 'removed' unless names.include?(package.name)
+      return false if names.empty? || names.include?(package.name)
 
-      super
+      'removed'
     end
 
     def recently_updated_package_names
@@ -62,7 +61,7 @@ module Ecosystem
     def fetch_package_metadata_uncached(name)
       digest = Digest::MD5.hexdigest(name)
       chars = digest[0..2].split('')
-      versions_lists = get_raw("https://cdn.cocoapods.org/all_pods_versions_#{chars.join('_')}.txt").encode('UTF-8')
+      versions_lists = get_raw("https://cdn.cocoapods.org/all_pods_versions_#{chars.join('_')}.txt").dup.force_encoding(Encoding::UTF_8)
       lines = versions_lists.split("\n")
 
       pkg = lines.find do |line|

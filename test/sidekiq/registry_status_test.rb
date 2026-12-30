@@ -29,12 +29,22 @@ class RegistryStatusTest < ActiveSupport::TestCase
     stub_request(:get, %r{https://cdn\.cocoapods\.org/all_pods_versions_}).to_return(body: "OtherPod/1.0.0\n")
     stub_request(:get, 'https://cdn.cocoapods.org/all_pods.txt').to_return(
       { status: 503, body: 'Service unavailable' },
-      { body: "Alamofire\nOtherPod\n" }
+      { body: "Alamofire\nCafé\n".b }
     )
     %w[active removed].each do |status|
       CheckPackageStatusWorker.new.perform(package.registry_id, package.id)
       assert_equal status, package.reload[:status]
     end
+  end
+
+  test 'a listed pod keeps its status when its version index is unavailable' do
+    package = create_package('cocoapods', 'cocoapods.org', 'Alamofire')
+    stub_request(:get, %r{https://cdn\.cocoapods\.org/all_pods_versions_}).to_return(status: 503)
+    stub_request(:get, 'https://cdn.cocoapods.org/all_pods.txt').to_return(body: "Alamofire\nOtherPod\n")
+    stub_request(:head, 'https://cocoapods.org/pods/Alamofire').to_return(status: 404)
+    CheckPackageStatusWorker.new.perform(package.registry_id, package.id)
+    assert_equal 'active', package.reload[:status]
+    assert_not_requested :head, 'https://cocoapods.org/pods/Alamofire'
   end
 
   test 'an empty Conan catalog cannot confirm removal' do
