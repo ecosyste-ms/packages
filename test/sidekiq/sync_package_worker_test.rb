@@ -252,11 +252,11 @@ class SyncPackageWorkerTest < ActiveSupport::TestCase
   test 'sync persists the latest published release number for an all-deprecated package' do
     registry = Registry.create!(name: 'proxy.golang.org', url: 'https://proxy.golang.org', ecosystem: 'go')
     module_path = 'github.com/example/all-deprecated'
-    stub_request(:get, "https://pkg.go.dev/v1beta/module/#{module_path}?licenses=true")
+    stub_request(:get, "https://pkg.go.dev/v1/module/#{module_path}?licenses=true")
       .to_return(body: { path: module_path, version: 'v2.0.0', repoUrl: 'https://github.com/example/all-deprecated', licenses: [{ types: ['MIT'] }] }.to_json)
-    stub_request(:get, "https://pkg.go.dev/v1beta/package/#{module_path}")
+    stub_request(:get, "https://pkg.go.dev/v1/package/#{module_path}")
       .to_return(body: { modulePath: module_path, version: 'v2.0.0', path: module_path, synopsis: 'Deprecated module' }.to_json)
-    stub_request(:get, "https://pkg.go.dev/v1beta/versions/#{module_path}?limit=1000")
+    stub_request(:get, "https://pkg.go.dev/v1/versions/#{module_path}?limit=1000")
       .to_return(body: { items: [
         { modulePath: module_path, version: 'v2.0.0', commitTime: '2025-01-01T00:00:00Z', retracted: false, deprecated: true },
         { modulePath: module_path, version: 'v1.0.0', commitTime: '2024-01-01T00:00:00Z', retracted: false, deprecated: true }
@@ -276,11 +276,11 @@ class SyncPackageWorkerTest < ActiveSupport::TestCase
   test 'sync persists both release numbers for a mixed package whose highest version is deprecated' do
     registry = Registry.create!(name: 'proxy.golang.org', url: 'https://proxy.golang.org', ecosystem: 'go')
     module_path = 'github.com/example/mixed'
-    stub_request(:get, "https://pkg.go.dev/v1beta/module/#{module_path}?licenses=true")
+    stub_request(:get, "https://pkg.go.dev/v1/module/#{module_path}?licenses=true")
       .to_return(body: { path: module_path, version: 'v2.0.0', repoUrl: 'https://github.com/example/mixed', licenses: [{ types: ['MIT'] }] }.to_json)
-    stub_request(:get, "https://pkg.go.dev/v1beta/package/#{module_path}")
+    stub_request(:get, "https://pkg.go.dev/v1/package/#{module_path}")
       .to_return(body: { modulePath: module_path, version: 'v2.0.0', path: module_path, synopsis: 'Mixed module' }.to_json)
-    stub_request(:get, "https://pkg.go.dev/v1beta/versions/#{module_path}?limit=1000")
+    stub_request(:get, "https://pkg.go.dev/v1/versions/#{module_path}?limit=1000")
       .to_return(body: { items: [
         { modulePath: module_path, version: 'v2.0.0', commitTime: '2025-01-01T00:00:00Z', retracted: false, deprecated: true },
         { modulePath: module_path, version: 'v1.0.0', commitTime: '2024-01-01T00:00:00Z', retracted: false, deprecated: false }

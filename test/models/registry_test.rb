@@ -557,11 +557,11 @@ class RegistryTest < ActiveSupport::TestCase
       metadata: { 'module_path' => 'github.com/aws/aws-sdk-go-v2' },
       last_synced_at: 2.days.ago
     )
-    stub_request(:get, "https://pkg.go.dev/v1beta/module/#{name}?licenses=true")
+    stub_request(:get, "https://pkg.go.dev/v1/module/#{name}?licenses=true")
       .to_return(status: 200, body: Oj.dump(path: name, version: 'v1.0.0', repoUrl: 'https://github.com/aws/aws-sdk-go-v2', licenses: [{ types: ['Apache-2.0'] }]))
-    stub_request(:get, "https://pkg.go.dev/v1beta/package/#{name}")
+    stub_request(:get, "https://pkg.go.dev/v1/package/#{name}")
       .to_return(status: 200, body: Oj.dump(modulePath: name, version: 'v1.0.0', path: name, synopsis: 'Package s3'))
-    stub_request(:get, "https://pkg.go.dev/v1beta/versions/#{name}?limit=1000")
+    stub_request(:get, "https://pkg.go.dev/v1/versions/#{name}?limit=1000")
       .to_return(status: 200, body: Oj.dump(items: [{ modulePath: name, version: 'v1.0.0', commitTime: Time.utc(2026, 9, 9).iso8601, retracted: false, deprecated: false }]))
     stub_request(:get, "https://proxy.golang.org/cached-only/#{name}/@v/v1.0.0.mod")
       .to_return(status: 200, body: "module #{name}\n")
@@ -953,23 +953,23 @@ class RegistryTest < ActiveSupport::TestCase
 
   def stub_go_subpackage(subpackage, module_path, versions)
     available_versions = (versions + ['v1.0.0']).uniq
-    stub_request(:get, "https://pkg.go.dev/v1beta/module/#{subpackage}?licenses=true")
+    stub_request(:get, "https://pkg.go.dev/v1/module/#{subpackage}?licenses=true")
       .to_return(status: 400, body: Oj.dump(code: 400, message: "#{subpackage} is a package, not a module"))
-    stub_request(:get, "https://pkg.go.dev/v1beta/package/#{subpackage}")
+    stub_request(:get, "https://pkg.go.dev/v1/package/#{subpackage}")
       .to_return(status: 200, body: Oj.dump(
         modulePath: module_path,
         version: versions.first,
         path: subpackage,
         synopsis: 'Package rand provides random number utilities.'
       ))
-    stub_request(:get, "https://pkg.go.dev/v1beta/module/#{module_path}?licenses=true")
+    stub_request(:get, "https://pkg.go.dev/v1/module/#{module_path}?licenses=true")
       .to_return(status: 200, body: Oj.dump(
         path: module_path,
         version: versions.first,
         repoUrl: 'https://github.com/aws/aws-sdk-go-v2',
         licenses: [{ types: ['Apache-2.0'] }]
       ))
-    stub_request(:get, "https://pkg.go.dev/v1beta/versions/#{module_path}?limit=1000")
+    stub_request(:get, "https://pkg.go.dev/v1/versions/#{module_path}?limit=1000")
       .to_return(status: 200, body: Oj.dump(
         items: available_versions.map.with_index do |version, index|
           {

@@ -132,11 +132,11 @@ class GoSubpackageSyncTest < ActiveSupport::TestCase
   end
 
   def stub_module(repository_url: @repository_url)
-    stub_request(:get, "https://pkg.go.dev/v1beta/module/#{@module_path}?licenses=true")
+    stub_request(:get, "https://pkg.go.dev/v1/module/#{@module_path}?licenses=true")
       .to_return(body: { path: @module_path, version: 'v1.114.0', repoUrl: repository_url, licenses: [{ types: ['Apache-2.0'] }] }.to_json)
-    stub_request(:get, "https://pkg.go.dev/v1beta/package/#{@module_path}")
+    stub_request(:get, "https://pkg.go.dev/v1/package/#{@module_path}")
       .to_return(body: { modulePath: @module_path, version: 'v1.114.0', path: @module_path, synopsis: 'Package s3 provides the API client for Amazon Simple Storage Service.' }.to_json)
-    stub_request(:get, "https://pkg.go.dev/v1beta/versions/#{@module_path}?limit=1000")
+    stub_request(:get, "https://pkg.go.dev/v1/versions/#{@module_path}?limit=1000")
       .to_return(body: { items: [
         { modulePath: @module_path, version: 'v1.114.0', commitTime: '2026-09-30T18:31:54Z', retracted: false, deprecated: false },
         { modulePath: @module_path, version: 'v1.113.4', commitTime: '2026-09-24T18:17:37Z', retracted: false, deprecated: false }
@@ -148,9 +148,9 @@ class GoSubpackageSyncTest < ActiveSupport::TestCase
   end
 
   def stub_subpackage(package)
-    stub_request(:get, "https://pkg.go.dev/v1beta/module/#{package.name}?licenses=true")
+    stub_request(:get, "https://pkg.go.dev/v1/module/#{package.name}?licenses=true")
       .to_return(status: 400, body: { code: 400, message: "#{package.name} is a package, not a module" }.to_json)
-    stub_request(:get, "https://pkg.go.dev/v1beta/package/#{package.name}")
+    stub_request(:get, "https://pkg.go.dev/v1/package/#{package.name}")
       .to_return(body: { modulePath: @module_path, version: 'v1.114.0', path: package.name, synopsis: 'Package types provides API types.' }.to_json)
   end
 end
