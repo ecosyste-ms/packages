@@ -161,6 +161,51 @@ class CocoapodsTest < ActiveSupport::TestCase
     assert_not_requested(:head, "https://cocoapods.org/pods/Foo")
   end
 
+  test 'follows default pod references and deduplicates shared platform dependencies' do
+    analytics = { dependencies: { 'FirebaseAnalytics' => ['~> 12.19.0'] } }
+    dependencies = pod_dependencies('Firebase', '12.19.3', default_subspecs: 'Core', subspecs: [
+      { name: 'Core', dependencies: { 'Firebase/CoreOnly' => [] }, ios: analytics, osx: analytics },
+      { name: 'CoreOnly', dependencies: { 'FirebaseCore' => ['~> 12.19.3'] } },
+      { name: 'Auth', dependencies: { 'FirebaseAuth' => [] } }
+    ])
+
+    assert_equal [['FirebaseAnalytics', '~> 12.19.0'], ['FirebaseCore', '~> 12.19.3']],
+                 dependencies.pluck(:package_name, :requirements).sort
+  end
+
+  test 'nested defaults inherit parent dependencies and preserve external subspec names' do
+    dependencies = pod_dependencies('Client', '1.0', default_subspec: 'UI/Core',
+      dependencies: { 'Logger' => [] }, subspecs: [
+        { name: 'UI', dependencies: { 'Moya/RxSwift' => ['~> 15'] }, subspecs: [
+          { name: 'Core', dependencies: { 'Client/UI/Core' => [], 'RxSwift' => ['~> 6'] } },
+          { name: 'Extra', dependencies: { 'Optional' => [] } }
+        ] }
+      ])
+
+    assert_equal %w[Logger Moya/RxSwift RxSwift], dependencies.pluck(:package_name).sort
+  end
+
+  test 'selects all library subspecs unless defaults are disabled' do
+    children = [{ name: 'A', dependencies: { 'One' => [] } }, { name: 'B', dependencies: { 'Two' => [] } }]
+    assert_equal %w[One Two], pod_dependencies('Kit', '1.0', subspecs: children).pluck(:package_name)
+    assert_empty pod_dependencies('Kit', '2.0', subspecs: children, default_subspecs: 'none')
+  end
+
+  test 'an unavailable podspec is retried rather than recorded as dependency-free' do
+    stub_request(:get, "https://cdn.cocoapods.org/Specs/2/2/2/AppNetworkManager/1.0.0/AppNetworkManager.podspec.json")
+      .to_return(status: 404)
+    assert_raises(Ecosystem::Base::DependenciesUnavailable) do
+      @ecosystem.dependencies_metadata('AppNetworkManager', '1.0.0', nil)
+    end
+  end
+
+  def pod_dependencies(name, version, **fields)
+    prefix = Digest::MD5.hexdigest(name)[0..2].chars.join('/')
+    stub_request(:get, "https://cdn.cocoapods.org/Specs/#{prefix}/#{name}/#{version}/#{name}.podspec.json")
+      .to_return(body: fields.merge(name: name, version: version).to_json)
+    @ecosystem.dependencies_metadata(name, version, nil)
+  end
+
   test 'dependencies_metadata' do
     stub_request(:get, "https://cdn.cocoapods.org/Specs/2/2/2/AppNetworkManager/1.0.0/AppNetworkManager.podspec.json")
       .to_return({ status: 200, body: file_fixture('cocoapods/AppNetworkManager.podspec.json') })

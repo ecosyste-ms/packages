@@ -120,10 +120,57 @@ module Ecosystem
     def dependencies_metadata(name, version, _package)
       digest = Digest::MD5.hexdigest(name)
       chars = digest[0..2].split('')
-      json = get_json("https://cdn.cocoapods.org/Specs/#{chars.join('/')}/#{CGI.escape(name)}/#{version}/#{CGI.escape(name)}.podspec.json")
-      map_dependencies(json['dependencies'], 'runtime')
-    rescue StandardError
-      []
+      spec = dependency_json("https://cdn.cocoapods.org/Specs/#{chars.join('/')}/#{CGI.escape(name)}/#{version}/#{CGI.escape(name)}.podspec.json")
+      raise DependenciesUnavailable, "Missing podspec for #{name} #{version}" unless spec && spec['name'].present?
+
+      default_dependencies(spec)
+    end
+
+    def default_dependencies(root)
+      name = root.fetch('name')
+      pending = [name]
+      visited = Set.new
+      dependencies = []
+      until pending.empty?
+        path = pending.shift
+        next unless visited.add?(path)
+
+        chain = subspec_chain(root, path)
+        next unless chain
+
+        spec = chain.last
+        defaults = Array(spec['default_subspecs'] || spec['default_subspec'])
+        defaults = Array(spec['subspecs']).pluck('name') if defaults.empty?
+        unless defaults.first == 'none'
+          defaults.each { |child| pending << "#{path}/#{child}" if child.present? }
+        end
+
+        chain.flat_map { |parent| declared_dependencies(parent) }.each do |pod, requirements|
+          if pod.partition('/').first == name
+            pending << pod
+          else
+            dependencies << [pod, requirements]
+          end
+        end
+      end
+      map_dependencies(dependencies.uniq, 'runtime')
+    end
+
+    # Nested subspecs inherit parent dependencies without selecting siblings.
+    def subspec_chain(root, path)
+      chain = [root]
+      path.split('/', -1).drop(1).each do |part|
+        return if part.empty?
+        child = Array(chain.last['subspecs']).find { |spec| spec['name'] == part }
+        return unless child
+        chain << child
+      end
+      chain
+    end
+
+    def declared_dependencies(spec)
+      platforms = spec.values_at('ios', 'osx', 'tvos', 'watchos', 'visionos')
+      [spec, *platforms].compact.flat_map { |source| source['dependencies'].to_a }
     end
 
     def map_dependencies(deps, kind)
