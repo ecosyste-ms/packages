@@ -4,6 +4,114 @@ class RetryVersionDependenciesWorkerTest < ActiveSupport::TestCase
   setup { RetryVersionDependenciesWorker.clear }
   teardown { RetryVersionDependenciesWorker.clear }
 
+  test 'PyPI sync checks wheels only for new releases and still imports older JSON requirements' do
+    registry = stub_wheel_sync
+    package = registry.packages.create!(name: 'client', ecosystem: 'pypi')
+    old = package.versions.create!(number: '1.0')
+    package.versions.create!(number: '2.0')
+    stub_request(:get, 'https://pypi.org/pypi/client/1.0/json').to_return(body: { info: { requires_dist: ['pytest'] } }.to_json)
+    body = "Name: client\nVersion: 3.0\nRequires-Dist: pillow"
+    url = 'https://files.pythonhosted.org/packages/client-3.0-py3-none-any.whl'
+    old_url = url.sub('3.0', '2.0')
+    index = { files: [old_url, url].map { |file| { url: file, 'core-metadata' => { sha256: Digest::SHA256.hexdigest(body) } } } }
+    stub_request(:get, 'https://pypi.org/simple/client/').to_return(body: index.to_json)
+    stub_request(:get, "#{old_url}.metadata").to_return(body: body)
+    stub_request(:get, "#{url}.metadata").to_return(body: body)
+
+    SyncPackageWorker.new.perform(registry.id, 'client', true)
+    assert_equal 'pytest', old.reload.dependencies.sole.package_name
+    assert_equal 'pillow', package.versions.find_by!(number: '3.0').dependencies.sole.package_name
+    assert_requested :get, 'https://pypi.org/simple/client/', times: 1
+    assert_requested :get, %r{files\.pythonhosted\.org/}, times: 1
+    assert_empty RetryVersionDependenciesWorker.jobs
+  end
+
+  test 'PyPI sync shares one failed index request and preserves retries for each new release' do
+    registry = stub_wheel_sync
+    stub_request(:get, 'https://pypi.org/simple/client/').to_return(status: 503)
+    SyncPackageWorker.new.perform(registry.id, 'client', true)
+
+    assert_requested :get, 'https://pypi.org/simple/client/', times: 1
+    assert_equal 3, RetryVersionDependenciesWorker.jobs.size
+    assert_equal registry.packages.sole.versions.ids.sort, RetryVersionDependenciesWorker.jobs.map { |job| job['args'].last }.sort
+  end
+
+  def stub_wheel_sync
+    registry = Registry.create!(name: 'pypi.org', url: 'https://pypi.org', ecosystem: 'pypi')
+    releases = %w[1.0 2.0 3.0].to_h do |version|
+      url = "https://files.pythonhosted.org/packages/client-#{version}-py3-none-any.whl"
+      files = [{ url: url, packagetype: 'bdist_wheel', upload_time: '2026-01-01', digests: { sha256: 'abc' } }]
+      stub_request(:get, "https://pypi.org/pypi/client/#{version}/json").to_return(body: { info: {}, urls: files }.to_json)
+      [version, files]
+    end
+    stub_request(:get, 'https://pypi.org/pypi/client/json').to_return(body: { info: { name: 'client' }, releases: releases }.to_json)
+    stub_request(:get, 'https://pypistats.org/api/packages/client/recent').to_return(body: '{}')
+    registry
+  end
+
+  test 'PyPI retries recover matching wheel requirements once per metadata digest' do
+    registry = Registry.create!(name: 'pypi.org', url: 'https://pypi.org', ecosystem: 'pypi')
+    package = registry.packages.create!(name: 'some_package', ecosystem: 'pypi')
+    version = package.versions.create!(number: '1.0')
+    headers = "Name: Some-Package\r\nVersion: 1.0\r\nRequires-Dist: pillow (>=6.2.0)\r\nRequires-Dist: typing;\r\n python_version < '3.5'\r\n"
+    bodies = [headers, headers, "#{headers}Summary: Linux build\r\n\r\nRequires-Dist: ignored"]
+    urls = stub_wheels(bodies)
+    stub_request(:get, "#{urls.first}.metadata").to_return(body: headers)
+    stub_request(:get, "#{urls.last}.metadata").to_return(body: bodies.last)
+
+    2.times { RetryVersionDependenciesWorker.new.perform(registry.id, version.id) }
+    assert_equal [['pillow', '>=6.2.0', 'runtime'], ['typing', '*', "python_version < '3.5'"]],
+                 version.reload.dependencies.order(:package_name).pluck(:package_name, :requirements, :kind)
+    assert_requested :get, "#{urls.first}.metadata", times: 1
+    assert_not_requested :get, "#{urls.second}.metadata"
+  end
+
+  test 'PyPI skips conflicting, unavailable or mismatched wheel metadata' do
+    importer = Registry.new(url: 'https://pypi.org', ecosystem: 'pypi').ecosystem_instance
+    body = "Name: some_package\nVersion: 1.0\nRequires-Dist: python-dateutil"
+    other = "#{body} (>=2)"
+    urls = stub_wheels([body, other])
+    stub_request(:get, "#{urls.first}.metadata").to_return(body: body)
+    stub_request(:get, "#{urls.last}.metadata").to_return({ body: other }, { status: 404 }, { body: body })
+    2.times { assert_empty importer.dependencies_metadata('some_package', '1.0', nil) }
+    assert_raises(Ecosystem::Base::DependenciesUnavailable) { importer.dependencies_metadata('some_package', '1.0', nil) }
+    assert_requested :get, 'https://pypi.org/simple/some-package/', times: 1
+  end
+
+  test 'PyPI respects Retry-After on wheel lookups' do
+    importer = Registry.new(url: 'https://pypi.org', ecosystem: 'pypi').ecosystem_instance
+    url = stub_wheels(['metadata']).first
+    stub_request(:get, "#{url}.metadata").to_return(status: 429, headers: { 'Retry-After' => '900' })
+    2.times do
+      error = assert_raises(Ecosystem::Base::DependenciesUnavailable) { importer.dependencies_metadata('some_package', '1.0', nil) }
+      assert_operator error.retry_after, :>=, 898
+    end
+    assert_requested :get, "#{url}.metadata", times: 1
+    stub_request(:get, 'https://pypi.org/pypi/some_package/2.0/json').to_return(body: { info: { requires_dist: ['pytest'] } }.to_json)
+    assert_equal 'pytest', importer.dependencies_metadata('some_package', '2.0', nil).sole[:package_name]
+  end
+
+  test 'PyPI ignores invalid UTF-8 and wheel metadata for another release' do
+    ["Name: Some-Package\nVersion: 1.0\nRequires-Dist: pillow\xFF".b,
+     "Name: Other\nVersion: 1.0\nRequires-Dist: pillow",
+     "Name: Some-Package\nVersion: 1.0.0\nRequires-Dist: pillow"].each do |body|
+      importer = Registry.new(url: 'https://pypi.org', ecosystem: 'pypi').ecosystem_instance
+      url = stub_wheels([body]).first
+      stub_request(:get, "#{url}.metadata").to_return(body: body)
+      assert_empty importer.dependencies_metadata('some_package', '1.0', nil)
+    end
+  end
+
+  def stub_wheels(bodies)
+    urls = bodies.each_index.map { |i| "https://files.pythonhosted.org/packages/aa/bb/some_package-1.0-cp3#{i}-none-any.whl" }
+    files = urls.map { |url| { url: url, packagetype: 'bdist_wheel' } }
+    index = urls.zip(bodies).map { |url, body| { url: url, 'core-metadata' => { sha256: Digest::SHA256.hexdigest(body) } } }
+    stub_request(:get, 'https://pypi.org/pypi/some_package/1.0/json').to_return(body: { info: { requires_dist: nil }, urls: files }.to_json)
+    stub_request(:get, 'https://pypi.org/simple/some-package/').with(headers: { 'Accept' => 'application/vnd.pypi.simple.v1+json' })
+      .to_return(body: { files: index }.to_json)
+    urls
+  end
+
   test 'a failed Cargo dependency request retries only that release and preserves sibling imports' do
     Ecosystem::Cargo.any_instance.stubs(:sleep)
     registry = Registry.create!(name: 'crates.io', url: 'https://crates.io', ecosystem: 'cargo')

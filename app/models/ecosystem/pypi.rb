@@ -153,9 +153,11 @@ module Ecosystem
     def versions_metadata(pkg_metadata, existing_version_numbers = [])
       clear_version_cache
       name = pkg_metadata[:name]
+      @new_release_numbers = Set.new
       pkg_metadata[:releases].filter_map do |k, v|
         next if existing_version_numbers.include?(k)
 
+        @new_release_numbers << k
         if v == []
           {
             number: k,
@@ -220,11 +222,16 @@ module Ecosystem
     end
 
     def version_json(name, version)
+      cached_lookup([name, version]) do
+        dependency_json("#{@registry_url}/pypi/#{name}/#{version}/json")
+      end
+    end
+
+    def cached_lookup(key)
       @version_cache ||= {}
-      key = [name, version]
       unless @version_cache.key?(key)
         @version_cache[key] = begin
-          dependency_json("#{@registry_url}/pypi/#{name}/#{version}/json")
+          yield
         rescue DependenciesUnavailable => e
           e
         end
@@ -236,21 +243,82 @@ module Ecosystem
 
     def clear_version_cache
       @version_cache = {}
+      @new_release_numbers = nil
     end
 
     def version_licenses(name, version)
       licenses(fetch_version(name, version))
     end
 
-    def dependencies_metadata(name, version, _package)
+    def dependencies_metadata(name, version, package)
       json = version_json(name, version)
       return [] unless json
       raise DependenciesUnavailable, "Missing info for #{name} #{version}" unless json["info"].is_a?(Hash)
       requires_dist = json["info"]["requires_dist"]
-      return [] if requires_dist.nil?
+      if requires_dist.nil?
+        # Explicit retries have no package payload. Syncs revisit every empty release.
+        return [] if package && !@new_release_numbers&.include?(version)
+        requires_dist = wheel_requirements(name, version, json["urls"])
+      end
       raise DependenciesUnavailable, "Invalid requirements for #{name} #{version}" unless requires_dist.is_a?(Array)
 
       requires_dist.map { |dep| dependency_metadata(dep) }
+    end
+
+    def wheel_requirements(name, version, files)
+      return [] unless @registry_url.to_s.delete_suffix('/') == 'https://pypi.org' && files.is_a?(Array)
+      return [] unless files.all? { |file| file.is_a?(Hash) }
+      wheels = files.select { |file| file['packagetype'] == 'bdist_wheel' && !file['yanked'] }
+      return [] if wheels.empty?
+
+      project = name.downcase.gsub(/[-_.]+/, '-')
+      index = cached_lookup([:wheel_index, project]) { wheel_index(project) }
+      sources = {}
+      wheels.each do |wheel|
+        url = wheel['url']
+        return [] unless url.to_s.match?(%r{\Ahttps://files\.pythonhosted\.org/packages/[a-zA-Z0-9./_+%-]+\.whl\z})
+        digest = index[url]
+        return [] unless digest
+        sources[digest] ||= url
+      end
+
+      agreed = nil
+      sources.each do |digest, url|
+        body = dependency_body("#{url}.metadata", accept: 'application/octet-stream')
+        return [] unless body
+        raise DependenciesUnavailable, "Invalid wheel metadata for #{name} #{version}" unless Digest::SHA256.hexdigest(body) == digest
+
+        requirements = wheel_headers(body, project, version)
+        return [] if requirements.empty? || (agreed && requirements != agreed)
+        agreed = requirements
+      end
+      agreed
+    end
+
+    def wheel_index(project)
+      json = dependency_json("https://pypi.org/simple/#{project}/", accept: 'application/vnd.pypi.simple.v1+json')
+      files = json ? json['files'] : []
+      raise DependenciesUnavailable, "Invalid wheel index for #{project}" unless files.is_a?(Array)
+
+      files.each_with_object({}) do |file, index|
+        metadata = file['core-metadata']
+        index[file['url']] = metadata['sha256'] if metadata.is_a?(Hash) && metadata['sha256'].present?
+      end
+    end
+
+    def wheel_headers(body, project, version)
+      body = body.dup.force_encoding(Encoding::UTF_8)
+      return [] unless body.valid_encoding?
+
+      headers = body.split(/\r?\n\r?\n/, 2).first.to_s.gsub(/\r?\n[ \t]+/, ' ').lines
+      fields = headers.filter_map do |line|
+        key, separator, value = line.partition(':')
+        [key.downcase, value.strip] if separator.present?
+      end
+      return [] unless fields.assoc('name')&.last&.downcase&.gsub(/[-_.]+/, '-') == project
+      return [] unless fields.assoc('version')&.last == version
+
+      fields.filter_map { |key, value| value if key == 'requires-dist' }.sort
     end
 
     def dependency_metadata(dep)
