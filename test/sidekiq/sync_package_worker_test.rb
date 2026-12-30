@@ -1,6 +1,27 @@
 require "test_helper"
 
 class SyncPackageWorkerTest < ActiveSupport::TestCase
+  test 'Cargo distinguishes missing crates from failed metadata requests on forced sync' do
+    registry = Registry.create!(name: 'Crates.io', url: 'https://crates.io', ecosystem: 'Cargo')
+    package = registry.packages.create!(name: 'ws_stream_tungstenite', ecosystem: 'cargo', last_synced_at: 1.day.ago)
+    last_sync = package.reload.last_synced_at
+    url = "https://crates.io/api/v1/crates/#{package.name}?include=keywords,categories"
+    error = { errors: [{ detail: 'request failed' }] }.to_json
+    sync = -> { SyncPackageWorker.new.perform(registry.id, package.name, true) }
+
+    stub_request(:get, url).to_return(status: 429, body: error)
+    assert_raises(Ecosystem::Cargo::RateLimited, &sync)
+    stub_request(:get, url).to_return(status: 503, body: error)
+    assert_raises(Ecosystem::Cargo::VersionsUnavailable, &sync)
+    stub_request(:get, url).to_return(status: 200, body: error)
+    assert_raises(Ecosystem::Cargo::VersionsUnavailable, &sync)
+    stub_request(:get, url).to_return(status: 200, body: { crate: { id: '' } }.to_json)
+    assert_raises(Ecosystem::Cargo::VersionsUnavailable, &sync)
+    stub_request(:get, url).to_return(status: 404, body: error)
+    assert_equal false, sync.call
+    assert_equal last_sync, package.reload.last_synced_at
+  end
+
   test 'a package created by another sync between lookup and insert raises an ignored error and syncs on retry' do
     registry = Registry.create!(name: 'Rubygems.org', url: 'https://rubygems.org', ecosystem: 'rubygems')
     stub_request(:get, 'https://rubygems.org/api/v1/gems/graphql-client.json')

@@ -86,7 +86,17 @@ module Ecosystem
     end
 
     def fetch_package_metadata_uncached(name)
-      get("#{@registry_url}/api/v1/crates/#{name}?include=keywords,categories")
+      response = request("#{@registry_url}/api/v1/crates/#{name}?include=keywords,categories")
+      return nil if [400, 404, 410].include?(response.status)
+      raise RateLimited, "#{name} returned HTTP 429" if response.status == 429
+      raise VersionsUnavailable, "#{name} returned HTTP #{response.status}" unless response.success?
+
+      json = Oj.load(response.body)
+      crate = json["crate"] if json.is_a?(Hash)
+      unless crate.is_a?(Hash) && crate["id"].is_a?(String) && crate["id"].present?
+        raise VersionsUnavailable, "#{name} returned invalid crate metadata"
+      end
+      json
     rescue URI::InvalidURIError => e
       Rails.logger.warn "Invalid package name for Cargo: #{name.inspect} - #{e.message}"
       nil
