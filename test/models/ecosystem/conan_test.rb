@@ -211,7 +211,7 @@ class ConanTest < ActiveSupport::TestCase
 
   test 'check_status returns removed for missing package' do
     stub_request(:get, "https://conan.io/api/search/all?topics=&licenses=")
-      .to_return({ status: 200, body: '{}' })
+      .to_return({ status: 200, body: file_fixture('conan/search_all.json') })
     package = Package.new(ecosystem: 'Conan', name: 'nonexistent')
     status = @ecosystem.check_status(package)
     assert_equal status, 'removed'
