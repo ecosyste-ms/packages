@@ -236,6 +236,7 @@ module Ecosystem
 
     def clear_version_cache
       @version_cache = {}
+      @wheel_indexes = {}
     end
 
     def version_licenses(name, version)
@@ -247,10 +248,66 @@ module Ecosystem
       return [] unless json
       raise DependenciesUnavailable, "Missing info for #{name} #{version}" unless json["info"].is_a?(Hash)
       requires_dist = json["info"]["requires_dist"]
-      return [] if requires_dist.nil?
+      requires_dist = wheel_requirements(name, version, json["urls"]) if requires_dist.nil?
       raise DependenciesUnavailable, "Invalid requirements for #{name} #{version}" unless requires_dist.is_a?(Array)
 
       requires_dist.map { |dep| dependency_metadata(dep) }
+    end
+
+    def wheel_requirements(name, version, files)
+      return [] unless @registry_url.to_s.delete_suffix('/') == 'https://pypi.org' && files.is_a?(Array)
+      return [] unless files.all? { |file| file.is_a?(Hash) }
+      wheels = files.select { |file| file['packagetype'] == 'bdist_wheel' && !file['yanked'] }
+      return [] if wheels.empty?
+
+      project = name.downcase.gsub(/[-_.]+/, '-')
+      index = wheel_index(project)
+      sources = {}
+      wheels.each do |wheel|
+        url = wheel['url']
+        return [] unless url.to_s.match?(%r{\Ahttps://files\.pythonhosted\.org/packages/[a-zA-Z0-9./_+%-]+\.whl\z})
+        digest = index[url]
+        return [] unless digest
+        sources[digest] ||= url
+      end
+
+      agreed = nil
+      sources.each do |digest, url|
+        body = dependency_body("#{url}.metadata", accept: 'application/octet-stream')
+        return [] unless body
+        raise DependenciesUnavailable, "Invalid wheel metadata for #{name} #{version}" unless Digest::SHA256.hexdigest(body) == digest
+
+        requirements = wheel_headers(body, project, version)
+        return [] if requirements.empty? || (agreed && requirements != agreed)
+        agreed = requirements
+      end
+      agreed
+    end
+
+    def wheel_index(project)
+      @wheel_indexes ||= {}
+      return @wheel_indexes[project] if @wheel_indexes.key?(project)
+
+      json = dependency_json("https://pypi.org/simple/#{project}/", accept: 'application/vnd.pypi.simple.v1+json')
+      files = json ? json['files'] : []
+      raise DependenciesUnavailable, "Invalid wheel index for #{project}" unless files.is_a?(Array)
+
+      @wheel_indexes[project] = files.each_with_object({}) do |file, index|
+        metadata = file['core-metadata']
+        index[file['url']] = metadata['sha256'] if metadata.is_a?(Hash) && metadata['sha256'].present?
+      end
+    end
+
+    def wheel_headers(body, project, version)
+      headers = body.split(/\r?\n\r?\n/, 2).first.to_s.gsub(/\r?\n[ \t]+/, ' ').lines
+      fields = headers.filter_map do |line|
+        key, separator, value = line.partition(':')
+        [key.downcase, value.strip] if separator.present?
+      end
+      return [] unless fields.assoc('name')&.last&.downcase&.gsub(/[-_.]+/, '-') == project
+      return [] unless fields.assoc('version')&.last == version
+
+      fields.filter_map { |key, value| value if key == 'requires-dist' }.sort
     end
 
     def dependency_metadata(dep)

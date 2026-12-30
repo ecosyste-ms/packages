@@ -4,6 +4,56 @@ class RetryVersionDependenciesWorkerTest < ActiveSupport::TestCase
   setup { RetryVersionDependenciesWorker.clear }
   teardown { RetryVersionDependenciesWorker.clear }
 
+  test 'PyPI retries recover matching wheel requirements once per metadata digest' do
+    registry = Registry.create!(name: 'pypi.org', url: 'https://pypi.org', ecosystem: 'pypi')
+    package = registry.packages.create!(name: 'some_package', ecosystem: 'pypi')
+    version = package.versions.create!(number: '1.0')
+    headers = "Name: Some-Package\r\nVersion: 1.0\r\nRequires-Dist: pillow (>=6.2.0)\r\nRequires-Dist: typing;\r\n python_version < '3.5'\r\n"
+    bodies = [headers, headers, "#{headers}Summary: Linux build\r\n\r\nRequires-Dist: ignored"]
+    urls = stub_wheels(bodies)
+    stub_request(:get, "#{urls.first}.metadata").to_return(body: headers)
+    stub_request(:get, "#{urls.last}.metadata").to_return(body: bodies.last)
+
+    2.times { RetryVersionDependenciesWorker.new.perform(registry.id, version.id) }
+    assert_equal [['pillow', '>=6.2.0', 'runtime'], ['typing', '*', "python_version < '3.5'"]],
+                 version.reload.dependencies.order(:package_name).pluck(:package_name, :requirements, :kind)
+    assert_requested :get, "#{urls.first}.metadata", times: 1
+    assert_not_requested :get, "#{urls.second}.metadata"
+  end
+
+  test 'PyPI skips conflicting, unavailable or mismatched wheel metadata' do
+    importer = Registry.new(url: 'https://pypi.org', ecosystem: 'pypi').ecosystem_instance
+    body = "Name: some_package\nVersion: 1.0\nRequires-Dist: python-dateutil"
+    other = "#{body} (>=2)"
+    urls = stub_wheels([body, other])
+    stub_request(:get, "#{urls.first}.metadata").to_return(body: body)
+    stub_request(:get, "#{urls.last}.metadata").to_return({ body: other }, { status: 404 }, { body: body })
+    2.times { assert_empty importer.dependencies_metadata('some_package', '1.0', nil) }
+    assert_raises(Ecosystem::Base::DependenciesUnavailable) { importer.dependencies_metadata('some_package', '1.0', nil) }
+    assert_requested :get, 'https://pypi.org/simple/some-package/', times: 1
+  end
+
+  test 'PyPI respects Retry-After on wheel lookups' do
+    importer = Registry.new(url: 'https://pypi.org', ecosystem: 'pypi').ecosystem_instance
+    url = stub_wheels(['metadata']).first
+    stub_request(:get, "#{url}.metadata").to_return(status: 429, headers: { 'Retry-After' => '900' })
+    2.times do
+      error = assert_raises(Ecosystem::Base::DependenciesUnavailable) { importer.dependencies_metadata('some_package', '1.0', nil) }
+      assert_operator error.retry_after, :>=, 898
+    end
+    assert_requested :get, "#{url}.metadata", times: 1
+  end
+
+  def stub_wheels(bodies)
+    urls = bodies.each_index.map { |i| "https://files.pythonhosted.org/packages/aa/bb/some_package-1.0-cp3#{i}-none-any.whl" }
+    files = urls.map { |url| { url: url, packagetype: 'bdist_wheel' } }
+    index = urls.zip(bodies).map { |url, body| { url: url, 'core-metadata' => { sha256: Digest::SHA256.hexdigest(body) } } }
+    stub_request(:get, 'https://pypi.org/pypi/some_package/1.0/json').to_return(body: { info: { requires_dist: nil }, urls: files }.to_json)
+    stub_request(:get, 'https://pypi.org/simple/some-package/').with(headers: { 'Accept' => 'application/vnd.pypi.simple.v1+json' })
+      .to_return(body: { files: index }.to_json)
+    urls
+  end
+
   test 'a failed Cargo dependency request retries only that release and preserves sibling imports' do
     Ecosystem::Cargo.any_instance.stubs(:sleep)
     registry = Registry.create!(name: 'crates.io', url: 'https://crates.io', ecosystem: 'cargo')

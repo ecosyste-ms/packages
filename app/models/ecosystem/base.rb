@@ -170,12 +170,23 @@ module Ecosystem
       []
     end
 
-    def dependency_json(url)
+    def dependency_json(url, accept: "application/json")
+      body = dependency_body(url, accept: accept)
+      return nil unless body
+
+      json = Oj.load(body)
+      raise DependenciesUnavailable, "Invalid response from #{url}" unless json.is_a?(Hash)
+      json
+    rescue Oj::ParseError => e
+      raise DependenciesUnavailable, e.message
+    end
+
+    def dependency_body(url, accept:)
       if @dependency_retry_at && @dependency_retry_at > Time.current
         raise DependenciesUnavailable.new("Dependency requests paused", retry_at: @dependency_retry_at)
       end
 
-      response = request(url, headers: { "Accept" => "application/json" })
+      response = request(url, headers: { "Accept" => accept })
       return nil if [400, 404, 410].include?(response.status)
       if response.status == 429 || (response.status == 503 && response.headers['Retry-After'].present?)
         @dependency_retry_at = dependency_retry_time(response.headers['Retry-After'].to_s)
@@ -183,10 +194,8 @@ module Ecosystem
       end
       raise DependenciesUnavailable, "HTTP #{response.status} fetching #{url}" unless response.success?
 
-      json = Oj.load(response.body)
-      raise DependenciesUnavailable, "Invalid response from #{url}" unless json.is_a?(Hash)
-      json
-    rescue Faraday::Error, Oj::ParseError => e
+      response.body
+    rescue Faraday::Error => e
       raise DependenciesUnavailable, e.message
     end
 
