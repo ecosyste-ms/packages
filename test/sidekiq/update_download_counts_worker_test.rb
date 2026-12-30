@@ -22,7 +22,14 @@ class UpdateDownloadCountsWorkerTest < ActiveSupport::TestCase
     @registry.packages.create!(name: name, ecosystem: 'npm', **attrs)
   end
 
+  def stub_download_queue(*sizes)
+    queue = stub
+    queue.stubs(:size).returns(*sizes)
+    Sidekiq::Queue.stubs(:new).with('npm_downloads').returns(queue)
+  end
+
   test 'cursor refresh separates scoped packages, skips fresh and removed names and wraps' do
+    stub_download_queue(0)
     a = package('aaa', downloads: 42, updated_at: 1.week.ago)
     b = package('bbb', downloads: 50)
     scoped = package('@scope/pkg')
@@ -50,9 +57,7 @@ class UpdateDownloadCountsWorkerTest < ActiveSupport::TestCase
     %w[aaa bbb ccc].each { |name| package(name) }
     @registry.update!(downloads_rate_limit: 0.25)
     @registry.merge_metadata_key('download_counts_cursor', 'bbb')
-    queue = stub
-    Sidekiq::Queue.stubs(:new).with('npm_downloads').returns(queue)
-    queue.stubs(:size).returns(100, 99)
+    stub_download_queue(100, 99)
     task = Rake::Task['packages:update_download_counts']
     task.execute
     assert_empty UpdateDownloadCountsWorker.jobs
@@ -79,7 +84,7 @@ class UpdateDownloadCountsWorkerTest < ActiveSupport::TestCase
   end
 
   test 'top refresh rechecks freshness at execution and leaves the cursor alone' do
-    Sidekiq::Queue.stubs(:new).with('npm_downloads').returns(stub(size: 500))
+    stub_download_queue(500)
     a = package('aaa', downloads: 50)
     b = package('bbb', downloads: 30)
     Rake::Task['packages:update_top_download_counts'].execute
@@ -145,6 +150,7 @@ class UpdateDownloadCountsWorkerTest < ActiveSupport::TestCase
   end
 
   test 'cursor stops at its request budget and resumes after the last scheduled name' do
+    stub_download_queue(0)
     %w[@a/one @b/two @c/three @d/four].each { |name| package(name) }
     ordered = @registry.packages.order(:name).pluck(:name)
     @registry.update!(downloads_rate_limit: 0.005)
@@ -153,6 +159,7 @@ class UpdateDownloadCountsWorkerTest < ActiveSupport::TestCase
   end
 
   test 'one request covers several unscoped packages' do
+    stub_download_queue(0)
     %w[first second third].each { |name| package(name) }
     @registry.update!(downloads_rate_limit: 0.0025)
     Rake::Task['packages:update_download_counts'].execute
