@@ -607,41 +607,14 @@ class Registry < ApplicationRecord
           end
         end
 
-        all_deps = []
         all_versions = package.versions
-        if indexed_go
-          all_versions = all_versions.where(number: new_numbers)
+        all_versions = all_versions.where(number: new_numbers) if indexed_go
+        begin
+          import_version_dependencies(package, name, all_versions, package_metadata)
+        rescue Ecosystem::Cargo::IndexUnavailable => error
+          delay = [60, error.retry_after].max + rand(60)
+          RetryCargoDependenciesWorker.perform_in(delay, id, package.id)
         end
-
-        version_ids_without_dependencies = all_versions
-          .left_joins(:dependencies)
-          .where(dependencies: { id: nil })
-          .pluck(:id)
-          .to_set
-
-        retry_offset = 0
-        all_versions.each do |version|
-          next unless version_ids_without_dependencies.include?(version.id)
-
-          deps = begin
-                  ecosystem_instance.dependencies_for_version(name, version, package_metadata)
-                rescue Ecosystem::Base::DependenciesUnavailable => error
-                  delay = [60, error.retry_after].max + retry_offset + rand(60)
-                  RetryVersionDependenciesWorker.perform_in(delay, id, version.id)
-                  retry_offset += 1
-                  []
-                rescue StandardError
-                  []
-                end
-          next unless deps&.any?
-
-          all_deps << deps.map do |dep|
-            dep.merge(version_id: version.id)
-          end
-        end
-
-        all_deps.flatten!
-        insert_missing_dependencies(package, all_deps)
       end
 
       package.status = 'active' if restoring
@@ -666,6 +639,41 @@ class Registry < ApplicationRecord
 
     # package.update_integrities_async
     return package
+  end
+
+  def import_version_dependencies(package, name, all_versions, package_metadata)
+    all_deps = []
+    version_ids_without_dependencies = all_versions
+      .left_joins(:dependencies)
+      .where(dependencies: { id: nil })
+      .pluck(:id)
+      .to_set
+
+    retry_offset = 0
+    all_versions.each do |version|
+      next unless version_ids_without_dependencies.include?(version.id)
+
+      deps = begin
+              ecosystem_instance.dependencies_for_version(name, version, package_metadata)
+            rescue Ecosystem::Cargo::IndexUnavailable
+              raise
+            rescue Ecosystem::Base::DependenciesUnavailable => error
+              delay = [60, error.retry_after].max + retry_offset + rand(60)
+              RetryVersionDependenciesWorker.perform_in(delay, id, version.id)
+              retry_offset += 1
+              []
+            rescue StandardError
+              []
+            end
+      next unless deps&.any?
+
+      all_deps << deps.map do |dep|
+        dep.merge(version_id: version.id)
+      end
+    end
+
+    all_deps.flatten!
+    insert_missing_dependencies(package, all_deps)
   end
 
   def insert_missing_dependencies(package, rows)

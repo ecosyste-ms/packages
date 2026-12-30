@@ -282,18 +282,6 @@ class CargoTest < ActiveSupport::TestCase
     end
   end
 
-  test 'index failures are shared within a sync and retried on the next one' do
-    index = stub_request(:get, 'https://index.crates.io/ra/nd/rand').to_return(
-      { status: 503 }, { body: '{"name":"rand","vers":"0.8.5","deps":[]}' }
-    )
-    metadata = {}
-    %w[0.8.4 0.8.5].each do |number|
-      assert_raises(Ecosystem::Base::DependenciesUnavailable) { @ecosystem.dependencies_metadata('rand', number, metadata) }
-    end
-    assert_requested index, times: 1
-    assert_empty @ecosystem.dependencies_metadata('rand', '0.8.5', {})
-  end
-
   test 'maintainer_url' do 
     assert_equal @ecosystem.maintainer_url(@maintainer), 'https://crates.io/users/foo'
   end

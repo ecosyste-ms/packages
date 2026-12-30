@@ -28,6 +28,7 @@ module Ecosystem
 
     class VersionsUnavailable < RuntimeError; end
     class RateLimited < VersionsUnavailable; end
+    class IndexUnavailable < DependenciesUnavailable; end
 
     def registry_url(package, version = nil)
       "#{@registry_url}/crates/#{package.name}/#{version}"
@@ -180,25 +181,30 @@ module Ecosystem
                else "#{crate[0, 2]}/#{crate[2, 2]}"
                end
       body = dependency_body("https://index.crates.io/#{prefix}/#{crate}", accept: "text/plain")
+      return :missing unless body
+
       releases = {}
-      body.to_s.each_line do |line|
+      body.each_line do |line|
         row = Oj.strict_load(line)
-        next unless row.is_a?(Hash) && row["name"].to_s.casecmp?(crate)
+        next unless row.is_a?(Hash) && row["name"].to_s.casecmp?(crate) && row["vers"].is_a?(String)
 
         releases[row["vers"]] = row["deps"]
       rescue Oj::ParseError
         next
       end
+      raise DependenciesUnavailable, "Invalid index for #{crate}" if releases.empty?
+
       releases
-    rescue DependenciesUnavailable => error
-      # Share failures across the sync so an outage costs one request per crate.
-      error
     end
 
     def dependencies_metadata(name, version, package_metadata)
       package_metadata ||= {}
-      index = package_metadata[:cargo_index] ||= dependency_index(package_metadata[:name] || name)
-      raise index if index.is_a?(DependenciesUnavailable)
+      index = package_metadata[:cargo_index] ||= begin
+        dependency_index(package_metadata[:name] || name)
+      rescue DependenciesUnavailable => error
+        raise IndexUnavailable.new(error.message, retry_at: error.retry_after.seconds.from_now)
+      end
+      return [] if index == :missing
 
       deps = index[version]
       raise DependenciesUnavailable, "Missing dependencies for #{name} #{version}" unless deps.is_a?(Array)
