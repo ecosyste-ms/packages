@@ -172,18 +172,46 @@ module Ecosystem
       end
     end
 
-    def dependencies_metadata(name, version, _package)
-      sleep 1
-      json = dependency_json("#{@registry_url}/api/v1/crates/#{name}/#{version}/dependencies")
-      return [] unless json
-      deps = json["dependencies"]
+    def dependency_index(name)
+      crate = name.downcase
+      prefix = case crate.length
+               when 1, 2 then crate.length.to_s
+               when 3 then "3/#{crate[0]}"
+               else "#{crate[0, 2]}/#{crate[2, 2]}"
+               end
+      body = dependency_body("https://index.crates.io/#{prefix}/#{crate}", accept: "text/plain")
+      releases = {}
+      body.to_s.each_line do |line|
+        row = Oj.strict_load(line)
+        next unless row.is_a?(Hash) && row["name"].to_s.casecmp?(crate)
+
+        releases[row["vers"]] = row["deps"]
+      rescue Oj::ParseError
+        next
+      end
+      releases
+    rescue DependenciesUnavailable => error
+      # Share failures across the sync so an outage costs one request per crate.
+      error
+    end
+
+    def dependencies_metadata(name, version, package_metadata)
+      package_metadata ||= {}
+      index = package_metadata[:cargo_index] ||= dependency_index(package_metadata[:name] || name)
+      raise index if index.is_a?(DependenciesUnavailable)
+
+      deps = index[version]
       raise DependenciesUnavailable, "Missing dependencies for #{name} #{version}" unless deps.is_a?(Array)
 
       deps.map do |dep|
+        package_name = dep["package"] || dep["name"] if dep.is_a?(Hash)
+        unless package_name.is_a?(String) && package_name.present? && dep["req"].is_a?(String)
+          raise DependenciesUnavailable, "Invalid dependency for #{name} #{version}"
+        end
         {
-          package_name: dep["crate_id"],
+          package_name: package_name,
           requirements: dep["req"],
-          kind: dep["kind"],
+          kind: dep["kind"] || "normal",
           optional: dep["optional"],
           ecosystem: self.class.name.demodulize.downcase,
         }
