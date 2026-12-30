@@ -1,8 +1,8 @@
 require "test_helper"
 
 class RetryVersionDependenciesWorkerTest < ActiveSupport::TestCase
-  setup { RetryVersionDependenciesWorker.clear }
-  teardown { RetryVersionDependenciesWorker.clear }
+  setup { [RetryVersionDependenciesWorker, RetryCargoDependenciesWorker].each(&:clear) }
+  teardown { [RetryVersionDependenciesWorker, RetryCargoDependenciesWorker].each(&:clear) }
 
   test 'CRAN retries a missing source and imports its dependencies once' do
     registry = Registry.create!(name: 'cran.r-project.org', url: 'https://cran.r-project.org', ecosystem: 'cran')
@@ -131,22 +131,77 @@ class RetryVersionDependenciesWorkerTest < ActiveSupport::TestCase
     urls
   end
 
-  test 'a failed Cargo dependency request retries only that release and preserves sibling imports' do
+  def stub_cargo_sync
     Ecosystem::Cargo.any_instance.stubs(:sleep)
     registry = Registry.create!(name: 'crates.io', url: 'https://crates.io', ecosystem: 'cargo')
     url = 'https://crates.io/api/v1/crates/parameters_lib'
     stub_request(:get, "#{url}?include=keywords,categories").to_return(body: file_fixture('cargo/parameters_lib'))
     stub_request(:get, "#{url}/versions?per_page=100&sort=date").to_return(body: file_fixture('cargo/parameters_lib_versions'))
-    stub_request(:get, "#{url}/0.2.2/dependencies").to_return(body: file_fixture('cargo/dependencies'))
-    stub_request(:get, "#{url}/0.1.0-dev.1/dependencies").to_return(body: '{"dependencies":[]}')
-    stub_request(:get, "#{url}/0.1.0-dev.2/dependencies").to_return(status: 404)
-    stub_request(:get, "#{url}/0.1.0/dependencies").to_return(
-      { status: 503, body: '{"errors":[{"detail":"Service unavailable"}]}' },
+    [registry, url, 'https://index.crates.io/pa/ra/parameters_lib']
+  end
+
+  test 'an absent Cargo index does not enqueue dependency retries' do
+    registry, _, index = stub_cargo_sync
+    stub_request(:get, index).to_return(status: 404)
+    SyncPackageWorker.new.perform(registry.id, 'parameters_lib', true)
+
+    assert_equal 4, registry.packages.sole.versions.count
+    assert_requested :get, index, times: 1
+    assert_empty RetryVersionDependenciesWorker.jobs
+    assert_empty RetryCargoDependenciesWorker.jobs
+  end
+
+  test 'an unreadable Cargo index queues one retry for the whole crate' do
+    registry, _, index = stub_cargo_sync
+    stub_request(:get, index).to_return(body: '<html>Service unavailable</html>')
+    SyncPackageWorker.new.perform(registry.id, 'parameters_lib', true)
+
+    assert_requested :get, index, times: 1
+    assert_empty RetryVersionDependenciesWorker.jobs
+    assert_equal [registry.id, registry.packages.sole.id], RetryCargoDependenciesWorker.jobs.sole.fetch('args')
+  end
+
+  test 'a failed Cargo index retries once per crate and recovers missing dependencies' do
+    registry, url, index = stub_cargo_sync
+    dep = { name: 'regex', req: '^1.5.0', optional: false }
+    rows = %w[0.1.0-dev.1 0.1.0-dev.2 0.1.0 0.2.2].map do |version|
+      { name: 'parameters_lib', vers: version, deps: [dep] }.to_json
+    end
+    stub_request(:get, index).to_return(
+      { status: 503, headers: { 'Retry-After' => '900' } },
+      { status: 429, headers: { 'Retry-After' => '1200' } },
+      { body: rows.join("\n") }
+    )
+    SyncPackageWorker.new.perform(registry.id, 'parameters_lib', true)
+    package = registry.packages.sole
+    assert_requested :get, index, times: 1
+    assert_empty RetryVersionDependenciesWorker.jobs
+    job = RetryCargoDependenciesWorker.jobs.sole
+    assert_equal [registry.id, package.id], job['args']
+    assert_operator job['at'], :>=, 898.seconds.from_now.to_f
+    worker = RetryCargoDependenciesWorker.new
+    error = assert_raises(Ecosystem::Cargo::IndexUnavailable) { worker.perform(*job['args']) }
+    assert_operator RetryCargoDependenciesWorker.sidekiq_retry_in_block.call(0, error), :>=, 1198
+    2.times { worker.perform(*job['args']) }
+    assert_equal [['regex', 'normal']] * 4, Dependency.where(version_id: package.versions.select(:id)).pluck(:package_name, :kind)
+    assert_requested :get, index, times: 3
+    assert_requested :get, "#{url}/versions?per_page=100&sort=date", times: 1
+  end
+
+  test 'a failed Cargo dependency request retries only that release and preserves sibling imports' do
+    registry, url, index = stub_cargo_sync
+    dep = { name: 'pattern', package: 'regex', req: '^1.5.0', kind: 'normal', optional: false }
+    releases = %w[0.1.0-dev.1 0.1.0-dev.2 0.2.2].map do |version|
+      { name: 'parameters_lib', vers: version, deps: version == '0.2.2' ? [dep] : [] }.to_json
+    end
+    stub_request(:get, index).to_return(
+      { body: releases.join("\n") },
       { status: 429, headers: { 'Retry-After' => 15.minutes.from_now.httpdate } },
-      { body: file_fixture('cargo/dependencies') }
+      { body: { name: 'parameters_lib', vers: '0.1.0', deps: [dep] }.to_json }
     )
 
     SyncPackageWorker.new.perform(registry.id, 'parameters_lib', true)
+    assert_requested :get, index, times: 1
     package = registry.packages.find_by!(name: 'parameters_lib')
     version = package.versions.find_by!(number: '0.1.0')
     assert_empty version.dependencies
@@ -160,7 +215,7 @@ class RetryVersionDependenciesWorkerTest < ActiveSupport::TestCase
     assert_operator backoff.call(4, error), :>=, 2.hours.to_i
     2.times { worker.perform(registry.id, version.id) }
     assert_equal [['regex', '^1.5.0']], version.reload.dependencies.pluck(:package_name, :requirements)
-    assert_requested :get, "#{url}/0.1.0/dependencies", times: 3
+    assert_requested :get, index, times: 3
     assert_requested :get, "#{url}/versions?per_page=100&sort=date", times: 1
   end
 

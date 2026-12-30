@@ -22,8 +22,8 @@ class ReleaseSyncTest < ActionDispatch::IntegrationTest
     stub_request(:get, 'https://crates.io/api/v1/crates/lazy_static/versions?per_page=100&sort=date')
       .to_return(status: 200, body: @metadata.to_json, headers: { content_type: 'application/json' })
     Ecosystem::Cargo.any_instance.stubs(:sleep)
-    stub_request(:get, %r{https://crates.io/api/v1/crates/lazy_static/1\.5\.[01]/dependencies})
-      .to_return(status: 200, body: { dependencies: [] }.to_json, headers: { content_type: 'application/json' })
+    index = @metadata[:versions].map { |v| { name: 'lazy_static', vers: v[:num], deps: [] }.to_json }
+    stub_request(:get, 'https://index.crates.io/la/zy/lazy_static').to_return(body: index.join("\n"))
   end
 
   teardown do

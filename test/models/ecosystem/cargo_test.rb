@@ -260,12 +260,26 @@ class CargoTest < ActiveSupport::TestCase
       :edition=>nil}}]
   end
 
-  test 'dependencies_metadata' do
-    stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib/0.1.0/dependencies")
-      .to_return({ status: 200, body: file_fixture('cargo/dependencies') })
-    dependencies_metadata = @ecosystem.dependencies_metadata('parameters_lib', '0.1.0', nil)
-    
-    assert_equal dependencies_metadata, [{:package_name=>"regex", :requirements=>"^1.5.0", :kind=>"normal", :optional=>false, :ecosystem=>"cargo"}]
+  test 'short crate names use lowercase sparse index paths' do
+    { 'A' => '1/a', 'cc' => '2/cc', 'Syn' => '3/s/syn' }.each do |crate, path|
+      dep = { name: 'regex', req: '^1.5.0', kind: 'build', optional: true }
+      stub_request(:get, "https://index.crates.io/#{path}").to_return(body: { name: crate, vers: '1.0.0', deps: [dep] }.to_json)
+      assert_equal [{ package_name: 'regex', requirements: '^1.5.0', kind: 'build', optional: true, ecosystem: 'cargo' }],
+                   @ecosystem.dependencies_metadata(crate, '1.0.0', nil)
+    end
+  end
+
+  test 'a malformed release retries without losing valid siblings' do
+    stub_request(:get, 'https://index.crates.io/ra/nd/rand').to_return(body: <<~INDEX)
+      {"name":"rand","vers":"0.8.3","deps":[]}
+      {"name":"rand","vers":"0.8.4","deps":[null]}
+      {"name":"rand","vers":"0.8.5"
+    INDEX
+    metadata = {}
+    assert_empty @ecosystem.dependencies_metadata('rand', '0.8.3', metadata)
+    %w[0.8.4 0.8.5].each do |number|
+      assert_raises(Ecosystem::Base::DependenciesUnavailable) { @ecosystem.dependencies_metadata('rand', number, metadata) }
+    end
   end
 
   test 'maintainer_url' do 
