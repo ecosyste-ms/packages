@@ -36,24 +36,15 @@ module Ecosystem
     def check_status(package)
       json = fetch_package_metadata(package.name)
 
-      if json.blank? || json["versions"].blank?
-        # Fall back to a direct request if not cached or missing versions
-        url = check_status_url(package)
-        response = npm_request(url)
-        return "removed" if [400, 404, 410].include?(response.status)
-        json = Oj.load(response.body)
-      end
+      return "removed" if json.nil?
+      return false unless json.is_a?(Hash) && (json["name"].present? || json["_id"].present?)
+      return "unpublished" if json["time"].is_a?(Hash) && json["time"]["unpublished"].present? && json["versions"].blank?
+      return false unless json["versions"].is_a?(Hash)
+      return "unpublished" if json["versions"].empty?
+      non_prerelease_versions = json["versions"].values.select { |version| Vers.stable?(version['version'], purl_type) }
 
-      if json
-        return "unpublished" if json["versions"].blank?
-        non_prerelease_versions = json["versions"].values.select { |version| Vers.stable?(version['version'], purl_type) }
-
-        return "deprecated" if non_prerelease_versions.length > 0 && non_prerelease_versions.all? { |v| v["deprecated"] }
-
-        if json['description'] == "security holding package"
-          return "removed"
-        end
-      end
+      return "deprecated" if non_prerelease_versions.any? && non_prerelease_versions.all? { |v| v["deprecated"] }
+      return "removed" if json['description'] == "security holding package"
     end
 
     def all_package_names
@@ -78,7 +69,12 @@ module Ecosystem
     end
 
     def fetch_package_metadata_uncached(name)
-      Oj.load(npm_request("#{@registry_url}/#{name.gsub('/', '%2F')}").body)
+      response = npm_request("#{@registry_url}/#{name.gsub('/', '%2F')}")
+      return nil if [400, 404, 410].include?(response.status)
+      return {} unless response.success?
+
+      json = Oj.load(response.body)
+      json.is_a?(Hash) ? json : {}
     rescue Faraday::Error, Oj::ParseError, URI::InvalidURIError
       {}
     end

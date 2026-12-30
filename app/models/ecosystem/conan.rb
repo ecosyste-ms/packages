@@ -27,7 +27,9 @@ module Ecosystem
 
     def check_status(package)
       name = package.is_a?(Package) ? package.name : package
-      pkg_info = packages_data[name]
+      catalog = packages_data
+      return false unless catalog
+      pkg_info = catalog[name]
       return 'removed' unless pkg_info
       deprecated = pkg_info["deprecated"]
       return 'deprecated' if deprecated.present? && deprecated != "false" && deprecated != false
@@ -35,7 +37,7 @@ module Ecosystem
     end
 
     def all_package_names
-      packages_data.keys.sort
+      packages_data.to_h.keys.sort
     rescue StandardError
       []
     end
@@ -50,18 +52,25 @@ module Ecosystem
 
     def packages_data
       @packages_data ||= begin
-        response = get("#{CONAN_IO_API}/search/all?topics=&licenses=")
-        return {} unless response
-        response.transform_values { |v| v }
-               .values
-               .to_h { |pkg| [pkg["name"], pkg["info"]] }
+        body = get_raw_no_exception("#{CONAN_IO_API}/search/all?topics=&licenses=")
+        return nil if body.blank?
+
+        response = Oj.load(body)
+        return nil unless response.is_a?(Hash) && response.any?
+
+        response.values.to_h do |pkg|
+          return nil unless pkg.is_a?(Hash) && pkg["name"].present? && pkg["info"].is_a?(Hash)
+          [pkg["name"], pkg["info"]]
+        end
       end
-    rescue StandardError
-      {}
+    rescue Faraday::Error, Oj::ParseError
+      nil
     end
 
     def fetch_package_metadata_uncached(name)
-      api_info = packages_data[name]
+      catalog = packages_data
+      return nil unless catalog
+      api_info = catalog[name]
 
       config = get_raw("#{GITHUB_RAW_BASE}/#{name}/config.yml") rescue nil
       parsed_config = config ? YAML.safe_load(config) : nil
@@ -188,7 +197,7 @@ module Ecosystem
     end
 
     def deprecation_info(name)
-      api_info = packages_data[name]
+      api_info = packages_data&.[](name)
       deprecated = api_info&.dig("deprecated")
       return nil if deprecated.nil? || deprecated == "false" || deprecated == false
 

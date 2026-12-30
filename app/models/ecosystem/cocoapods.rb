@@ -32,32 +32,23 @@ module Ecosystem
     end
 
     def all_package_names
-      get_raw("https://cdn.cocoapods.org/all_pods.txt").force_encoding('UTF-8').split("\n")
+      body = get_raw_no_exception("https://cdn.cocoapods.org/all_pods.txt")
+      return [] if body.blank? || body.lstrip.start_with?('<', '{', '[')
+
+      body.encode('UTF-8').split("\n")
     rescue
       []
     end
 
     def check_status(package)
-      begin
-        pkg = fetch_package_metadata(package.name)
-        return nil if pkg.present? && pkg.is_a?(Hash) && pkg["name"].present?
+      pkg = fetch_package_metadata(package.name)
+      return nil if pkg.is_a?(Hash) && pkg["name"].present?
 
-        # Fall back to existing checks if not cached
-        return 'removed' unless all_package_names.include?(package.name)
-        url = URI.parse(check_status_url(package))
-        raise "Invalid URL" unless url.kind_of?(URI::HTTP) || url.kind_of?(URI::HTTPS)
+      names = all_package_names
+      return false if names.empty?
+      return 'removed' unless names.include?(package.name)
 
-        connection = Faraday.new do |faraday|
-          faraday.use Faraday::FollowRedirects::Middleware
-          faraday.request :instrumentation
-          faraday.adapter Faraday.default_adapter
-        end
-
-        response = connection.head(url.request_uri)
-        "removed" if [400, 404, 410].include?(response.status)
-      rescue Faraday::Error, Faraday::FollowRedirects::RedirectLimitReached, URI::InvalidURIError => e
-        nil
-      end
+      super
     end
 
     def recently_updated_package_names

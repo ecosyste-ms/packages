@@ -28,7 +28,12 @@ module Ecosystem
     end
 
     def fetch_package_metadata_uncached(name)
-      get_json("#{@registry_url}/v3/modules/#{name}")
+      response = request("#{@registry_url}/v3/modules/#{name}", headers: { "Accept" => "application/json" })
+      return nil if [400, 404, 410].include?(response.status)
+      return false unless response.success?
+
+      json = Oj.load(response.body)
+      json.is_a?(Hash) && json["slug"].present? ? json : false
     rescue
       false
     end
@@ -102,14 +107,9 @@ module Ecosystem
     def check_status(package)
       json = fetch_package_metadata(package.name)
 
-      if json.blank?
-        url = "#{@registry_url}/v3/modules/#{package.name}"
-        response = Faraday.get(url)
-        return "removed" if [400, 404, 410].include?(response.status)
-        json = Oj.load(response.body)
-      end
-
-      return "unpublished" if json && json["current_release"].blank?
+      return "removed" if json.nil?
+      return false unless json && json.key?("current_release")
+      return "unpublished" if json["current_release"].blank?
     end
   end
 end
