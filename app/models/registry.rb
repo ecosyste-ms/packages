@@ -648,7 +648,11 @@ class Registry < ApplicationRecord
       end
     end
 
-    package.check_status unless sync_in_batches? || syncs_package_status?
+    if ecosystem_instance.is_a?(Ecosystem::Cargo)
+      package.update(status: 'active', last_status_checked_at: Time.current)
+    elsif !sync_in_batches? && !syncs_package_status?
+      package.check_status
+    end
 
     # package.update_integrities_async
     return package
