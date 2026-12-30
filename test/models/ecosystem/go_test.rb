@@ -643,19 +643,55 @@ class GoTest < ActiveSupport::TestCase
     end
   end
 
+  test 'pkgsite throttling on a later page defers other workers and discards the partial list' do
+    @registry.save!
+    name = @package.name
+    package = @registry.packages.create!(name: name, ecosystem: 'Go', last_synced_at: 2.days.ago)
+    last_sync = package.reload.last_synced_at
+    base = "https://pkg.go.dev/v1"
+    metadata = stub_request(:get, "#{base}/module/#{name}?licenses=true")
+      .to_return(body: { path: name, version: 'v1.1.0' }.to_json)
+    stub_request(:get, "#{base}/package/#{name}").to_return(status: 404)
+    proxy = "https://proxy.golang.org/cached-only/#{name}/@v"
+    stub_request(:get, "#{proxy}/v1.1.0.mod").to_return(body: "module #{name}\n")
+    first = { modulePath: name, version: 'v1.1.0', commitTime: '2025-01-01T00:00:00Z' }
+    stub_request(:get, "#{base}/versions/#{name}?limit=1000")
+      .to_return(body: { items: [first], nextPageToken: 'next' }.to_json)
+    stub_request(:get, "#{base}/versions/#{name}?limit=1000&token=next")
+      .to_return(status: 429, headers: { 'Retry-After' => '300' })
+
+    error = assert_raises(Ecosystem::Base::RateLimited) { SyncPackageWorker.new.perform(@registry.id, name, true) }
+    assert_in_delta 300, error.delay, 2
+    assert_equal last_sync, package.reload.last_synced_at
+    assert_empty package.versions
+    assert_raises(Ecosystem::Base::RateLimited) { UpdateVersionsWorker.new.perform(package.id) }
+    assert_raises(Ecosystem::Base::RateLimited) { CheckPackageStatusWorker.new.perform(@registry.id, package.id) }
+    assert_nil package.reload.last_status_checked_at
+    assert_requested metadata, times: 1
+
+    stub_request(:get, "#{proxy}/v1.1.0.info").to_return(body: { Version: 'v1.1.0' }.to_json)
+    assert_equal 'v1.1.0', @ecosystem.get_version(name, 'v1.1.0')['Version']
+  ensure
+    REDIS.del(Ecosystem::Go::PKGSITE_COOLDOWN)
+  end
+
   test 'transient pkgsite failures retry without falling back to the proxy' do
     version = 'v1.1.0'
     package, info, url = prepare_indexed_release(version)
     stub_request(:get, url).to_return({ status: 429 }, { status: 503 },
       { body: { path: package.name, version: version, commitTime: '2025-01-01T00:00:00Z', retracted: true }.to_json })
 
-    2.times do
-      assert_raises(RuntimeError) { SyncPackageVersionWorker.new.perform(@registry.id, package.name, version) }
-      refute package.versions.exists?(number: version)
-    end
+    error = assert_raises(Ecosystem::Base::RateLimited) { SyncPackageVersionWorker.new.perform(@registry.id, package.name, version) }
+    assert_operator SyncPackageVersionWorker.sidekiq_retry_in_block.call(0, error), :>=, error.delay
+    refute package.versions.exists?(number: version)
+    REDIS.del(Ecosystem::Go::PKGSITE_COOLDOWN)
+    assert_raises(RuntimeError) { SyncPackageVersionWorker.new.perform(@registry.id, package.name, version) }
+    refute package.versions.exists?(number: version)
     SyncPackageVersionWorker.new.perform(@registry.id, package.name, version)
     assert_equal 'retracted', package.versions.find_by!(number: version).status
     assert_not_requested :get, info
+  ensure
+    REDIS.del(Ecosystem::Go::PKGSITE_COOLDOWN)
   end
 
   test 'an indexed pseudo-version missing from pkgsite uses the exact proxy timestamp' do

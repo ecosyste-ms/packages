@@ -6,6 +6,13 @@ module Ecosystem
     SYNC_MISSING_CURSOR_KEY = "sync_missing_packages_cursor"
     SYNC_RECENT_CURSOR_KEY = "sync_recent_packages_cursor"
     DEFAULT_PROXY_URL = "https://proxy.golang.org/cached-only"
+    PKGSITE_COOLDOWN = "packages:#{Rails.env}:pkg.go.dev:cooldown".freeze
+
+    def request(url, options = {})
+      return super unless url.start_with?("#{PKGSITE_API}/")
+
+      with_request_cooldown(PKGSITE_COOLDOWN, url) { super }
+    end
 
     def proxy_url
       ENV.fetch('GO_PROXY_URL', DEFAULT_PROXY_URL).delete_suffix('/')
@@ -266,6 +273,8 @@ module Ecosystem
       return nil if package[:module_path]
       fallback = proxy_tags(path).excluding(version).first(10).find { |tag| valid_module_version?(path, tag) }
       { name: name, version: fallback, repository_url: UrlParser.try_all(name) } if fallback
+    rescue RateLimited
+      raise
     rescue StandardError
       nil
     end
@@ -292,6 +301,8 @@ module Ecosystem
         synopsis: package['synopsis'],
         version: package['version']
       }
+    rescue RateLimited
+      raise
     rescue
       nil
     end
@@ -347,6 +358,8 @@ module Ecosystem
       resp = request("#{PKGSITE_API}/package/#{name}")
       return nil unless resp.success?
       Oj.load(resp.body)
+    rescue RateLimited
+      raise
     rescue
       nil
     end
@@ -398,7 +411,7 @@ module Ecosystem
 
     def fetch_indexed_module(name, version)
       response = request("#{PKGSITE_API}/module/#{name}?version=#{CGI.escape(version)}")
-      if [408, 429].include?(response.status) || response.status >= 500
+      if response.status == 408 || response.status >= 500
         raise "pkg.go.dev returned #{response.status} for #{name}@#{version}"
       end
 
@@ -459,6 +472,8 @@ module Ecosystem
         Rails.logger.warn("Could not verify Go module #{name}@#{item[:number]}: #{error.message}")
         false
       end
+    rescue RateLimited
+      raise
     rescue StandardError
       []
     end

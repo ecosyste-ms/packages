@@ -406,18 +406,13 @@ module Ecosystem
     SALSA_COOLDOWN = "packages:#{Rails.env}:salsa.debian.org:cooldown".freeze
 
     def request_salsa(url)
-      raise SalsaRateLimited, 'Salsa cooldown active' if REDIS.exists?(SALSA_COOLDOWN)
+      raise SalsaRateLimited, 'Salsa cooldown active' if RequestCooldown.remaining(SALSA_COOLDOWN).positive?
 
       response = request(url)
       return response unless response.status == 429
 
       delay = salsa_retry_delay(response.headers['retry-after'].to_s)
-      # Concurrent 429s must not shorten a longer cooldown.
-      REDIS.eval(<<~LUA, keys: [SALSA_COOLDOWN], argv: [delay])
-        if redis.call('pttl', KEYS[1]) < tonumber(ARGV[1]) * 1000 then
-          redis.call('set', KEYS[1], '1', 'EX', ARGV[1])
-        end
-      LUA
+      RequestCooldown.pause(SALSA_COOLDOWN, delay)
       raise SalsaRateLimited, "#{url} returned HTTP 429"
     end
 
