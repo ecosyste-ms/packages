@@ -18,6 +18,18 @@ class PkgsrcTest < ActiveSupport::TestCase
     @ecosystem.stubs(:pkg_summary_archive_path).returns(@fixture)
   end
 
+  test "daily sync imports the indexed versions once" do
+    @registry.save!
+    @registry.stubs(:ecosystem_instance).returns(@ecosystem)
+    @registry.stubs(:all_package_names).returns(["games/hello-kitty"])
+    package = @registry.packages.create!(name: "games/hello-kitty", ecosystem: "pkgsrc", last_synced_at: Time.current)
+
+    @registry.sync_missing_packages_async
+    assert_equal ["2.5", "2.6"], package.versions.order(:number).pluck(:number)
+    @registry.expects(:sync_package).never
+    @registry.sync_missing_packages_async
+  end
+
   test "registry_url uses pkgsrc.se with PKGPATH" do
     pkg = Package.new(ecosystem: "pkgsrc", name: "games/hello-kitty")
 

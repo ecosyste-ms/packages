@@ -143,7 +143,10 @@ module Ecosystem
     end
 
     def catalog_version_numbers(name)
-      [packages.dig(name, 'version')]
+      pkg = packages[name]
+      return [] if pkg.blank? || pkg['pname'].blank?
+
+      [pkg['version']]
     end
 
     def all_package_names

@@ -54,6 +54,19 @@ class RpmTest < ActiveSupport::TestCase
     end
   end
 
+  test 'daily sync restores a relisted build alongside the current epoch' do
+    package = @registry.packages.create!(name: 'tool', ecosystem: 'rpm', last_synced_at: Time.current)
+    old = package.versions.create!(number: '1.0-2.fc44', status: 'removed')
+    package.versions.create!(number: '1:1.0-2.fc44')
+    indexes([rpm('tool')], [rpm('tool', epoch: 1)]) do
+      @registry.sync_missing_packages_async
+      assert_nil old.reload.status
+      assert_equal 2, package.versions.active.count
+      @registry.expects(:sync_package).never
+      @registry.sync_missing_packages_async
+    end
+  end
+
   test 'a retry uses the latest timestamp from the successful repositories only' do
     indexes([rpm('tool')], timestamps: [Time.utc(2026, 5, 9).to_i]) do
       stub_request(:get, "#{@url}/updates/repodata/repomd.xml").to_return(status: 503)

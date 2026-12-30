@@ -352,7 +352,11 @@ class Registry < ApplicationRecord
   CATALOG_REFRESH_LIMIT = 1_000
 
   def packages_missing_versions(names_by_id)
-    stored = Version.where(package_id: names_by_id.keys).pluck(:package_id, :number).to_set
+    versions = Version.where(package_id: names_by_id.keys)
+    if ecosystem_instance.is_a?(Ecosystem::Deb) || ecosystem_instance.is_a?(Ecosystem::Rpm)
+      versions = versions.where("status IS DISTINCT FROM 'removed'")
+    end
+    stored = versions.pluck(:package_id, :number).to_set
     names_by_id.filter_map do |id, name|
       numbers = ecosystem_instance.catalog_version_numbers(name)
       name if numbers.any? { |number| number.present? && !stored.include?([id, number.to_s]) }
@@ -362,9 +366,17 @@ class Registry < ApplicationRecord
   def sync_missing_packages
     changed = []
     names = missing_package_names do |names_by_id|
-      changed.concat(packages_missing_versions(names_by_id)) if ecosystem_instance.respond_to?(:catalog_version_numbers)
+      next unless ecosystem_instance.respond_to?(:catalog_version_numbers)
+
+      changed.concat(packages_missing_versions(names_by_id))
+    rescue StandardError => error
+      Rails.logger.error("Version comparison failed for #{name} (#{ecosystem}): #{error.class}: #{error.message}")
     end
     sync_packages(names)
+    if changed.size > CATALOG_REFRESH_LIMIT
+      Rails.logger.warn("Version refresh for #{name} (#{ecosystem}): #{changed.size} packages need updates, " \
+                        "deferring #{changed.size - CATALOG_REFRESH_LIMIT}")
+    end
     # Sample so repeated failures cannot hold up the same packages on every scan.
     sync_packages(changed.sample(CATALOG_REFRESH_LIMIT), force: true) if changed.any?
     if names.any? && ecosystem_instance.is_a?(Ecosystem::Rpm)

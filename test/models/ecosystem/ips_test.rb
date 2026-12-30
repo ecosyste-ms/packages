@@ -14,6 +14,21 @@ class IpsTest < ActiveSupport::TestCase
     @version = @package.versions.build(number: '1.5.1')
   end
 
+  test "daily sync imports the indexed versions once" do
+    @registry.save!
+    @registry.stubs(:ecosystem_instance).returns(@ecosystem)
+    @ecosystem.stubs(:base_packages).returns('antivirus/clamav' => [{ 'version' => '1.5.1,5.11-2025.0.0.0:20251029T172642Z' }])
+    @ecosystem.stubs(:summary_packages).returns({})
+    @ecosystem.stubs(:dependency_packages).returns({})
+    @registry.stubs(:all_package_names).returns(["antivirus/clamav"])
+    package = @registry.packages.create!(name: "antivirus/clamav", ecosystem: "ips", last_synced_at: Time.current)
+
+    @registry.sync_missing_packages_async
+    assert_equal ["1.5.1"], package.versions.order(:number).pluck(:number)
+    @registry.expects(:sync_package).never
+    @registry.sync_missing_packages_async
+  end
+
   test 'registry_url without version' do
     registry_url = @ecosystem.registry_url(@package)
     assert_equal 'https://pkg.openindiana.org/hipster/en/search.shtml?token=antivirus/clamav&action=Search', registry_url

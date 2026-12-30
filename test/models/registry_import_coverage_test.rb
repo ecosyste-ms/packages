@@ -11,6 +11,15 @@ class RegistryImportCoverageTest < ActiveSupport::TestCase
     Registry.find(@registry.id).metadata.fetch('import_coverage')
   end
 
+  test 'a version lookup failure does not discard new packages or fail name coverage' do
+    @registry.packages.create!(name: 'openssl', ecosystem: 'debian')
+    @source.stubs(:all_package_names).returns(%w[openssl redis])
+    @source.stubs(:catalog_version_numbers).raises(ArgumentError, 'invalid entry')
+    @registry.expects(:sync_package).with('redis', force: false)
+    @registry.sync_missing_packages_async
+    assert_equal ['complete', 1], coverage.values_at('state', 'missing')
+  end
+
   test 'a registry loaded before a scan preserves coverage when extra counts change' do
     stale = Registry.find(@registry.id)
     @source.stubs(:all_package_names).returns(['redis'])
@@ -236,6 +245,7 @@ class RegistryImportCoverageTest < ActiveSupport::TestCase
       package.versions.create!(registry: registry, number: '2.0')
     end
 
+    Rails.logger.expects(:warn).with(regexp_matches(/guix .*2 packages need updates, deferring 1/))
     stub_const(Registry, :CATALOG_REFRESH_LIMIT, 1) do
       registry.sync_missing_packages_async
       assert_equal 2, registry.packages.find_by!(name: 'grep').versions.count
