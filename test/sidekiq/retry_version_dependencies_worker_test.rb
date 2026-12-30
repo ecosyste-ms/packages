@@ -4,6 +4,51 @@ class RetryVersionDependenciesWorkerTest < ActiveSupport::TestCase
   setup { RetryVersionDependenciesWorker.clear }
   teardown { RetryVersionDependenciesWorker.clear }
 
+  test 'PyPI sync checks wheels only for new releases and still imports older JSON requirements' do
+    registry = stub_wheel_sync
+    package = registry.packages.create!(name: 'client', ecosystem: 'pypi')
+    old = package.versions.create!(number: '1.0')
+    package.versions.create!(number: '2.0')
+    stub_request(:get, 'https://pypi.org/pypi/client/1.0/json').to_return(body: { info: { requires_dist: ['pytest'] } }.to_json)
+    body = "Name: client\nVersion: 3.0\nRequires-Dist: pillow"
+    url = 'https://files.pythonhosted.org/packages/client-3.0-py3-none-any.whl'
+    old_url = url.sub('3.0', '2.0')
+    index = { files: [old_url, url].map { |file| { url: file, 'core-metadata' => { sha256: Digest::SHA256.hexdigest(body) } } } }
+    stub_request(:get, 'https://pypi.org/simple/client/').to_return(body: index.to_json)
+    stub_request(:get, "#{old_url}.metadata").to_return(body: body)
+    stub_request(:get, "#{url}.metadata").to_return(body: body)
+
+    SyncPackageWorker.new.perform(registry.id, 'client', true)
+    assert_equal 'pytest', old.reload.dependencies.sole.package_name
+    assert_equal 'pillow', package.versions.find_by!(number: '3.0').dependencies.sole.package_name
+    assert_requested :get, 'https://pypi.org/simple/client/', times: 1
+    assert_requested :get, %r{files\.pythonhosted\.org/}, times: 1
+    assert_empty RetryVersionDependenciesWorker.jobs
+  end
+
+  test 'PyPI sync shares one failed index request and preserves retries for each new release' do
+    registry = stub_wheel_sync
+    stub_request(:get, 'https://pypi.org/simple/client/').to_return(status: 503)
+    SyncPackageWorker.new.perform(registry.id, 'client', true)
+
+    assert_requested :get, 'https://pypi.org/simple/client/', times: 1
+    assert_equal 3, RetryVersionDependenciesWorker.jobs.size
+    assert_equal registry.packages.sole.versions.ids.sort, RetryVersionDependenciesWorker.jobs.map { |job| job['args'].last }.sort
+  end
+
+  def stub_wheel_sync
+    registry = Registry.create!(name: 'pypi.org', url: 'https://pypi.org', ecosystem: 'pypi')
+    releases = %w[1.0 2.0 3.0].to_h do |version|
+      url = "https://files.pythonhosted.org/packages/client-#{version}-py3-none-any.whl"
+      files = [{ url: url, packagetype: 'bdist_wheel', upload_time: '2026-01-01', digests: { sha256: 'abc' } }]
+      stub_request(:get, "https://pypi.org/pypi/client/#{version}/json").to_return(body: { info: {}, urls: files }.to_json)
+      [version, files]
+    end
+    stub_request(:get, 'https://pypi.org/pypi/client/json').to_return(body: { info: { name: 'client' }, releases: releases }.to_json)
+    stub_request(:get, 'https://pypistats.org/api/packages/client/recent').to_return(body: '{}')
+    registry
+  end
+
   test 'PyPI retries recover matching wheel requirements once per metadata digest' do
     registry = Registry.create!(name: 'pypi.org', url: 'https://pypi.org', ecosystem: 'pypi')
     package = registry.packages.create!(name: 'some_package', ecosystem: 'pypi')
@@ -42,6 +87,19 @@ class RetryVersionDependenciesWorkerTest < ActiveSupport::TestCase
       assert_operator error.retry_after, :>=, 898
     end
     assert_requested :get, "#{url}.metadata", times: 1
+    stub_request(:get, 'https://pypi.org/pypi/some_package/2.0/json').to_return(body: { info: { requires_dist: ['pytest'] } }.to_json)
+    assert_equal 'pytest', importer.dependencies_metadata('some_package', '2.0', nil).sole[:package_name]
+  end
+
+  test 'PyPI ignores invalid UTF-8 and wheel metadata for another release' do
+    ["Name: Some-Package\nVersion: 1.0\nRequires-Dist: pillow\xFF".b,
+     "Name: Other\nVersion: 1.0\nRequires-Dist: pillow",
+     "Name: Some-Package\nVersion: 1.0.0\nRequires-Dist: pillow"].each do |body|
+      importer = Registry.new(url: 'https://pypi.org', ecosystem: 'pypi').ecosystem_instance
+      url = stub_wheels([body]).first
+      stub_request(:get, "#{url}.metadata").to_return(body: body)
+      assert_empty importer.dependencies_metadata('some_package', '1.0', nil)
+    end
   end
 
   def stub_wheels(bodies)

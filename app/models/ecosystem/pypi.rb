@@ -153,9 +153,11 @@ module Ecosystem
     def versions_metadata(pkg_metadata, existing_version_numbers = [])
       clear_version_cache
       name = pkg_metadata[:name]
+      @new_release_numbers = Set.new
       pkg_metadata[:releases].filter_map do |k, v|
         next if existing_version_numbers.include?(k)
 
+        @new_release_numbers << k
         if v == []
           {
             number: k,
@@ -220,11 +222,16 @@ module Ecosystem
     end
 
     def version_json(name, version)
+      cached_lookup([name, version]) do
+        dependency_json("#{@registry_url}/pypi/#{name}/#{version}/json")
+      end
+    end
+
+    def cached_lookup(key)
       @version_cache ||= {}
-      key = [name, version]
       unless @version_cache.key?(key)
         @version_cache[key] = begin
-          dependency_json("#{@registry_url}/pypi/#{name}/#{version}/json")
+          yield
         rescue DependenciesUnavailable => e
           e
         end
@@ -236,19 +243,23 @@ module Ecosystem
 
     def clear_version_cache
       @version_cache = {}
-      @wheel_indexes = {}
+      @new_release_numbers = nil
     end
 
     def version_licenses(name, version)
       licenses(fetch_version(name, version))
     end
 
-    def dependencies_metadata(name, version, _package)
+    def dependencies_metadata(name, version, package)
       json = version_json(name, version)
       return [] unless json
       raise DependenciesUnavailable, "Missing info for #{name} #{version}" unless json["info"].is_a?(Hash)
       requires_dist = json["info"]["requires_dist"]
-      requires_dist = wheel_requirements(name, version, json["urls"]) if requires_dist.nil?
+      if requires_dist.nil?
+        # Explicit retries have no package payload. Syncs revisit every empty release.
+        return [] if package && !@new_release_numbers&.include?(version)
+        requires_dist = wheel_requirements(name, version, json["urls"])
+      end
       raise DependenciesUnavailable, "Invalid requirements for #{name} #{version}" unless requires_dist.is_a?(Array)
 
       requires_dist.map { |dep| dependency_metadata(dep) }
@@ -261,7 +272,7 @@ module Ecosystem
       return [] if wheels.empty?
 
       project = name.downcase.gsub(/[-_.]+/, '-')
-      index = wheel_index(project)
+      index = cached_lookup([:wheel_index, project]) { wheel_index(project) }
       sources = {}
       wheels.each do |wheel|
         url = wheel['url']
@@ -285,20 +296,20 @@ module Ecosystem
     end
 
     def wheel_index(project)
-      @wheel_indexes ||= {}
-      return @wheel_indexes[project] if @wheel_indexes.key?(project)
-
       json = dependency_json("https://pypi.org/simple/#{project}/", accept: 'application/vnd.pypi.simple.v1+json')
       files = json ? json['files'] : []
       raise DependenciesUnavailable, "Invalid wheel index for #{project}" unless files.is_a?(Array)
 
-      @wheel_indexes[project] = files.each_with_object({}) do |file, index|
+      files.each_with_object({}) do |file, index|
         metadata = file['core-metadata']
         index[file['url']] = metadata['sha256'] if metadata.is_a?(Hash) && metadata['sha256'].present?
       end
     end
 
     def wheel_headers(body, project, version)
+      body = body.dup.force_encoding(Encoding::UTF_8)
+      return [] unless body.valid_encoding?
+
       headers = body.split(/\r?\n\r?\n/, 2).first.to_s.gsub(/\r?\n[ \t]+/, ' ').lines
       fields = headers.filter_map do |line|
         key, separator, value = line.partition(':')
