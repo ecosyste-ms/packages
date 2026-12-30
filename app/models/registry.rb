@@ -305,7 +305,7 @@ class Registry < ApplicationRecord
 
   MISSING_PACKAGE_NAMES_LIMIT = 5_000
 
-  def missing_package_names
+  def missing_package_names(&block)
     coverage = ImportCoverage.for(self)
     all_names = all_package_names
     all_names = all_names.keys if all_names.is_a?(Hash)
@@ -321,7 +321,7 @@ class Registry < ApplicationRecord
     all_names.each_slice(10_000) do |batch|
       scanned += batch.length
       existing_in_batch = if coverage
-                            coverage.existing_names(batch)
+                            coverage.existing_names(batch, &block)
                           else
                             packages.where(name: batch).pluck(:name).to_set
                           end
@@ -349,9 +349,24 @@ class Registry < ApplicationRecord
     sync_packages(all_package_names)
   end
 
+  CATALOG_REFRESH_LIMIT = 1_000
+
+  def packages_missing_versions(names_by_id)
+    stored = Version.where(package_id: names_by_id.keys).pluck(:package_id, :number).to_set
+    names_by_id.filter_map do |id, name|
+      numbers = ecosystem_instance.catalog_version_numbers(name)
+      name if numbers.any? { |number| number.present? && !stored.include?([id, number.to_s]) }
+    end
+  end
+
   def sync_missing_packages
-    names = missing_package_names
+    changed = []
+    names = missing_package_names do |names_by_id|
+      changed.concat(packages_missing_versions(names_by_id)) if ecosystem_instance.respond_to?(:catalog_version_numbers)
+    end
     sync_packages(names)
+    # Sample so repeated failures cannot hold up the same packages on every scan.
+    sync_packages(changed.sample(CATALOG_REFRESH_LIMIT), force: true) if changed.any?
     if names.any? && ecosystem_instance.is_a?(Ecosystem::Rpm)
       remaining = missing_package_names & names
       if remaining.any?

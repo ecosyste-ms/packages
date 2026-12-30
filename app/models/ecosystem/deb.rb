@@ -275,6 +275,11 @@ module Ecosystem
       a.to_s <=> b.to_s
     end
 
+    def catalog_version_numbers(name)
+      data = packages_by_name[name]
+      data ? suite_versions(data).pluck(:number) : []
+    end
+
     def all_package_names
       packages_by_name.keys
     end

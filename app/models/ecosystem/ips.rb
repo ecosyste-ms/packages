@@ -105,6 +105,10 @@ module Ecosystem
       result
     end
 
+    def catalog_version_numbers(name)
+      base_packages.fetch(name, []).map { |entry| human_version(entry['version']) }
+    end
+
     def all_package_names
       base_packages.keys
     end

@@ -118,6 +118,10 @@ module Ecosystem
       @records_by_pkgpath || build_index
     end
 
+    def catalog_version_numbers(name)
+      records_by_pkgpath.fetch(name, []).map { |record| version_string_for(record) }
+    end
+
     def all_package_names
       records_by_pkgpath.keys.sort
     end

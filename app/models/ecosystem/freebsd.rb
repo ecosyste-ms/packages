@@ -146,6 +146,10 @@ module Ecosystem
       @packages_by_name ||= {}
     end
 
+    def catalog_version_numbers(name)
+      [packages_by_name.dig(name, 'version')]
+    end
+
     def all_package_names
       packages_by_name.keys.sort
     end

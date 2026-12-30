@@ -142,6 +142,10 @@ module Ecosystem
       connection.get
     end
 
+    def catalog_version_numbers(name)
+      [packages.dig(name, 'version')]
+    end
+
     def all_package_names
       packages.keys
     end

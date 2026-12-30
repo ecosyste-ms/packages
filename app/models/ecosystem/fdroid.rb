@@ -54,6 +54,10 @@ module Ecosystem
       version_packages[name] || []
     end
 
+    def catalog_version_numbers(name)
+      version_packages_for(name).pluck('versionName')
+    end
+
     def all_package_names
       apps.map { |a| a['packageName'] }
     rescue

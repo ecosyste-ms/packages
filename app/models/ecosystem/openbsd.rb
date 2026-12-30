@@ -71,6 +71,11 @@ module Ecosystem
       return "removed" if fetch_package_metadata(package.name).blank?
     end
 
+    def catalog_version_numbers(name)
+      row = synced_port_for_name(name)
+      row ? [pkg_version_number(row)] : []
+    end
+
     def all_package_names
       ports_by_path.keys
     end
