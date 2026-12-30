@@ -214,10 +214,14 @@ module Ecosystem
     end
 
     def fetch_version(name, version)
-      @version_cache ||= {}
-      @version_cache[[name, version]] ||= get_json("#{@registry_url}/pypi/#{name}/#{version}/json")
-    rescue
+      version_json(name, version) || {}
+    rescue DependenciesUnavailable
       {}
+    end
+
+    def version_json(name, version)
+      @version_cache ||= {}
+      @version_cache[[name, version]] ||= dependency_json("#{@registry_url}/pypi/#{name}/#{version}/json")
     end
 
     def clear_version_cache
@@ -229,8 +233,12 @@ module Ecosystem
     end
 
     def dependencies_metadata(name, version, _package)
-      requires_dist = fetch_version(name, version).dig("info", "requires_dist")
+      json = version_json(name, version)
+      return [] unless json
+      raise DependenciesUnavailable, "Missing info for #{name} #{version}" unless json["info"].is_a?(Hash)
+      requires_dist = json["info"]["requires_dist"]
       return [] if requires_dist.nil?
+      raise DependenciesUnavailable, "Invalid requirements for #{name} #{version}" unless requires_dist.is_a?(Array)
 
       requires_dist.map { |dep| dependency_metadata(dep) }
     end

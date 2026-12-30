@@ -6,6 +6,7 @@ module Ecosystem
   class Base
     # Raised when a registry's package catalog cannot be loaded, so the failure is not mistaken for an empty catalog
     class CatalogUnavailable < RuntimeError; end
+    class DependenciesUnavailable < RuntimeError; end
 
     attr_accessor :registry
     attr_accessor :registry_url
@@ -158,6 +159,18 @@ module Ecosystem
 
     def dependencies_metadata(_name, _version, _package)
       []
+    end
+
+    def dependency_json(url)
+      response = request(url, headers: { "Accept" => "application/json" })
+      return nil if [400, 404, 410].include?(response.status)
+      raise DependenciesUnavailable, "HTTP #{response.status} fetching #{url}" unless response.success?
+
+      json = Oj.load(response.body)
+      raise DependenciesUnavailable, "Invalid response from #{url}" unless json.is_a?(Hash)
+      json
+    rescue Faraday::Error, Oj::ParseError => e
+      raise DependenciesUnavailable, e.message
     end
 
     def fetch_package_metadata(name, version: nil)

@@ -110,12 +110,14 @@ module Ecosystem
     end
 
     def dependencies_metadata(name, version, _package)
-      json = get_json("#{@registry_url}/api/v2/rubygems/#{name}/versions/#{version}.json")
+      json = dependency_json("#{@registry_url}/api/v2/rubygems/#{name}/versions/#{version}.json")
+      return [] unless json
 
       deps = json["dependencies"]
+      unless deps.is_a?(Hash) && deps["development"].is_a?(Array) && deps["runtime"].is_a?(Array)
+        raise DependenciesUnavailable, "Missing dependencies for #{name} #{version}"
+      end
       map_dependencies(deps["development"], "Development") + map_dependencies(deps["runtime"], "runtime")
-    rescue StandardError
-      []
     end
 
     def map_dependencies(deps, kind)

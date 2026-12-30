@@ -161,8 +161,10 @@ module Ecosystem
 
     def dependencies_metadata(name, version, _package)
       sleep 1
-      deps = get("#{@registry_url}/api/v1/crates/#{name}/#{version}/dependencies")["dependencies"]
-      return [] if deps.nil?
+      json = dependency_json("#{@registry_url}/api/v1/crates/#{name}/#{version}/dependencies")
+      return [] unless json
+      deps = json["dependencies"]
+      raise DependenciesUnavailable, "Missing dependencies for #{name} #{version}" unless deps.is_a?(Array)
 
       deps.map do |dep|
         {
