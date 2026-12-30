@@ -1,6 +1,6 @@
 module Ecosystem
   class Go < Base
-    PKGSITE_API = "https://pkg.go.dev/v1beta"
+    PKGSITE_API = "https://pkg.go.dev/v1"
     INDEX_API = "https://index.golang.org/index"
     INDEX_PAGE_SIZE = 2_000
     SYNC_MISSING_CURSOR_KEY = "sync_missing_packages_cursor"
