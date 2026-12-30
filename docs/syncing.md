@@ -90,7 +90,9 @@ A package is considered ["outdated"](../app/models/package.rb) when `last_synced
 
 Sync jobs are capped per registry host so we don't overwhelm upstream services. Each registry can have a `rate_limit` (jobs per second, fractional values allowed) stored in its `metadata`; sidekiq-throttled enforces it at fetch time across all worker processes, and the periodic sweeps above cap their per-registry enqueue at what that limit can drain before the next tick. See [throttling.md](throttling.md) for how it works, which workers are covered, and how to tune a limit.
 
-When a release import fails and the fallback status check leaves the package active, the attempt advances `last_synced_at` so other packages get a turn. A standalone status check records `last_status_checked_at` and leaves the release cooldown alone. A deferred sync keeps its original deadline.
+When a release import fails and the fallback status check leaves the package active, the attempt advances `last_synced_at` so other packages get a turn. A deferred sync keeps its original deadline.
+
+A standalone status check normally records `last_status_checked_at` and leaves the release cooldown alone. For Packagist packages and Homebrew casks, the worker runs a forced sync instead. A successful sync advances `last_synced_at` and restarts the cooldown.
 
 - [`Package#sync_async`](../app/models/package.rb#L310) skips the job entirely if the package was synced in the last 24 hours.
 - [`Registry#sync_package`](../app/models/registry.rb#L145) checks the same 24-hour window. If a recently-synced package is requested again, it schedules the sync to run after the 24 hours expire rather than dropping it.

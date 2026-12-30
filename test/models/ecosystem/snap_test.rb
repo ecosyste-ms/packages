@@ -367,6 +367,20 @@ class SnapTest < ActiveSupport::TestCase
     assert_operator package.last_status_checked_at, :>, 1.minute.ago
   end
 
+  test 'sync by id checks a missing snap only once after the metadata request' do
+    @registry.save!
+    package = @registry.packages.create!(name: 'gimp', ecosystem: 'snap', last_synced_at: 2.days.ago)
+    url = 'https://api.snapcraft.io/v2/snaps/info/gimp'
+    stub_request(:get, url).with(query: hash_including('fields' => Ecosystem::Snap::FIELDS))
+      .to_return(status: 404, body: '{"error-list":[{"code":"resource-not-found"}]}')
+    status = stub_request(:get, url).to_return({ status: 404 }, { status: 200 })
+
+    SyncPackageByIdWorker.new.perform(@registry.id, package.id)
+
+    assert_requested status, times: 1
+    assert_equal 'removed', package.reload.status
+  end
+
   test 'sync_package restores versions when a removed snap is served again' do
     @registry.save!
     found = { status: 200, body: file_fixture('snap/info_gimp.json').read }

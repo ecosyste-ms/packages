@@ -574,7 +574,7 @@ class Package < ApplicationRecord
     return if registry.deno_archive?
 
     result = registry.sync_package(name)
-    return if result.nil? # The registry deferred the sync until the cooldown expires.
+    return if result.nil? # The registry deferred the sync or already handled the status check.
 
     if result
       update_dependent_repos_count_async
