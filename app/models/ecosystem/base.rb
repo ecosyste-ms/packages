@@ -166,6 +166,10 @@ module Ecosystem
       find(ecosystem).try(:formatted_name) || ecosystem
     end
 
+    def dependencies_for_version(name, version, package_metadata)
+      dependencies_metadata(name, version.number, package_metadata)
+    end
+
     def dependencies_metadata(_name, _version, _package)
       []
     end

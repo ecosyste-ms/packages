@@ -16,7 +16,7 @@ class RetryVersionDependenciesWorker
     return if version.dependencies.exists?
 
     registry = package.registry
-    deps = registry.ecosystem_instance.dependencies_metadata(package.name, version.number, nil)
+    deps = registry.ecosystem_instance.dependencies_for_version(package.name, version, nil)
     registry.insert_missing_dependencies(package, deps.map { |dep| dep.merge(version_id: version.id) })
   end
 end

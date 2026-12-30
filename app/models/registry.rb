@@ -596,7 +596,7 @@ class Registry < ApplicationRecord
           next unless version_ids_without_dependencies.include?(version.id)
 
           deps = begin
-                  ecosystem_instance.dependencies_metadata(name, version.number, package_metadata)
+                  ecosystem_instance.dependencies_for_version(name, version, package_metadata)
                 rescue Ecosystem::Base::DependenciesUnavailable => error
                   delay = [60, error.retry_after].max + retry_offset + rand(60)
                   RetryVersionDependenciesWorker.perform_in(delay, id, version.id)

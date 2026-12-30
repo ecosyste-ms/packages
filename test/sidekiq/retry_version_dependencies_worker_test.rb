@@ -84,11 +84,47 @@ class RetryVersionDependenciesWorkerTest < ActiveSupport::TestCase
     assert_equal target.id, version.dependencies.sole.package_id
   end
 
+  test 'RubyGems sync and retry keep native dependencies separate from the ruby build' do
+    registry = Registry.create!(name: 'rubygems.org', url: 'https://rubygems.org', ecosystem: 'rubygems')
+    root = 'https://rubygems.org/api'
+    stub_request(:get, "#{root}/v1/gems/nokogiri.json").to_return(body: { name: 'nokogiri' }.to_json)
+    platform = 'x86_64-linux-musl'
+    builds = ['ruby', platform].map { |p| { number: '1.20.0', platform: p, sha: 'abc', created_at: '2026-12-26' } }
+    stub_request(:get, "#{root}/v1/versions/nokogiri.json").to_return(body: builds.to_json)
+    url = "#{root}/v2/rubygems/nokogiri/versions/1.20.0.json"
+    response = lambda do |p, dep|
+      { platform: p, dependencies: { development: [], runtime: [{ name: dep, requirements: '>= 0' }] } }.to_json
+    end
+    ruby = response.call('ruby', 'mini_portile2')
+    stub_request(:get, "#{url}?platform=ruby").to_return(body: ruby)
+    stub_request(:get, "#{url}?platform=#{platform}").to_return({ body: ruby }, { body: response.call(platform, 'racc') })
+
+    SyncPackageWorker.new.perform(registry.id, 'nokogiri', true)
+    versions = registry.packages.sole.versions
+    assert_equal 'mini_portile2', versions.find_by!(number: '1.20.0').dependencies.sole.package_name
+    native = versions.find_by!(number: "1.20.0-#{platform}")
+    assert_empty native.dependencies
+    assert_equal [registry.id, native.id], RetryVersionDependenciesWorker.jobs.sole['args']
+    RetryVersionDependenciesWorker.new.perform(registry.id, native.id)
+    assert_equal 'racc', native.reload.dependencies.sole.package_name
+  end
+
+  test 'RubyGems retries use the ruby build when gem metadata overwrote the platform' do
+    registry = Registry.create!(name: 'rubygems.org', url: 'https://rubygems.org', ecosystem: 'rubygems')
+    package = registry.packages.create!(name: 'rubystats', ecosystem: 'rubygems')
+    version = package.versions.create!(number: '0.3.0', metadata: { platform: 'bogus' })
+    stub_request(:get, 'https://rubygems.org/api/v2/rubygems/rubystats/versions/0.3.0.json?platform=ruby')
+      .to_return(body: file_fixture('rubygems/0.3.0.json'))
+
+    RetryVersionDependenciesWorker.new.perform(registry.id, version.id)
+    assert_equal %w[hoe minitest], version.reload.dependencies.order(:package_name).pluck(:package_name)
+  end
+
   test 'RubyGems retries skip deleted releases and unrelated registries' do
     registry = Registry.create!(name: 'rubygems.org', url: 'https://rubygems.org', ecosystem: 'rubygems')
     package = registry.packages.create!(name: 'nokogiri', ecosystem: 'rubygems')
     version = package.versions.create!(number: '0.3.0')
-    url = 'https://rubygems.org/api/v2/rubygems/nokogiri/versions/0.3.0.json'
+    url = 'https://rubygems.org/api/v2/rubygems/nokogiri/versions/0.3.0.json?platform=ruby'
     stub_request(:get, url).to_return({ status: 503 }, { body: file_fixture('rubygems/0.3.0.json') })
     worker = RetryVersionDependenciesWorker.new
     worker.perform(registry.id + 1, version.id)
