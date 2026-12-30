@@ -58,6 +58,9 @@ module Ecosystem
       url = check_status_url(package)
       response = Faraday.get(url)
       return "removed" if [400, 404, 410].include?(response.status)
+      return false unless response.success?
+    rescue VersionsUnavailable, Faraday::Error, Oj::ParseError
+      false
     end
 
     def all_package_names
