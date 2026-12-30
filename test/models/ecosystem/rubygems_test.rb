@@ -106,7 +106,7 @@ class RubygemsTest < ActiveSupport::TestCase
   end
 
   test 'dependencies_metadata' do
-    stub_request(:get, "https://rubygems.org/api/v2/rubygems/nokogiri/versions/0.3.0.json")
+    stub_request(:get, "https://rubygems.org/api/v2/rubygems/nokogiri/versions/0.3.0.json?platform=ruby")
       .to_return({ status: 200, body: file_fixture('rubygems/0.3.0.json') })
     dependencies_metadata = @ecosystem.dependencies_metadata('nokogiri', '0.3.0', nil)
     

@@ -102,16 +102,23 @@ module Ecosystem
             prerelease: v["prerelease"],
             authors: v["authors"],
             spec_sha: v["spec_sha"],
-          }.merge(v["metadata"] || {})
+          }.merge((v["metadata"] || {}).except("platform"))
         }
       end.compact
     rescue StandardError
       []
     end
 
-    def dependencies_metadata(name, version, _package)
-      json = dependency_json("#{@registry_url}/api/v2/rubygems/#{name}/versions/#{version}.json")
+    def dependencies_for_version(name, version, package_metadata)
+      platform = version.metadata&.dig("platform").presence || "ruby"
+      number = platform == "ruby" ? version.number : version.number.delete_suffix("-#{platform}")
+      dependencies_metadata(name, number, package_metadata, platform: platform)
+    end
+
+    def dependencies_metadata(name, version, _package, platform: "ruby")
+      json = dependency_json("#{@registry_url}/api/v2/rubygems/#{name}/versions/#{version}.json?#{URI.encode_www_form(platform: platform)}")
       return [] unless json
+      raise DependenciesUnavailable, "Unexpected platform for #{name} #{version}" unless json["platform"] == platform
 
       deps = json["dependencies"]
       unless deps.is_a?(Hash) && deps["development"].is_a?(Array) && deps["runtime"].is_a?(Array)
