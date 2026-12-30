@@ -109,6 +109,17 @@ class RetryVersionDependenciesWorkerTest < ActiveSupport::TestCase
     assert_equal 'racc', native.reload.dependencies.sole.package_name
   end
 
+  test 'RubyGems retries use the ruby build when gem metadata overwrote the platform' do
+    registry = Registry.create!(name: 'rubygems.org', url: 'https://rubygems.org', ecosystem: 'rubygems')
+    package = registry.packages.create!(name: 'rubystats', ecosystem: 'rubygems')
+    version = package.versions.create!(number: '0.3.0', metadata: { platform: 'bogus' })
+    stub_request(:get, 'https://rubygems.org/api/v2/rubygems/rubystats/versions/0.3.0.json?platform=ruby')
+      .to_return(body: file_fixture('rubygems/0.3.0.json'))
+
+    RetryVersionDependenciesWorker.new.perform(registry.id, version.id)
+    assert_equal %w[hoe minitest], version.reload.dependencies.order(:package_name).pluck(:package_name)
+  end
+
   test 'RubyGems retries skip deleted releases and unrelated registries' do
     registry = Registry.create!(name: 'rubygems.org', url: 'https://rubygems.org', ecosystem: 'rubygems')
     package = registry.packages.create!(name: 'nokogiri', ecosystem: 'rubygems')

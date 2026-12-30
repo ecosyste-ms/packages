@@ -110,7 +110,8 @@ module Ecosystem
     end
 
     def dependencies_for_version(name, version, package_metadata)
-      platform = version.metadata&.dig("platform").presence || "ruby"
+      platform = version.metadata&.dig("platform")
+      platform = "ruby" unless platform.present? && version.number.end_with?("-#{platform}")
       number = platform == "ruby" ? version.number : version.number.delete_suffix("-#{platform}")
       dependencies_metadata(name, number, package_metadata, platform: platform)
     end
