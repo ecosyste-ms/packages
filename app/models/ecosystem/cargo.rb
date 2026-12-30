@@ -27,8 +27,36 @@ module Ecosystem
     end
 
     class VersionsUnavailable < RuntimeError; end
-    class RateLimited < VersionsUnavailable; end
+    class RateLimited < VersionsUnavailable
+      attr_reader :delay
+
+      def initialize(message, delay)
+        @delay = delay
+        super(message)
+      end
+    end
     class IndexUnavailable < DependenciesUnavailable; end
+
+    API_COOLDOWN = "packages:#{Rails.env}:crates.io:cooldown".freeze
+
+    def request(url, options = {})
+      return super unless url.start_with?("#{@registry_url}/api/v1/")
+
+      remaining = REDIS.pttl(API_COOLDOWN)
+      raise RateLimited.new('crates.io cooldown active', (remaining / 1000.0).ceil) if remaining.positive?
+
+      response = super
+      return response unless response.status == 429
+
+      delay = (dependency_retry_time(response.headers['Retry-After'].to_s) - Time.current).ceil
+      remaining = REDIS.eval(<<~LUA, keys: [API_COOLDOWN], argv: [delay])
+        if redis.call('pttl', KEYS[1]) < tonumber(ARGV[1]) * 1000 then
+          redis.call('set', KEYS[1], '1', 'EX', ARGV[1])
+        end
+        return redis.call('pttl', KEYS[1])
+      LUA
+      raise RateLimited.new("#{url} returned HTTP 429", (remaining / 1000.0).ceil)
+    end
 
     def registry_url(package, version = nil)
       "#{@registry_url}/crates/#{package.name}/#{version}"
@@ -57,9 +85,11 @@ module Ecosystem
 
       # Fall back to a direct request if not cached
       url = check_status_url(package)
-      response = Faraday.get(url)
+      response = request(url)
       return "removed" if [400, 404, 410].include?(response.status)
       return false unless response.success?
+    rescue RateLimited
+      raise
     rescue VersionsUnavailable, Faraday::Error, Oj::ParseError
       false
     end
@@ -92,7 +122,6 @@ module Ecosystem
     def fetch_package_metadata_uncached(name)
       response = request("#{@registry_url}/api/v1/crates/#{name}?include=keywords,categories")
       return nil if [400, 404, 410].include?(response.status)
-      raise RateLimited, "#{name} returned HTTP 429" if response.status == 429
       raise VersionsUnavailable, "#{name} returned HTTP #{response.status}" unless response.success?
 
       json = Oj.load(response.body)
@@ -112,7 +141,6 @@ module Ecosystem
       loop do
         sleep 1
         response = request("#{@registry_url}/api/v1/crates/#{name}/versions#{query}")
-        raise RateLimited, "#{name}#{query} returned HTTP 429" if response.status == 429
         json = Oj.load(response.body)
         raise VersionsUnavailable, "#{name}#{query} returned HTTP #{response.status}" unless json.is_a?(Hash) && json["versions"].is_a?(Array)
         versions += json["versions"]
@@ -235,6 +263,8 @@ module Ecosystem
           url: user["url"],
         }
       end.uniq{|m| m[:login]}.uniq{|m| m[:uuid]}
+    rescue RateLimited
+      raise
     rescue StandardError
       []
     end

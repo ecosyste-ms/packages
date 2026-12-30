@@ -3,7 +3,7 @@ require 'sidekiq/api'
 class UpdateDownloadCountsWorker
   include Sidekiq::Worker
   include Sidekiq::Throttled::Job
-  include NpmRateLimitRetry
+  include RegistryRateLimitRetry
 
   QUEUE = 'npm_downloads'
 

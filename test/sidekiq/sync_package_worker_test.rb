@@ -9,8 +9,6 @@ class SyncPackageWorkerTest < ActiveSupport::TestCase
     error = { errors: [{ detail: 'request failed' }] }.to_json
     sync = -> { SyncPackageWorker.new.perform(registry.id, package.name, true) }
 
-    stub_request(:get, url).to_return(status: 429, body: error)
-    assert_raises(Ecosystem::Cargo::RateLimited, &sync)
     stub_request(:get, url).to_return(status: 503, body: error)
     assert_raises(Ecosystem::Cargo::VersionsUnavailable, &sync)
     stub_request(:get, url).to_return(status: 200, body: error)
@@ -30,7 +28,7 @@ class SyncPackageWorkerTest < ActiveSupport::TestCase
     last_sync = package.reload.last_synced_at
     url = 'https://crates.io/api/v1/crates/rand?include=keywords,categories'
 
-    { 429 => Ecosystem::Cargo::RateLimited, 503 => Ecosystem::Cargo::VersionsUnavailable, 200 => Oj::ParseError }.each do |status, error|
+    { 503 => Ecosystem::Cargo::VersionsUnavailable, 200 => Oj::ParseError }.each do |status, error|
       stub_request(:get, url).to_return(status: status, body: '<html>')
       assert_changes -> { package.reload.last_status_checked_at } do
         CheckPackageStatusWorker.new.perform(registry.id, package.id)
@@ -39,6 +37,67 @@ class SyncPackageWorkerTest < ActiveSupport::TestCase
       assert_raises(error) { SyncPackageByIdWorker.new.perform(registry.id, package.id) }
       assert_equal last_sync, package.reload.last_synced_at
     end
+  end
+
+  test 'Cargo retries a rate-limited status check without recording a check' do
+    registry = Registry.create!(name: 'Crates.io', url: 'https://crates.io', ecosystem: 'Cargo')
+    package = registry.packages.create!(name: 'rand', ecosystem: 'cargo', status: 'deprecated')
+    stub_request(:get, 'https://crates.io/api/v1/crates/rand?include=keywords,categories').to_return(status: 429)
+    assert_raises(Ecosystem::Cargo::RateLimited) { CheckPackageStatusWorker.new.perform(registry.id, package.id) }
+    assert_nil package.reload.last_status_checked_at
+    assert_equal 'deprecated', package[:status]
+  ensure
+    REDIS.del(Ecosystem::Cargo::API_COOLDOWN)
+  end
+
+  test 'Cargo maintainer requests share HTTP-date backoff with status workers' do
+    registry = Registry.create!(name: 'Crates.io', url: 'https://crates.io', ecosystem: 'Cargo')
+    package = registry.packages.create!(name: 'rand', ecosystem: 'cargo')
+    stub_request(:get, 'https://crates.io/api/v1/crates/rand/owner_user')
+      .to_return(status: 429, headers: { 'Retry-After' => 10.minutes.from_now.httpdate })
+    assert_raises(Ecosystem::Cargo::RateLimited) { SyncMaintainersWorker.new.perform(package.id) }
+    error = assert_raises(Ecosystem::Cargo::RateLimited) { CheckPackageStatusWorker.new.perform(registry.id, package.id) }
+    assert_in_delta 600, error.delay, 2
+    assert_nil package.reload.last_status_checked_at
+  ensure
+    REDIS.del(Ecosystem::Cargo::API_COOLDOWN)
+  end
+
+  test 'Cargo sync restores an available crate with one metadata request' do
+    registry = Registry.create!(name: 'Crates.io', url: 'https://crates.io', ecosystem: 'Cargo')
+    package = registry.packages.create!(name: 'parameters_lib', ecosystem: 'cargo', status: 'removed')
+    url = "https://crates.io/api/v1/crates/#{package.name}"
+    metadata = stub_request(:get, "#{url}?include=keywords,categories").to_return(body: file_fixture('cargo/parameters_lib'))
+    stub_request(:get, "#{url}/versions?per_page=100&sort=date").to_return(body: file_fixture('cargo/parameters_lib_versions'))
+    stub_request(:get, 'https://index.crates.io/pa/ra/parameters_lib').to_return(status: 404)
+    Ecosystem::Cargo.any_instance.stubs(:sleep)
+
+    SyncPackageWorker.new.perform(registry.id, package.name, true)
+
+    assert_requested metadata, times: 1
+    assert_equal 'active', package.reload[:status]
+    assert package.last_status_checked_at
+    assert_equal 4, package.versions.count
+  end
+
+  test 'Cargo shares API backoff across workers and polling without blocking the sparse index' do
+    registry = Registry.create!(name: 'Crates.io', url: 'https://crates.io', ecosystem: 'Cargo')
+    package = registry.packages.create!(name: 'rand', ecosystem: 'cargo', last_synced_at: 3.days.ago)
+    limited = stub_request(:get, 'https://crates.io/api/v1/crates/serde?include=keywords,categories')
+      .to_return(status: 429, headers: { 'Retry-After' => '900' })
+    error = assert_raises(Ecosystem::Cargo::RateLimited) { SyncPackageWorker.new.perform(registry.id, 'serde', true) }
+    assert_in_delta 900, error.delay, 1
+    assert_operator SyncPackageWorker.sidekiq_retry_in_block.call(0, error), :>=, error.delay
+    assert_operator SyncPackageWorker.sidekiq_retry_in_block.call(10, error), :>=, 10_015
+    assert_raises(Ecosystem::Cargo::RateLimited) { SyncPackageByIdWorker.new.perform(registry.id, package.id) }
+    assert_raises(Ecosystem::Cargo::RateLimited) { SyncMaintainersWorker.new.perform(package.id) }
+    assert_raises(Ecosystem::Cargo::RateLimited) { registry.ecosystem_instance.recent_changes_since(15.minutes.ago) }
+    assert_requested limited, times: 1
+
+    stub_request(:get, 'https://index.crates.io/ra/nd/rand').to_return(body: { name: 'rand', vers: '0.8.5', deps: [] }.to_json)
+    assert_equal [], registry.ecosystem_instance.dependencies_metadata('rand', '0.8.5', {})
+  ensure
+    REDIS.del(Ecosystem::Cargo::API_COOLDOWN)
   end
 
   test 'a package created by another sync between lookup and insert raises an ignored error and syncs on retry' do

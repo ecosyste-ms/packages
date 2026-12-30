@@ -120,7 +120,10 @@ class CargoTest < ActiveSupport::TestCase
       .to_return({ status: 429, body: { errors: [{ detail: 'Too many requests' }] }.to_json })
 
     error = assert_raises(Ecosystem::Cargo::RateLimited) { @ecosystem.package_metadata('parameters_lib') }
-    assert_equal 'parameters_lib?per_page=100&sort=date returned HTTP 429', error.message
+    assert_match %r{parameters_lib/versions.*returned HTTP 429}, error.message
+    assert_in_delta 60, error.delay, 1
+  ensure
+    REDIS.del(Ecosystem::Cargo::API_COOLDOWN)
   end
 
   test 'package_metadata is false for a missing crate' do
