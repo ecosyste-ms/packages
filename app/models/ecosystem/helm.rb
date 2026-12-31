@@ -86,8 +86,8 @@ module Ecosystem
           ecosystem: self.class.name.demodulize.downcase,
         }
       end
-    rescue RateLimited
-      raise
+    rescue RateLimited => error
+      raise DependenciesUnavailable.new(error.message, retry_at: error.delay.seconds.from_now)
     rescue
       []
     end
@@ -101,8 +101,8 @@ module Ecosystem
         package_name = pkg['name']
         "#{repository_name}/#{package_name}" if repository_name && package_name
       end.uniq
-    rescue RateLimited
-      raise
+    rescue RateLimited => error
+      raise CatalogUnavailable, error.message
     rescue
       []
     end
