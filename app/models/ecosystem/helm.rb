@@ -2,6 +2,13 @@
 
 module Ecosystem
   class Helm < Base
+    API_COOLDOWN = "packages:#{Rails.env}:artifacthub.io:cooldown".freeze
+
+    def request(url, options = {})
+      return super unless url.start_with?('https://artifacthub.io/api/')
+
+      with_request_cooldown(API_COOLDOWN, url) { super }
+    end
 
     def registry_url(package, version = nil)
       parts = package.name.split('/')
@@ -79,6 +86,8 @@ module Ecosystem
           ecosystem: self.class.name.demodulize.downcase,
         }
       end
+    rescue RateLimited => error
+      raise DependenciesUnavailable.new(error.message, retry_at: error.delay.seconds.from_now)
     rescue
       []
     end
@@ -92,6 +101,8 @@ module Ecosystem
         package_name = pkg['name']
         "#{repository_name}/#{package_name}" if repository_name && package_name
       end.uniq
+    rescue RateLimited => error
+      raise CatalogUnavailable, error.message
     rescue
       []
     end
@@ -105,6 +116,8 @@ module Ecosystem
         package_name = pkg['name']
         "#{repository_name}/#{package_name}" if repository_name && package_name
       end
+    rescue RateLimited
+      raise
     rescue
       []
     end
@@ -115,6 +128,8 @@ module Ecosystem
 
       repository, package_name = parts
       get_json("https://artifacthub.io/api/v1/packages/helm/#{repository}/#{package_name}")
+    rescue RateLimited
+      raise
     rescue
       nil
     end

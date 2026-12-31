@@ -15,6 +15,52 @@ class HelmTest < ActiveSupport::TestCase
       .to_return(status: 200, body: '{"content_url":"https://charts.example.com/chart.tgz","digest":"abc"}')
   end
 
+  test 'a throttled chart version defers the import and other workers respect Retry-After' do
+    @registry.save!
+    url = "https://artifacthub.io/api/v1/packages/helm/#{@package.name}"
+    stub_request(:get, url).to_return(body: file_fixture('helm/prometheus-community-kube-prometheus-stack'))
+    stub_request(:get, %r{#{Regexp.escape(url)}/[^/]+$}).to_return(status: 429, headers: { 'Retry-After' => '300' })
+
+    error = assert_raises(Ecosystem::Base::RateLimited) { SyncPackageWorker.new.perform(@registry.id, @package.name, true) }
+    assert_in_delta 300, error.delay, 2
+    assert_nil @registry.packages.find_by!(name: @package.name).last_synced_at
+    assert_raises(Ecosystem::Base::RateLimited) { SyncPackageWorker.new.perform(@registry.id, 'other/chart', true) }
+    assert_not_requested :get, 'https://artifacthub.io/api/v1/packages/helm/other/chart'
+  ensure
+    REDIS.del(Ecosystem::Helm::API_COOLDOWN)
+  end
+
+  test 'rate limited dependencies on an older release retry independently' do
+    @registry.save!
+    package = @registry.packages.create!(name: 'foo/bar', ecosystem: 'helm')
+    old = package.versions.create!(number: '1.0.0', registry_id: @registry.id)
+    url = 'https://artifacthub.io/api/v1/packages/helm/foo/bar'
+    stub_request(:get, "#{url}/1.0.0").to_return(status: 429, headers: { 'Retry-After' => '300' })
+      .then.to_return(body: { data: { dependencies: [{ name: 'redis', version: '7.x' }] } }.to_json)
+    RetryVersionDependenciesWorker.expects(:perform_in).with { |delay, registry_id, id| delay >= 300 && registry_id == @registry.id && id == old.id }
+
+    @registry.import_version_dependencies(package, package.name, package.versions, {})
+    REDIS.del(Ecosystem::Helm::API_COOLDOWN)
+    RetryVersionDependenciesWorker.new.perform(@registry.id, old.id)
+    assert_equal [['redis', '7.x']], old.dependencies.pluck(:package_name, :requirements)
+  ensure
+    REDIS.del(Ecosystem::Helm::API_COOLDOWN)
+  end
+
+  test 'a throttled Helm catalog does not interrupt other registries' do
+    @registry.save!
+    stub_request(:get, 'https://artifacthub.io/api/v1/helm-exporter').to_return(status: 429)
+    other = mock
+    other.expects(:sync_all_packages_async)
+    scope = stub
+    scope.stubs(:find_each).multiple_yields([@registry], [other])
+    Registry.stubs(:frequently_synced).returns(scope)
+
+    Registry.sync_all_packages_async
+  ensure
+    REDIS.del(Ecosystem::Helm::API_COOLDOWN)
+  end
+
   test 'registry_url' do
     registry_url = @ecosystem.registry_url(@package)
     assert_equal registry_url, 'https://artifacthub.io/packages/helm/prometheus-community/kube-prometheus-stack'
@@ -269,7 +315,7 @@ class HelmTest < ActiveSupport::TestCase
 
   test 'versions_metadata drops versions whose per-version fetch failed' do
     stub_request(:get, "https://artifacthub.io/api/v1/packages/helm/foo/bar/2.0.0")
-      .to_return(status: 429, body: '')
+      .to_return(status: 503, body: '')
     pkg = { name: 'foo/bar', versions: [{ 'version' => '1.0.0', 'ts' => 100 }, { 'version' => '2.0.0', 'ts' => 200 }], licenses: 'MIT' }
     result = @ecosystem.versions_metadata(pkg)
     assert_equal ['1.0.0'], result.map { |v| v[:number] }
