@@ -214,11 +214,18 @@ class Registry < ApplicationRecord
   end
 
   def self.sync_all_recently_updated_packages_async
+    dedicated_ids = %w[npm pypi].filter_map { |name| recent_poll_registry(name)&.id }
     frequently_synced.each do |registry|
+      next if dedicated_ids.include?(registry.id)
+
       registry.sync_recently_updated_packages_async
     rescue => error
       Rails.logger.error("Recent package sync failed for #{registry.name}: #{error.class}: #{error.message}")
     end
+  end
+
+  def self.recent_poll_registry(ecosystem)
+    where('lower(ecosystem) = ?', ecosystem.downcase).order(Arel.sql('"default" DESC NULLS LAST, id ASC')).first
   end
 
   def self.each_sync_registry

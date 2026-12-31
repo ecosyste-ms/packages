@@ -60,6 +60,29 @@ class PackagesRakeTest < ActiveSupport::TestCase
     capture_io { Rake::Task['packages:recheck_deb_upstreams'].execute }
   end
 
+  test 'dedicated feeds run once while the general poll still covers other registries' do
+    npm = Registry.create!(name: 'npmjs.org', url: 'https://registry.npmjs.org', ecosystem: 'npm', default: true)
+    mirror = Registry.create!(name: 'mirror.example', url: 'https://mirror.example', ecosystem: 'pypi')
+    pypi = Registry.create!(name: 'pypi.org', url: 'https://pypi.org', ecosystem: 'PyPI', default: true)
+    feed = '<rss><channel><item><title>example</title></item></channel></rss>'
+    stub_request(:get, 'https://npm.ecosyste.ms/recent').to_return(body: '[]')
+    npm_feed = stub_request(:get, "#{npm.url}/-/rss?descending=true&limit=50").to_return(body: feed)
+    [mirror, pypi].each do |registry|
+      stub_request(:get, "#{registry.url}/rss/updates.xml").to_return(body: feed)
+      stub_request(:get, "#{registry.url}/rss/packages.xml").to_return(body: feed)
+    end
+
+    Rake::Task['packages:sync_recent'].execute
+    assert_requested :get, "#{mirror.url}/rss/updates.xml", times: 1
+    assert_not_requested npm_feed
+    assert_not_requested :get, "#{pypi.url}/rss/updates.xml"
+
+    Rake::Task['packages:sync_recent_npm'].execute
+    Rake::Task['packages:sync_recent_pypi'].execute
+    assert_requested npm_feed, times: 1
+    assert_requested :get, "#{pypi.url}/rss/updates.xml", times: 1
+  end
+
   test "should sync recent packages" do
     Registry.expects(:sync_all_recently_updated_packages_async).returns(:true)
     Rake::Task["packages:sync_recent"].invoke
