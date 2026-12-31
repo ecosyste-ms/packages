@@ -2,6 +2,7 @@
 
 module Ecosystem
   class Octave < Base
+    INDEX_URL = 'https://gnu-octave.github.io/packages/packages.json'
     INDEX_CACHE_KEY = 'octave/packages-index/v1'
     RELEASE_KEYS = %w[id date sha256 url depends].freeze
     DEPENDENCY_PATTERN = /\A\s*([^\s(]+)\s*(?:\(\s*(.*?)\s*\))?\s*\z/
@@ -43,7 +44,7 @@ module Ecosystem
         headers = { 'Accept' => 'application/json' }
         headers['If-None-Match'] = cached[:etag] if cached&.dig(:etag)
         headers['If-Modified-Since'] = cached[:last_modified] if cached&.dig(:last_modified)
-        response = request("#{@registry_url}/packages.json", headers: headers)
+        response = request(INDEX_URL, headers: headers)
 
         body = if response.status == 304 && cached
                  cached[:body]
