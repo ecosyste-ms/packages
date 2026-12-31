@@ -1,6 +1,24 @@
 require "test_helper"
 
 class SyncPackageWorkerTest < ActiveSupport::TestCase
+  test 'fresh npm and Go packages defer before fetching metadata' do
+    [['npm', 'registry.npmjs.org', 'base62'], ['go', 'proxy.golang.org', 'github.com/pkg/errors']].each do |eco, host, name|
+      registry = Registry.create!(name: host, url: "https://#{host}", ecosystem: eco)
+      package = registry.packages.create!(name: name, ecosystem: eco, last_synced_at: 1.hour.ago)
+      SyncPackageWorker.expects(:perform_at).with(package.reload.next_sync_at, registry.id, name)
+      SyncPackageWorker.new.perform(registry.id, name)
+    end
+    assert_not_requested :get, %r{https://}
+  end
+
+  test 'forced npm updates still reach the registry during cooldown' do
+    registry = Registry.create!(name: 'npmjs.org', url: 'https://registry.npmjs.org', ecosystem: 'npm')
+    package = registry.packages.create!(name: 'base62', ecosystem: 'npm', last_synced_at: 1.hour.ago)
+    stub_request(:get, 'https://registry.npmjs.org/base62').to_return(body: file_fixture('npm/base62'))
+    SyncPackageWorker.new.perform(registry.id, package.name, true)
+    assert package.reload.versions.exists?
+  end
+
   test 'Cargo distinguishes missing crates from failed metadata requests on forced sync' do
     registry = Registry.create!(name: 'Crates.io', url: 'https://crates.io', ecosystem: 'Cargo')
     package = registry.packages.create!(name: 'ws_stream_tungstenite', ecosystem: 'cargo', last_synced_at: 1.day.ago)
