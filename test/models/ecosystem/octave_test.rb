@@ -1,7 +1,7 @@
 require "test_helper"
 
 class OctaveTest < ActiveSupport::TestCase
-  INDEX_URL = 'https://packages.octave.org/packages.json'
+  INDEX_URL = 'https://gnu-octave.github.io/packages/packages.json'
 
   setup do
     @registry = Registry.new(default: true, name: 'packages.octave.org', url: 'https://packages.octave.org', ecosystem: 'octave')
@@ -57,11 +57,12 @@ class OctaveTest < ActiveSupport::TestCase
     assert Purl.parse(purl)
   end
 
-  test 'all_package_names follows the index redirect' do
-    stub_request(:get, INDEX_URL).to_return(status: 307, headers: { 'Location' => 'https://gnu-octave.github.io/packages/packages.json' })
-    stub_request(:get, 'https://gnu-octave.github.io/packages/packages.json').to_return(status: 200, body: file_fixture('octave/packages.json'))
+  test 'all_package_names reads the index directly when the redirect host times out' do
+    stub_request(:get, 'https://packages.octave.org/packages.json').to_timeout
+    stub_index
 
     assert_equal %w[apa coder csg-toolkit dynare json], @ecosystem.all_package_names
+    assert_not_requested :get, 'https://packages.octave.org/packages.json'
   end
 
   test 'all_package_names is empty when the index is unavailable' do
