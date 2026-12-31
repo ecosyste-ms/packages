@@ -34,15 +34,27 @@ module Ecosystem
     end
 
     def check_status(package)
-      return "removed" if fetch_package_metadata(package.name).blank?
+      index = packages
+      return false if index.empty?
+
+      "removed" unless index.key?(package.name)
     end
 
     def manifest
-      @manifest ||= get_json("#{@registry_url}/index/manifest.json")
+      return @manifest if @manifest
+
+      response = request("#{@registry_url}/index/manifest.json", headers: { 'Accept' => 'application/json' })
+      @manifest = Oj.load(response.body) if response.status == 200
     end
 
     def packages
-      @packages ||= manifest['packages'].index_by { |p| p['fullName'] }
+      return @packages if @packages
+
+      entries = manifest&.fetch('packages', nil)
+      return {} unless entries.is_a?(Array) && entries.any?
+      return {} unless entries.all? { |entry| entry.is_a?(Hash) && entry['fullName'].is_a?(String) && entry['fullName'].present? }
+
+      @packages = entries.index_by { |entry| entry['fullName'] }
     rescue
       {}
     end
