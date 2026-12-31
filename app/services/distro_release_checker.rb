@@ -1,4 +1,3 @@
-require 'open-uri'
 require 'json'
 require 'yaml'
 
@@ -31,7 +30,12 @@ class DistroReleaseChecker
   end
 
   def published_releases(ecosystem)
-    body = URI(self.class.feed_url(ecosystem)).open(open_timeout: 10, read_timeout: 20, &:read)
+    connection = Faraday.new do |builder|
+      builder.use Faraday::FollowRedirects::Middleware
+      builder.response :raise_error
+      builder.request :instrumentation
+    end
+    body = connection.get(self.class.feed_url(ecosystem)).body
     releases = JSON.parse(body).fetch('result').fetch('releases')
     published = releases.select do |release|
       next if Date.iso8601(release.fetch('releaseDate')) > Date.today

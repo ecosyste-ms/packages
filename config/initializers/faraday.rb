@@ -6,8 +6,8 @@ Faraday.default_connection_options = {
     'User-Agent' => 'packages.ecosyste.ms'
   },
   request: {
-    timeout: 30,
-    open_timeout: 10
+    timeout: 5,
+    open_timeout: 2
   }
 }
 

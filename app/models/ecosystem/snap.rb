@@ -76,6 +76,8 @@ module Ecosystem
         page = get_json(url)
         raise "Snap search returned #{page.inspect.truncate(200)}" unless page.is_a?(Hash) && page.dig('_embedded', 'clickindex:package')
         page
+      rescue Faraday::TimeoutError
+        raise
       rescue
         attempts += 1
         raise if attempts >= SEARCH_PAGE_ATTEMPTS

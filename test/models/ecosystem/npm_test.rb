@@ -9,6 +9,12 @@ class NpmTest < ActiveSupport::TestCase
     @maintainer = @registry.maintainers.build(login: 'foo')
   end
 
+  test 'a stalled download request returns control to the job after one attempt' do
+    request = stub_request(:get, 'https://api.npmjs.org/downloads/point/last-month/base62').to_timeout
+    assert_raises(Faraday::TimeoutError) { @ecosystem.fetch_download_counts(['base62']) }
+    assert_requested request, times: 1
+  end
+
   test 'registry_url' do
     registry_url = @ecosystem.registry_url(@package)
     assert_equal registry_url, 'https://www.npmjs.com/package/base62'

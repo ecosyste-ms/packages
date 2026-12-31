@@ -185,8 +185,6 @@ module Ecosystem
         faraday.use Faraday::FollowRedirects::Middleware
         faraday.request :instrumentation
         faraday.adapter Faraday.default_adapter
-        faraday.options.timeout = 10
-        faraday.options.open_timeout = 5
       end
 
       response = connection.head(url)
@@ -617,14 +615,10 @@ module Ecosystem
           end
         end
         builder.use Faraday::FollowRedirects::Middleware, redirect_options
-        builder.request :retry, { max: 2, interval: 0.05, interval_randomness: 0.5, backoff_factor: 2 }
         yield builder if block_given?
 
         builder.request :instrumentation
         builder.adapter Faraday.default_adapter, accept_encoding: "gzip"
-
-        builder.options.timeout = 10
-        builder.options.open_timeout = 5
       end
       connection.get
     end

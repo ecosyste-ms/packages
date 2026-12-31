@@ -111,6 +111,27 @@ class LeanTest < ActiveSupport::TestCase
     end
   end
 
+  test 'the status worker preserves active packages when the manifest is unavailable or invalid' do
+    @registry.save!
+    package = @registry.packages.create!(name: @package.name, ecosystem: 'lean', last_synced_at: 6.weeks.ago)
+    url = "#{@registry.url}/index/manifest.json"
+    stub_request(:get, url).to_timeout.then.to_return(
+      { status: 503, body: '{"packages":[{"fullName":"other/package"}]}' },
+      { body: '{' },
+      { body: '{"packages":[]}' },
+      { body: '{"packages":[{"name":"mathlib"}]}' },
+      { body: '{"packages":[{"fullName":"other/package"}]}' }
+    )
+    5.times do
+      CheckPackageStatusWorker.new.perform(@registry.id, package.id)
+      assert_equal 'active', package.reload[:status]
+      assert_not_nil package.last_status_checked_at
+    end
+    CheckPackageStatusWorker.new.perform(@registry.id, package.id)
+    assert_equal 'removed', package.reload[:status]
+    assert_requested :get, url, times: 6
+  end
+
   test 'check_status removed when not in manifest' do
     stub_request(:get, "https://reservoir.lean-lang.org/index/manifest.json")
       .to_return({ status: 200, body: file_fixture('lean/manifest.json') })

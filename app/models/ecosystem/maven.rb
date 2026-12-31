@@ -794,8 +794,6 @@ module Ecosystem
         builder.request :instrumentation
         builder.response :raise_error, allowed_statuses: [404, 410]
         builder.adapter Faraday.default_adapter
-        builder.options.timeout = 10
-        builder.options.open_timeout = 5
       end
       response = connection.head(url) { |req| req.headers["User-Agent"] = "packages.ecosyste.ms" }
       last_modified = response.headers["Last-Modified"] if response.success?

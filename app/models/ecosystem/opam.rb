@@ -274,8 +274,6 @@ module Ecosystem
         builder.request :instrumentation
         builder.response :raise_error
         builder.adapter Faraday.default_adapter
-        builder.options.timeout = 30
-        builder.options.open_timeout = 5
       end
       response = connection.post { |request| request.body = { query: query, variables: variables }.to_json }
       result = JSON.parse(response.body)
