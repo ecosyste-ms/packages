@@ -35,6 +35,7 @@ class UpdateDownloadCountsWorkerTest < ActiveSupport::TestCase
     scoped = package('@scope/pkg')
     package('fresh', downloads_updated_at: Time.current)
     package('gone', status: 'removed')
+    package('withdrawn', status: 'unpublished')
     stub_request(:get, "#{@base}/aaa,bbb").to_return(body: '{"aaa":{"downloads":0},"bbb":null}')
     stub_request(:get, "#{@base}/%40scope/pkg").to_return(body: '{"downloads":7}')
     task = Rake::Task['packages:update_download_counts']
@@ -85,7 +86,8 @@ class UpdateDownloadCountsWorkerTest < ActiveSupport::TestCase
 
   test 'daily refresh combines both rankings and critical packages before batching' do
     stub_download_queue(500)
-    package('popular', downloads: 500)
+    package('popular', downloads: 500, status: 'deprecated')
+    package('withdrawn', downloads: 700, critical: true, status: 'unpublished')
     package('widely-used', dependent_repos_count: 500)
     package('overlap', downloads: 400, dependent_repos_count: 400, critical: true)
     package('@scope/critical', critical: true)
@@ -105,8 +107,10 @@ class UpdateDownloadCountsWorkerTest < ActiveSupport::TestCase
   test 'top refresh rechecks freshness at execution and leaves the cursor alone' do
     stub_download_queue(500)
     a = package('aaa', downloads: 50)
-    b = package('bbb', downloads: 30)
+    b = package('bbb', downloads: 30, status: 'deprecated')
+    withdrawn = package('withdrawn', downloads: 40)
     Rake::Task['packages:update_top_download_counts'].execute
+    withdrawn.update!(status: 'unpublished')
     a.update_column(:downloads_updated_at, Time.current)
     stub_request(:get, "#{@base}/bbb").to_return(body: '{"downloads":100}')
     UpdateDownloadCountsWorker.drain

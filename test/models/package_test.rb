@@ -900,6 +900,21 @@ class PackageTest < ActiveSupport::TestCase
     Package.check_statuses_async
   end
 
+  test 'scheduled checks revisit stale deprecated npm packages only when both dates are due' do
+    Sidekiq::Queue.any_instance.stubs(:size).returns(0)
+    npm = Registry.create!(name: 'npmjs.org', url: 'https://registry.npmjs.org', ecosystem: 'npm')
+    packages = npm.packages.where(ecosystem: 'npm', status: 'deprecated')
+    stale = packages.create!(name: 'stale', last_synced_at: 6.weeks.ago)
+    unchecked = packages.create!(name: 'unchecked', last_synced_at: nil)
+    packages.create!(name: 'checked', last_synced_at: 6.weeks.ago, last_status_checked_at: 1.day.ago)
+    packages.create!(name: 'synced', last_synced_at: 1.day.ago)
+    @package.update!(status: 'deprecated', last_synced_at: 6.weeks.ago)
+
+    CheckPackageStatusWorker.expects(:perform_async).with(npm.id, stale.id)
+    CheckPackageStatusWorker.expects(:perform_async).with(npm.id, unchecked.id)
+    Package.check_statuses_async
+  end
+
   test 'scheduled syncs and status checks leave the read-only deno registry alone' do
     Sidekiq::Queue.any_instance.stubs(:size).returns(0)
     deno = Registry.create!(name: 'deno.land', url: 'https://deno.land/x', ecosystem: 'deno')

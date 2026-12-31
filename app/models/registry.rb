@@ -132,8 +132,12 @@ class Registry < ApplicationRecord
     reload
   end
 
+  def packages_for_download_counts
+    packages.where("status IS NULL OR status NOT IN (?)", %w[removed unpublished])
+  end
+
   def enqueue_download_counts(top: false)
-    scope = packages.where("status IS NULL OR status <> ?", 'removed')
+    scope = packages_for_download_counts
     today = Time.current.utc.beginning_of_day
     if top
       names = daily_download_names(scope, today)
@@ -183,7 +187,7 @@ class Registry < ApplicationRecord
   end
 
   def update_download_counts(names)
-    batch = packages.where(name: names).where("status IS NULL OR status <> ?", 'removed')
+    batch = packages_for_download_counts.where(name: names)
                     .where('downloads_updated_at IS NULL OR downloads_updated_at < ?', Time.current.utc.beginning_of_day)
                     .pluck(:name, :id, :downloads).index_by(&:first)
     return if batch.empty?
