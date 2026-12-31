@@ -22,6 +22,7 @@ module EcosystemsApiClient
         req.headers.merge!(options[:headers] || {})
         req.params = options[:params] if options[:params]
       end
+      return response.status if options[:status_only]
       
       unless response.success?
         raise (response.status >= 500 ? ServerError : RequestError).new(url, response.status) if options[:raise_on_error]

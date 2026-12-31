@@ -1152,7 +1152,7 @@ class Package < ApplicationRecord
   end
 
   def ping_repository_service(url)
-    RepositoryPingCooldown.run(url) { ecosystems_api_get(url) }
+    RepositoryPingCooldown.run(url) { ecosystems_api_get(url, status_only: true) }
   end
 
   def fetch_commit_stats

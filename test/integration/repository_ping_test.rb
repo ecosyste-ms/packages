@@ -85,14 +85,61 @@ class RepositoryPingTest < ActionDispatch::IntegrationTest
     @first.repo_metadata = @snapshot
     @second.repo_metadata = @snapshot.merge('full_name' => 'Rust-Random/Rand')
     request = stub_request(:get, "#{@commits_url}/ping").to_return do
+      assert_in_delta 60, REDIS.ttl(@ping_keys.last), 5
       @second.ping_commits
-      { body: '{}' }
+      { status: 204 }
     end
 
     @first.ping_commits
+    assert_in_delta 900, REDIS.ttl(@ping_keys.last), 5
     REDIS.expire(@ping_keys.last, 0)
     @first.ping_commits
     assert_requested request, times: 2
+  end
+
+  test 'missing repositories and rate limits suppress repeat pings for one minute' do
+    @first.repo_metadata = @snapshot
+    issues = stub_request(:get, "#{@issues_url}/ping").to_return(status: 404)
+    commits = stub_request(:get, "#{@commits_url}/ping").to_return(status: 429)
+
+    2.times do
+      @first.ping_issues
+      @first.ping_commits
+    end
+
+    assert_requested issues, times: 1
+    assert_requested commits, times: 1
+    @ping_keys.each { |key| assert_in_delta 60, REDIS.ttl(key), 5 }
+  end
+
+  test 'a timeout permits an immediate retry and a non-JSON success starts the cooldown' do
+    @first.repo_metadata = @snapshot
+    request = stub_request(:get, "#{@issues_url}/ping").to_timeout.then.to_return(body: 'pong')
+
+    3.times { @first.ping_issues }
+
+    assert_requested request, times: 2
+    assert_in_delta 900, REDIS.ttl(@ping_keys.first), 5
+  end
+
+  test 'a failed Redis update leaves only the short reservation' do
+    @first.repo_metadata = @snapshot
+    REDIS.stubs(:eval).raises(Redis::CannotConnectError)
+    request = stub_request(:get, "#{@issues_url}/ping").to_return(status: 503)
+    @first.ping_issues
+    assert_requested request, times: 1
+    assert_in_delta 60, REDIS.ttl(@ping_keys.first), 5
+  end
+
+  test 'a late success cannot extend a newer reservation' do
+    @first.repo_metadata = @snapshot
+    stub_request(:get, "#{@issues_url}/ping").to_return do
+      REDIS.set(@ping_keys.first, 'newer', ex: 30)
+      { status: 200 }
+    end
+
+    @first.ping_issues
+    assert_in_delta 30, REDIS.ttl(@ping_keys.first), 5
   end
 
   test 'a failed ping cannot release a newer reservation' do
