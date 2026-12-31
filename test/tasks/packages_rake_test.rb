@@ -61,6 +61,7 @@ class PackagesRakeTest < ActiveSupport::TestCase
   end
 
   test 'dedicated feeds run once while the general poll still covers other registries' do
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
     npm = Registry.create!(name: 'npmjs.org', url: 'https://registry.npmjs.org', ecosystem: 'npm', default: true)
     mirror = Registry.create!(name: 'mirror.example', url: 'https://mirror.example', ecosystem: 'pypi')
     pypi = Registry.create!(name: 'pypi.org', url: 'https://pypi.org', ecosystem: 'PyPI', default: true)
@@ -72,15 +73,29 @@ class PackagesRakeTest < ActiveSupport::TestCase
       stub_request(:get, "#{registry.url}/rss/packages.xml").to_return(body: feed)
     end
 
-    Rake::Task['packages:sync_recent'].execute
-    assert_requested :get, "#{mirror.url}/rss/updates.xml", times: 1
-    assert_not_requested npm_feed
-    assert_not_requested :get, "#{pypi.url}/rss/updates.xml"
-
     Rake::Task['packages:sync_recent_npm'].execute
     Rake::Task['packages:sync_recent_pypi'].execute
+    Rake::Task['packages:sync_recent'].execute
+    assert_requested :get, "#{mirror.url}/rss/updates.xml", times: 1
     assert_requested npm_feed, times: 1
     assert_requested :get, "#{pypi.url}/rss/updates.xml", times: 1
+
+    travel 15.minutes do
+      Rake::Task['packages:sync_recent'].execute
+      assert_requested npm_feed, times: 2
+      assert_requested :get, "#{pypi.url}/rss/updates.xml", times: 2
+    end
+  end
+
+  test 'an empty dedicated poll leaves the general fallback active' do
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
+    npm = Registry.create!(name: 'npmjs.org', url: 'https://registry.npmjs.org', ecosystem: 'npm')
+    stub_request(:get, 'https://npm.ecosyste.ms/recent').to_return(body: '[]')
+    feed = stub_request(:get, "#{npm.url}/-/rss?descending=true&limit=50").to_return(body: '<rss><channel/></rss>')
+
+    Rake::Task['packages:sync_recent_npm'].execute
+    Rake::Task['packages:sync_recent'].execute
+    assert_requested feed, times: 2
   end
 
   test "should sync recent packages" do

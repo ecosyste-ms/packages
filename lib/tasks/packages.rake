@@ -93,7 +93,7 @@ namespace :packages do
   task sync_recent_npm: :environment do
     with_rake_lock('packages:sync_recent_npm') do
       r = Registry.recent_poll_registry('npm')
-      r.sync_recently_updated_packages_async(period: 5.minutes)
+      r&.sync_recently_updated_packages_async(period: 5.minutes, dedicated: true)
     end
   end
 
@@ -101,7 +101,7 @@ namespace :packages do
   task sync_recent_pypi: :environment do
     with_rake_lock('packages:sync_recent_pypi') do
       r = Registry.recent_poll_registry('pypi')
-      r.sync_recently_updated_packages_async(period: 2.minutes)
+      r&.sync_recently_updated_packages_async(period: 2.minutes, dedicated: true)
     end
   end
 

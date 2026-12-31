@@ -214,9 +214,8 @@ class Registry < ApplicationRecord
   end
 
   def self.sync_all_recently_updated_packages_async
-    dedicated_ids = %w[npm pypi].filter_map { |name| recent_poll_registry(name)&.id }
     frequently_synced.each do |registry|
-      next if dedicated_ids.include?(registry.id)
+      next if %w[npm pypi].include?(registry.ecosystem.downcase) && Rails.cache.read(registry.dedicated_poll_key)
 
       registry.sync_recently_updated_packages_async
     rescue => error
@@ -432,7 +431,11 @@ class Registry < ApplicationRecord
     sync_in_batches? ? sync_missing_packages : sync_packages_async(missing_package_names, period: 1.hour)
   end
 
-  def sync_recently_updated_packages_async(period: 15.minutes)
+  def dedicated_poll_key
+    "registry:#{id}:dedicated_poll"
+  end
+
+  def sync_recently_updated_packages_async(period: 15.minutes, dedicated: false)
     if ecosystem_instance.sync_recent_packages_incrementally?
       return ecosystem_instance.sync_recently_updated_packages_async(period: period)
     end
@@ -445,6 +448,7 @@ class Registry < ApplicationRecord
       SyncPackageWorker.perform_at(last_synced_at + 10.minutes, id, name, true)
     end
     sync_packages_async(names - recent_syncs.map(&:first), period: period, force: true)
+    Rails.cache.write(dedicated_poll_key, true, expires_in: period * 2) if dedicated && names.any?
   end
 
   def sync_packages(package_names, force: false)
