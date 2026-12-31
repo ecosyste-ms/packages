@@ -632,6 +632,30 @@ class PackageTest < ActiveSupport::TestCase
     assert_in_delta previous_update, @package.reload.repo_metadata_updated_at, 1.second
   end
 
+  test 'repository metadata jobs reuse a successful owner lookup across repositories' do
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
+    Package.any_instance.stubs(:ping_issues)
+    Package.any_instance.stubs(:ping_commits)
+    Package.any_instance.stubs(:update_issue_metadata)
+    owner = stub_request(:get, 'https://repos.ecosyste.ms/api/v1/hosts/GitHub/owners/example')
+      .to_return({ status: 503 }, { body: { login: 'example' }.to_json }, { body: { login: 'updated' }.to_json })
+    packages = %w[one two three].map do |name|
+      url = "https://github.com/example/#{name}"
+      stub_request(:get, 'https://repos.ecosyste.ms/api/v1/repositories/lookup').with(query: { url: url })
+        .to_return(body: { full_name: "example/#{name}", host: { name: 'GitHub' }, owner: 'example' }.to_json)
+      stub_request(:get, "https://repos.ecosyste.ms/api/v1/hosts/GitHub/repositories/example/#{name}/tags?per_page=1000")
+        .to_return(body: '[]')
+      @registry.packages.create!(name: name, ecosystem: @registry.ecosystem, repository_url: url)
+    end
+
+    worker = UpdateRepoMetadataWorker.new
+    packages.each { |package| worker.perform(package.id) }
+    assert_requested owner, times: 2
+    assert_equal [nil, 'example', 'example'], packages.map { |package| package.reload.repo_metadata.dig('owner_record', 'login') }
+    travel(6.minutes) { worker.perform(packages.first.id) }
+    assert_equal 'updated', packages.first.reload.repo_metadata.dig('owner_record', 'login')
+  end
+
   test 'update_repo_metadata stores a successful repository lookup and advances its timestamp' do
     previous_update = 2.days.ago
     metadata = {

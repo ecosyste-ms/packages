@@ -938,7 +938,15 @@ class Package < ApplicationRecord
     return if repository_or_homepage_url.blank?
     return if repo_metadata['host'].blank?
 
-    ecosystems_api_get("https://repos.ecosyste.ms/api/v1/hosts/#{repo_metadata['host']['name']}/owners/#{repo_metadata['owner']}")
+    host = repo_metadata.dig('host', 'name')
+    owner = repo_metadata['owner']
+    return if host.blank? || owner.blank?
+
+    url = "https://repos.ecosyste.ms/api/v1/hosts/#{host}/owners/#{owner}"
+    Rails.cache.fetch(['repo-owner', url], expires_in: 5.minutes, skip_nil: true) do
+      record = ecosystems_api_get(url)
+      record if record.is_a?(Hash) && record.present?
+    end
   rescue
     nil
   end
