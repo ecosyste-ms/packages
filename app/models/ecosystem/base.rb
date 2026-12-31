@@ -272,7 +272,7 @@ module Ecosystem
     def record_unchanged_sync(package, url, validator)
       now = Time.current
       current = registry.packages.active.where(id: package.id, name: package.name, last_synced_at: package.last_synced_at)
-      return if current.update_all(last_synced_at: now, last_status_checked_at: now).zero?
+      return if current.update_all(last_synced_at: now, last_status_checked_at: now, updated_at: now).zero?
 
       write_sync_validator(package, url, validator, now)
       package

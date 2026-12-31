@@ -6,6 +6,28 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     @package = @registry.packages.create(ecosystem: 'cargo', name: 'rand', metadata: {foo: 'bar'})
   end
 
+  test 'an unchanged npm sync refreshes the package response validator' do
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
+    registry = Registry.create!(name: 'npmjs.org', url: 'https://registry.npmjs.org', ecosystem: 'npm')
+    package = registry.packages.create!(name: 'base62', ecosystem: 'npm', last_synced_at: 2.days.ago)
+    url = 'https://registry.npmjs.org/base62'
+    stub_request(:get, url).to_return(body: file_fixture('npm/base62'), headers: { 'ETag' => '"one"' })
+    conditional = stub_request(:get, url).with(headers: { 'If-None-Match' => '"one"' }).to_return(status: 304)
+    SyncPackageByIdWorker.new.perform(registry.id, package.id)
+    path = api_v1_registry_package_path(registry, package)
+    get path
+    assert_response :ok
+    etag = response.headers.fetch('ETag')
+
+    travel 2.days do
+      SyncPackageByIdWorker.new.perform(registry.id, package.id)
+      assert_requested conditional
+      get path, headers: { 'If-None-Match' => etag }
+      assert_response :ok
+      assert_equal Time.current, Time.iso8601(response.parsed_body.fetch('last_synced_at'))
+    end
+  end
+
   test 'status check time stays internal on full and compact package responses' do
     @package.update!(last_synced_at: 1.day.ago, last_status_checked_at: Time.current)
     [false, true].each do |compact|
