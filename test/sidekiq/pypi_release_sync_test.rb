@@ -56,7 +56,7 @@ class PypiReleaseSyncTest < ActiveSupport::TestCase
       if mode == :full
         assert_requested :get, 'https://pypi.org/pypi/pbr/7.1.2/json', times: 1
       end
-      assert_requested :get, 'https://pypi.org/pypi/pbr/json', times: mode == :full ? 6 : 3
+      assert_requested :get, 'https://pypi.org/pypi/pbr/json', times: 3
     end
 
     test "#{mode} sync keeps releases with an unyanked file eligible" do

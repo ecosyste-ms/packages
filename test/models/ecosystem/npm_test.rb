@@ -100,6 +100,18 @@ class NpmTest < ActiveSupport::TestCase
     assert_equal 0, registry.packages.count
   end
 
+  test 'sync checks deprecation using the metadata it imported' do
+    registry = Registry.create!(name: 'npmjs.org', url: 'https://registry.npmjs.org', ecosystem: 'npm')
+    body = JSON.parse(file_fixture('npm/base62').read)
+    body['versions'].each_value { |version| version['deprecated'] = 'Use another package' }
+    request = stub_request(:get, 'https://registry.npmjs.org/base62').to_return(body: body.to_json)
+
+    SyncPackageWorker.new.perform(registry.id, 'base62')
+
+    assert_equal 'deprecated', registry.packages.find_by!(name: 'base62').status
+    assert_requested request, times: 1
+  end
+
   test 'package_metadata' do
     stub_request(:get, "https://registry.npmjs.org/base62")
       .to_return({ status: 200, body: file_fixture('npm/base62') })
