@@ -253,10 +253,16 @@ class Package < ApplicationRecord
   def self.check_statuses_async
     return if Sidekiq::Queue.new('default').size > 20_000
     cutoff = 5.weeks.ago
-    Package.frequently_synced.active.where.not(registries: { ecosystem: 'rpm' })
+    due = Package.where('packages.last_status_checked_at IS NULL OR packages.last_status_checked_at < ?', cutoff)
+      .select(:id, :registry_id)
+    deprecated = due.where(status: 'deprecated', registry: Registry.where('LOWER(ecosystem) = ?', 'npm'))
+      .where('packages.last_synced_at IS NULL OR packages.last_synced_at < ?', cutoff)
+      .limit(100).to_a
+    deprecated.each(&:check_status_async)
+
+    due.frequently_synced.active.where.not(registries: { ecosystem: 'rpm' })
       .where('packages.last_synced_at < ?', cutoff)
-      .where('packages.last_status_checked_at IS NULL OR packages.last_status_checked_at < ?', cutoff)
-      .limit(1000).select('packages.id, packages.registry_id').each(&:check_status_async)
+      .limit(1000 - deprecated.size).each(&:check_status_async)
   end
 
   def self.sync_download_counts_async

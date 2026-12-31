@@ -117,7 +117,7 @@ Beyond core package sync, several jobs enrich packages with data from other sour
 | Every 30 min | `packages:sync_maintainers` | [`Package.sync_maintainers_async`](../app/models/package.rb#L101) -- syncs maintainer data for up to 1000 packages in supported ecosystems |
 | Every 30 min | `packages:update_rankings` | [`Package.update_rankings_async`](../app/models/package.rb#L110) -- calculates ranking percentiles for up to 1000 unranked packages |
 | Hourly | `packages:update_advisories` | [`Package.update_advisories`](../app/models/package.rb#L754) -- fetches recently changed advisories and updates affected packages |
-| Hourly | `packages:check_statuses` | [`Package.check_statuses_async`](../app/models/package.rb) checks up to 1,000 active packages whose last sync was over five weeks ago and whose status hasn't been checked in five weeks. |
+| Hourly | `packages:check_statuses` | [`Package.check_statuses_async`](../app/models/package.rb) queues up to 100 deprecated npm packages, then fills the remaining slots with active packages for a total of up to 1,000. Both groups skip packages synced or checked in the last five weeks. Deprecated npm packages can also qualify without a prior sync. |
 | Daily 3am | `packages:update_docker_usages` | [`Package.update_docker_usages`](../app/models/package.rb#L800) -- pulls Docker dependency and download counts from docker.ecosyste.ms |
 | Daily 5am | `packages:update_extra_counts` | [`Registry.update_extra_counts`](../app/models/registry.rb#L18) -- updates aggregate registry metadata (active package counts, version totals, etc.) |
 | Every 2 hours | `packages:crawl_recently_updated_github_marketplace` | Crawls GitHub Actions marketplace for recently updated actions |
