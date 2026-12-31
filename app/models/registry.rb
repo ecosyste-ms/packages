@@ -502,6 +502,13 @@ class Registry < ApplicationRecord
       logger.error "Failed to sync #{name.inspect}: name contains characters that are unsafe in a URL"
       return false
     end
+    if !force && !version && !maintenance && (ecosystem_instance.is_a?(Ecosystem::Npm) || ecosystem_instance.is_a?(Ecosystem::Go))
+      recent = packages.active.select(:name, :rankings, :last_synced_at).find_by(name: name)
+      if recent && recent.name == name && recent.next_sync_at&.future?
+        SyncPackageWorker.perform_at(recent.next_sync_at, id, name)
+        return
+      end
+    end
     logger.info "Syncing #{name}"
     package_metadata = if version
                          ecosystem_instance.package_metadata(name, version: version)
