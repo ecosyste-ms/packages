@@ -68,8 +68,29 @@ module Ecosystem
       (rss_names + recent_names).uniq
     end
 
-    def fetch_package_metadata_uncached(name)
-      response = npm_request("#{@registry_url}/#{name.gsub('/', '%2F')}")
+    def sync_existing_package(package)
+      return super unless package[:status] == 'active' && package.last_synced_at && !package.next_sync_at.future?
+      return super if package.name.match?(Package::URL_UNSAFE_CHARACTERS)
+
+      url = check_status_url(package)
+      cached = read_sync_validator(package, url)
+      etag = nil
+      metadata = fetch_package_metadata_uncached(package.name, etag: cached&.fetch(:etag)) do |response|
+        return record_unchanged_sync(package, url, cached) if cached && response.status == 304
+        etag = response.headers['etag'] if response.status == 200 && !response.headers['cache-control'].to_s.match?(/no-store/i)
+      end
+      @last_fetched_key = [package.name, nil]
+      @last_fetched_metadata = metadata
+      result = super
+      if etag.present? && result.is_a?(Package) && result.id == package.id && result[:status] == 'active'
+        write_sync_validator(result, url, { etag: etag, expires_at: 7.days.from_now.utc })
+      end
+      result
+    end
+
+    def fetch_package_metadata_uncached(name, etag: nil)
+      response = npm_request("#{@registry_url}/#{name.gsub('/', '%2F')}", etag: etag)
+      yield response if block_given?
       return nil if [400, 404, 410].include?(response.status)
       return {} unless response.success?
 
@@ -189,8 +210,10 @@ module Ecosystem
       end
     end
 
-    def npm_request(url)
-      response = request(url, headers: { 'Accept' => 'application/json' }) do |builder|
+    def npm_request(url, etag: nil)
+      headers = { 'Accept' => 'application/json' }
+      headers['If-None-Match'] = etag if etag
+      response = request(url, headers: headers) do |builder|
         builder.use Cooldown
       end
       return response unless response.status == 429

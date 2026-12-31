@@ -579,7 +579,7 @@ class Package < ApplicationRecord
   def sync
     return if registry.deno_archive?
 
-    result = registry.sync_package(name)
+    result = registry.ecosystem_instance.sync_existing_package(self)
     return if result.nil? # The registry deferred the sync or already handled the status check.
 
     if result

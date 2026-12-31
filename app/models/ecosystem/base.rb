@@ -251,6 +251,33 @@ module Ecosystem
       1.minute.from_now
     end
 
+    def sync_existing_package(package)
+      registry.sync_package(package.name)
+    end
+
+    def sync_validator_version(url, synced_at)
+      "#{Digest::SHA256.hexdigest(url)}/#{synced_at.iso8601(6)}"
+    end
+
+    def read_sync_validator(package, url)
+      validator = Rails.cache.read(['registry-etag', package.id], version: sync_validator_version(url, package.last_synced_at))
+      validator if validator && validator[:expires_at] > Time.current
+    end
+
+    def write_sync_validator(package, url, validator, synced_at = package.last_synced_at)
+      Rails.cache.write(['registry-etag', package.id], validator,
+                        version: sync_validator_version(url, synced_at), expires_at: validator[:expires_at])
+    end
+
+    def record_unchanged_sync(package, url, validator)
+      now = Time.current
+      current = registry.packages.active.where(id: package.id, name: package.name, last_synced_at: package.last_synced_at)
+      return if current.update_all(last_synced_at: now, last_status_checked_at: now, updated_at: now).zero?
+
+      write_sync_validator(package, url, validator, now)
+      package
+    end
+
     def fetch_package_metadata(name, version: nil)
       cache_key = [name, version]
       return @last_fetched_metadata if @last_fetched_key == cache_key
