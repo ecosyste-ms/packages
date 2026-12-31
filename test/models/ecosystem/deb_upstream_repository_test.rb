@@ -314,8 +314,39 @@ class DebUpstreamRepositoryTest < ActiveSupport::TestCase
     assert_equal 'debian/upstream/metadata', @package.reload.metadata['upstream_repository_source']
   end
 
+  test 'the worker reads copyright from the package directory in a legacy Salsa tree URL' do
+    project = 'https://salsa.debian.org/rust-team/debcargo-conf'
+    @package.update!(name: 'rust-lcms2', repository_url: "#{project}/tree/master/src/lcms2/", homepage: nil)
+    stub_request(:get, %r{https://sources\.debian\.org/}).to_return(status: 404)
+    raw = "#{project}/-/raw/master/src/lcms2/debian"
+    stub_request(:get, "#{raw}/upstream/metadata").to_return(status: 404)
+    stub_request(:get, "#{raw}/copyright").to_return(body: "Source: https://github.com/kornelski/rust-lcms2.git\n")
+
+    UpdateUpstreamRepositoryWorker.new.perform(@package.id)
+
+    assert_equal 'https://github.com/kornelski/rust-lcms2', @package.reload.metadata['upstream_repository_url']
+    assert_equal 'debian/copyright', @package.metadata['upstream_repository_source']
+    assert_equal @package.latest_release_number, @package.metadata['upstream_repository_checked']
+  end
+
+  test 'Ubuntu preserves legacy Salsa refs and directories without browser annotations' do
+    ubuntu = Ecosystem::Ubuntu.new(@registry)
+    project = 'https://salsa.debian.org/rust-team/debcargo-conf'
+    {
+      '/tree/debian/sid' => 'debian/sid',
+      '.git/tree/master/src/lcms2' => 'master/src/lcms2',
+      '/tree/master/src/lcms2?ref_type=heads' => 'master/src/lcms2',
+      '/tree/master/src/lcms2#readme' => 'master/src/lcms2'
+    }.each do |suffix, tree|
+      package = Package.new(name: 'rust-lcms2', repository_url: project + suffix)
+      assert_equal ["#{project}/-/raw/#{tree}/debian/copyright"],
+                   ubuntu.packaging_file_urls(package, '1.0-1', 'debian/copyright'), suffix
+    end
+  end
+
   test 'packaging files are read from salsa projects in nested groups' do
     { 'https://salsa.debian.org/python-team/packages/python-rack' => 'https://salsa.debian.org/python-team/packages/python-rack',
+      'https://salsa.debian.org/debian/tree/master' => 'https://salsa.debian.org/debian/tree/master',
       'https://salsa.debian.org/ruby-team/ruby-rack/-/tree/debian/main' => 'https://salsa.debian.org/ruby-team/ruby-rack',
       'https://salsa.debian.org/ruby-team/ruby-rack.git' => 'https://salsa.debian.org/ruby-team/ruby-rack' }.each do |vcs, project|
       package = Package.new(name: 'rack', repository_url: vcs)

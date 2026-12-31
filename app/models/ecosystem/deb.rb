@@ -428,8 +428,14 @@ module Ecosystem
     SALSA_PROJECT = %r{\Ahttps://salsa\.debian\.org/[^/]+(?:/[^/]+)+\z}
 
     def packaging_file_urls(package, version, path)
-      repo = vcs_browser_url(package.read_attribute(:repository_url).to_s.sub(%r{/-/.*\z}, '')).to_s.chomp('/').delete_suffix('.git')
-      repo.match?(SALSA_PROJECT) ? ["#{repo}/-/raw/HEAD/#{path}"] : []
+      browser = vcs_browser_url(package.read_attribute(:repository_url).to_s.sub(%r{/-/.*\z}, ''))
+      project = browser.to_s.partition(/[?#]/).first.chomp('/')
+      return [] unless project.match?(SALSA_PROJECT)
+
+      repo, _, tree = project.partition('/tree/')
+      return ["#{repo.delete_suffix('.git')}/-/raw/#{tree}/#{path}"] if tree.present? && repo.match?(SALSA_PROJECT)
+
+      ["#{project.delete_suffix('.git')}/-/raw/HEAD/#{path}"]
     end
 
     # Repository-Browse is the web page, Repository may be a clone url, UrlParser turns either into the repository url
