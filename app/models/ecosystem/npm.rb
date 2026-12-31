@@ -73,17 +73,17 @@ module Ecosystem
       return super if package.name.match?(Package::URL_UNSAFE_CHARACTERS)
 
       url = check_status_url(package)
-      etag = Rails.cache.read(sync_validator_key(package, url))
-      validator = nil
-      metadata = fetch_package_metadata_uncached(package.name, etag: etag) do |response|
-        return record_unchanged_sync(package, url, etag) if etag && response.status == 304
-        validator = response.headers['etag'] if response.status == 200 && !response.headers['cache-control'].to_s.match?(/no-store/i)
+      cached = read_sync_validator(package, url)
+      etag = nil
+      metadata = fetch_package_metadata_uncached(package.name, etag: cached&.fetch(:etag)) do |response|
+        return record_unchanged_sync(package, url, cached) if cached && response.status == 304
+        etag = response.headers['etag'] if response.status == 200 && !response.headers['cache-control'].to_s.match?(/no-store/i)
       end
       @last_fetched_key = [package.name, nil]
       @last_fetched_metadata = metadata
       result = super
-      if validator.present? && result.is_a?(Package) && result.id == package.id && result[:status] == 'active'
-        Rails.cache.write(sync_validator_key(result, url), validator, expires_in: 7.days)
+      if etag.present? && result.is_a?(Package) && result.id == package.id && result[:status] == 'active'
+        write_sync_validator(result, url, { etag: etag, expires_at: 7.days.from_now.utc })
       end
       result
     end

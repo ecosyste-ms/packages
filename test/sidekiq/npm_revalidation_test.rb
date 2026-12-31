@@ -1,6 +1,30 @@
 require "test_helper"
 
 class NpmRevalidationTest < ActiveSupport::TestCase
+  test 'unchanged checks reuse one entry and require a full import after seven days' do
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
+    registry = Registry.create!(name: 'npmjs.org', url: 'https://registry.npmjs.org', ecosystem: 'npm')
+    package = registry.packages.create!(name: 'base62', ecosystem: 'npm', last_synced_at: 2.days.ago)
+    url = 'https://registry.npmjs.org/base62'
+    stub_request(:get, url).to_return(body: file_fixture('npm/base62'), headers: { 'ETag' => '"one"' })
+    conditional = stub_request(:get, url).with(headers: { 'If-None-Match' => '"one"' }).to_return(status: 304)
+    keys = []
+    capture = ->(event) { keys << event.payload[:key] if event.payload[:key].include?('registry-etag') }
+
+    ActiveSupport::Notifications.subscribed(capture, 'cache_write.active_support') do
+      [0, 2, 4, 6, 8, 10].each do |day|
+        travel day.days do
+          SyncPackageByIdWorker.new.perform(registry.id, package.id)
+          assert_in_delta Time.current, package.reload.last_status_checked_at, 1
+          assert_requested conditional, times: 3 if day == 8
+        end
+      end
+    end
+
+    assert_equal 1, keys.uniq.size
+    assert_requested conditional, times: 4
+  end
+
   test 'forced sync bypasses the validator and invalidates the previous import' do
     Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
     registry = Registry.create!(name: 'npmjs.org', url: 'https://registry.npmjs.org', ecosystem: 'npm')
