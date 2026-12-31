@@ -5,7 +5,6 @@ class PackagistReconciliationTest < ActiveSupport::TestCase
     Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
     LiveEvent.stubs(:enabled?).returns(false)
     Package.any_instance.stubs(:update_repo_metadata_async)
-    Package.any_instance.stubs(:update_dependent_repos_count_async)
     @time = Time.current.change(usec: 0)
     @registry = Registry.create!(name: 'packagist.org', url: 'https://packagist.org', ecosystem: 'Packagist')
     @package = @registry.packages.create!(name: 'psr/log', ecosystem: 'packagist', status: 'active')

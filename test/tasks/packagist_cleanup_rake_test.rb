@@ -61,7 +61,7 @@ class PackagistCleanupRakeTest < ActiveSupport::TestCase
     LiveEvent.stubs(:enabled?).returns(true)
     LiveEvent.expects(:emit).never
     Package.any_instance.expects(:update_repo_metadata_async).never
-    Package.any_instance.expects(:update_dependent_repos_count_async).never
+    UpdateDependentReposCountWorker.expects(:perform_async).never
 
     output = apply
 
@@ -96,7 +96,7 @@ class PackagistCleanupRakeTest < ActiveSupport::TestCase
     source = create_package('z/consumer')
     upstream(target.name, [release('1.0.0').merge('require' => {})])
     upstream(source.name, %w[1.0.0 2.0.0].map { |number| release(number).merge('require' => {target.name => '^1'}) })
-    Package.any_instance.expects(:update_dependent_repos_count_async).never
+    UpdateDependentReposCountWorker.expects(:perform_async).never
     Package.any_instance.expects(:update_dependent_packages_count).never
     Package.any_instance.expects(:update_dependent_packages_count_async).never
     Package.any_instance.expects(:update_top_dependent_packages).never

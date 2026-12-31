@@ -6,7 +6,6 @@ class SwiftpmSyncTest < ActiveSupport::TestCase
     @name = 'github.com/swift-cloud/Compute'
     @lookup = JSON.parse(file_fixture('swiftpm/lookup?url=https:%2F%2Fgithub.com%2Fswift-cloud%2FCompute').read)
     Package.any_instance.stubs(:update_repo_metadata_async)
-    Package.any_instance.stubs(:update_dependent_repos_count_async)
     stub_request(:get, %r{\Ahttps://raw\.githubusercontent\.com/swift-cloud/Compute/.+/Package\.swift\z})
       .to_return(status: 404)
   end

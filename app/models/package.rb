@@ -582,11 +582,7 @@ class Package < ApplicationRecord
     result = registry.ecosystem_instance.sync_existing_package(self)
     return if result.nil? # The registry deferred the sync or already handled the status check.
 
-    if result
-      update_dependent_repos_count_async
-    else
-      check_status(after_failed_sync: true)
-    end
+    check_status(after_failed_sync: true) unless result
   end
 
   def sync_cooldown
@@ -961,10 +957,6 @@ class Package < ApplicationRecord
 
   def dependent_repositories_url
     "https://repos.ecosyste.ms/api/v1/usage/#{ecosystem}/#{to_param}/dependencies"
-  end
-
-  def update_dependent_repos_count_async
-    UpdateDependentReposCountWorker.perform_async(id)
   end
 
   def fetch_dependent_repos(page = 1)
