@@ -1250,19 +1250,38 @@ class Package < ApplicationRecord
     "https://advisories.ecosyste.ms/api/v1/advisories?ecosystem=#{ecosystem}&package_name=#{to_param}"
   end
 
-  def fetch_advisories
-    ecosystems_api_get(advisories_api_url) || []
-  rescue
-    []
+  def fetch_advisories(url, headers, &block)
+    ecosystems_api_get(url, headers: headers, &block)
+  rescue StandardError
+    nil
   end
 
   def update_advisories
-    fetched = fetch_advisories
+    url = advisories_api_url
+    key = ['advisory-etag', id]
+    validator = Rails.cache.read(key, version: cache_key_with_version)
+    headers = {}
+    headers['If-None-Match'] = validator[:etag] if validator && validator[:url] == url
+    etag = nil
+    fetched = fetch_advisories(url, headers) do |response|
+      if response.status == 304 && headers.any?
+        Rails.cache.write(advisory_refresh_key, validator[:revisions], expires_at: validator[:expires_at], unless_exist: true)
+        return true
+      end
+      etag = response.headers['etag'] unless response.headers['cache-control'].to_s.match?(/no-store/i)
+    end
     return if fetched.blank?
     return false unless advisories == fetched || update(advisories: fetched)
 
     revisions = fetched.filter_map { |advisory| Package.advisory_revision(advisory) }
-    Rails.cache.write(advisory_refresh_key, revisions, expires_in: 6.hours)
+    expires_at = 6.hours.from_now
+    Rails.cache.write(advisory_refresh_key, revisions, expires_at: expires_at)
+    if etag.present?
+      entry = { etag: etag, url: url, revisions: revisions, expires_at: expires_at }
+      Rails.cache.write(key, entry, version: cache_key_with_version, expires_at: expires_at)
+    elsif validator
+      Rails.cache.delete(key)
+    end
     true
   end
 

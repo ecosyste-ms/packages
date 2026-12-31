@@ -23,6 +23,7 @@ module EcosystemsApiClient
         req.params = options[:params] if options[:params]
       end
       return response.status if options[:status_only]
+      yield response if block_given?
       
       unless response.success?
         raise (response.status >= 500 ? ServerError : RequestError).new(url, response.status) if options[:raise_on_error]
@@ -60,8 +61,8 @@ module EcosystemsApiClient
     end
   end
 
-  def ecosystems_api_get(url, options = {})
-    self.class.ecosystems_api_get(url, options)
+  def ecosystems_api_get(url, options = {}, &block)
+    self.class.ecosystems_api_get(url, options, &block)
   end
 
   def ecosystems_api_post(url, body = nil, options = {})

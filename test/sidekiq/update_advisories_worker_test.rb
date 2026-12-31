@@ -80,6 +80,58 @@ class UpdateAdvisoriesWorkerTest < ActiveSupport::TestCase
     assert_equal [[@package.id]], UpdateAdvisoriesWorker.jobs.map { |job| job['args'] }
   end
 
+  test 'repeat pings revalidate saved advisories without extending the full refresh interval' do
+    url = @package.advisories_api_url
+    full = stub_request(:get, url).with { |request| !request.headers.key?('If-None-Match') }
+      .to_return(body: [@advisory].to_json, headers: { 'ETag' => 'W/"first"' })
+    conditional = stub_request(:get, url).with(headers: { 'If-None-Match' => 'W/"first"' }).to_return(status: 304)
+    worker = UpdateAdvisoriesWorker.new
+    worker.perform(@package.id)
+    Rails.cache.delete(@package.advisory_refresh_key)
+    travel 5.hours do
+      worker.perform(@package.id)
+      assert_empty refresh(@advisory)
+    end
+    assert_requested conditional, times: 1
+    assert_equal [@advisory], @package.reload.advisories
+
+    travel 7.hours do
+      assert_equal [@package.id], refresh(@advisory)
+      worker.perform(@package.id)
+    end
+    assert_requested conditional, times: 1
+    assert_requested full, times: 2
+  end
+
+  test 'a malformed advisory URL leaves the package eligible for retry' do
+    stub_request(:get, @package.advisories_api_url).to_raise(URI::InvalidURIError)
+    UpdateAdvisoriesWorker.new.perform(@package.id)
+    assert_equal [@package.id], refresh(@advisory)
+  end
+
+  test 'a changed response replaces the validator and no-store clears it' do
+    url = @package.advisories_api_url
+    changed = @advisory.merge('title' => 'Revised')
+    stub_request(:get, url).to_return(body: [@advisory].to_json, headers: { 'ETag' => '"one"' })
+    stub_request(:get, url).with(headers: { 'If-None-Match' => '"one"' })
+      .to_return(body: [changed].to_json, headers: { 'ETag' => '"two"' })
+    stub_request(:get, url).with(headers: { 'If-None-Match' => '"two"' })
+      .to_return(body: [changed].to_json, headers: { 'ETag' => '"two"', 'Cache-Control' => 'no-store' })
+    worker = UpdateAdvisoriesWorker.new
+    3.times { worker.perform(@package.id) }
+    assert_equal [changed], @package.reload.advisories
+    worker.perform(@package.id)
+    assert_requested(:get, url, times: 2) { |request| !request.headers.key?('If-None-Match') }
+    assert_requested :get, url, headers: { 'If-None-Match' => '"two"' }, times: 1
+  end
+
+  test 'a failed save cannot provide a validator for the next attempt' do
+    stub_request(:get, @package.advisories_api_url).to_return(body: [@advisory].to_json, headers: { 'ETag' => '"failed"' })
+    Package.any_instance.stubs(:update).returns(false)
+    2.times { UpdateAdvisoriesWorker.new.perform(@package.id) }
+    assert_not_requested :get, @package.advisories_api_url, headers: { 'If-None-Match' => '"failed"' }
+  end
+
   test 'failed saves stay eligible for the next refresh' do
     stub_request(:get, @package.advisories_api_url).to_return(body: [@advisory].to_json)
     Package.any_instance.stubs(:update).returns(false)
