@@ -10,6 +10,14 @@ class RepositoryPingTest < ActionDispatch::IntegrationTest
     @first = create_package('rand')
     @second = create_package('rand_core')
     RefreshRepositoryWorker.clear
+    @issues_url = 'https://issues.ecosyste.ms/api/v1/hosts/GitHub/repositories/rust-random/rand'
+    @commits_url = 'https://commits.ecosyste.ms/api/v1/hosts/GitHub/repositories/rust-random/rand'
+    @ping_keys = [@issues_url, @commits_url].map { |url| RepositoryPingCooldown.key("#{url}/ping") }
+    REDIS.del(*@ping_keys)
+  end
+
+  teardown do
+    REDIS.del(*@ping_keys)
   end
 
   def create_package(name, metadata = { 'id' => @id })
@@ -36,10 +44,9 @@ class RepositoryPingTest < ActionDispatch::IntegrationTest
       .to_return(body: '[{"name":"v1.0"}]')
     owner = stub_request(:get, 'https://repos.ecosyste.ms/api/v1/hosts/GitHub/owners/rust-random')
       .to_return(body: '{"login":"rust-random"}')
-    issues = 'https://issues.ecosyste.ms/api/v1/hosts/GitHub/repositories/rust-random/rand'
-    issue_ping = stub_request(:get, "#{issues}/ping").to_return(body: '{}')
-    commits = stub_request(:get, 'https://commits.ecosyste.ms/api/v1/hosts/GitHub/repositories/rust-random/rand/ping').to_return(body: '{}')
-    stats = stub_request(:get, issues).to_return(body: '{"issues_count":12}')
+    issue_ping = stub_request(:get, "#{@issues_url}/ping").to_return(body: '{}')
+    commits = stub_request(:get, "#{@commits_url}/ping").to_return(body: '{}')
+    stats = stub_request(:get, @issues_url).to_return(body: '{"issues_count":12}')
 
     RefreshRepositoryWorker.drain
     [lookup, tags, owner, issue_ping, commits, stats].each { |request| assert_requested request, times: 1 }
@@ -54,6 +61,58 @@ class RepositoryPingTest < ActionDispatch::IntegrationTest
       assert_equal repo.metadata_synced_at, package.repo_metadata_updated_at
     end
     assert_nil unlinked.reload.repository_id
+  end
+
+  test 'repository and package workers share successful pings and retry only the failed service' do
+    stub_request(:get, 'https://repos.ecosyste.ms/api/v1/repositories/lookup')
+      .with(query: { url: @url }).to_return(body: @snapshot.to_json)
+    stub_request(:get, %r{https://repos.ecosyste.ms/api/v1/hosts/}).to_return(status: 503)
+    issues = stub_request(:get, "#{@issues_url}/ping").to_return({ status: 503 }, { body: '{}' })
+    commits = stub_request(:get, "#{@commits_url}/ping").to_return(body: '{}')
+    stats = stub_request(:get, @issues_url).to_return(body: '{"issues_count":12}')
+
+    RefreshRepositoryWorker.new.perform(@id, @url)
+    UpdateRepoMetadataWorker.new.perform(@first.id)
+    UpdateRepoMetadataWorker.new.perform(@second.id)
+
+    assert_requested issues, times: 2
+    assert_requested commits, times: 1
+    assert_requested stats, times: 3
+    @ping_keys.each { |key| assert_in_delta 900, REDIS.ttl(key), 5 }
+  end
+
+  test 'an overlapping ping with different casing is suppressed until the cooldown expires' do
+    @first.repo_metadata = @snapshot
+    @second.repo_metadata = @snapshot.merge('full_name' => 'Rust-Random/Rand')
+    request = stub_request(:get, "#{@commits_url}/ping").to_return do
+      @second.ping_commits
+      { body: '{}' }
+    end
+
+    @first.ping_commits
+    REDIS.expire(@ping_keys.last, 0)
+    @first.ping_commits
+    assert_requested request, times: 2
+  end
+
+  test 'a failed ping cannot release a newer reservation' do
+    @first.repo_metadata = @snapshot
+    request = stub_request(:get, "#{@issues_url}/ping").to_return do
+      REDIS.set(@ping_keys.first, 'newer', ex: 900)
+      { status: 503 }
+    end
+
+    @first.ping_issues
+    @first.ping_issues
+    assert_requested request, times: 1
+  end
+
+  test 'pings still reach the service when Redis is unavailable' do
+    @first.repo_metadata = @snapshot
+    REDIS.stubs(:set).raises(Redis::CannotConnectError)
+    request = stub_request(:get, "#{@issues_url}/ping").to_return(body: '{}')
+    @first.ping_issues
+    assert_requested request
   end
 
   test 'a failed tag lookup keeps old tags and a concurrent relink skips the update' do
