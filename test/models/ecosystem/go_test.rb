@@ -589,6 +589,33 @@ class GoTest < ActiveSupport::TestCase
     assert_equal %w[v1.0.0 v1.1.0 v1.2.0 v1.3.0], package.versions.joins(:dependencies).order(:number).pluck(:number)
   end
 
+  test 'indexed releases share a short synopsis miss without skipping module checks' do
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
+    @registry.save!
+    name = @package.name
+    package = @registry.packages.create!(name: name, ecosystem: 'Go')
+    package.versions.create!(number: 'v1.0.0', registry_id: @registry.id)
+    Package.any_instance.stubs(:check_status)
+    synopsis = stub_request(:get, "https://pkg.go.dev/v1/package/#{name}")
+      .to_return({ status: 503 }, { status: 404 }, { body: { synopsis: 'New description' }.to_json })
+    versions = %w[v1.1.0 v1.2.0 v1.3.0 v1.4.0]
+    versions.each_with_index do |version, index|
+      package.update!(description: 'Known description') if index == 2
+      manifest = stub_request(:get, "https://proxy.golang.org/cached-only/#{name}/@v/#{version}.mod").to_return(body: "module #{name}\n")
+      mod = stub_request(:get, "https://pkg.go.dev/v1/module/#{name}?licenses=true")
+        .to_return(body: { path: name, version: version, commitTime: '2025-01-01T00:00:00Z' }.to_json)
+      travel(index == 3 ? 6.minutes : 0.seconds) do
+        SyncPackageVersionWorker.new.perform(@registry.id, name, version)
+      end
+      assert package.versions.exists?(number: version)
+      assert_requested manifest, times: 1
+      assert_requested mod, times: index + 1
+      assert_equal 'Known description', package.reload.description if index == 2
+      assert_requested synopsis, times: [1, 2, 2, 3][index]
+    end
+    assert_equal 'New description', package.reload.description
+  end
+
   test 'an indexed release matching pkgsite latest reuses the module response' do
     @registry.save!
     name = @package.name
