@@ -1003,7 +1003,7 @@ class Package < ApplicationRecord
     return if repo_metadata.blank?
     return if repo_metadata['host'].blank?
 
-    ecosystems_api_get("https://issues.ecosyste.ms/api/v1/hosts/#{repo_metadata['host']['name']}/repositories/#{repo_metadata['full_name']}/ping")
+    ping_repository_service("https://issues.ecosyste.ms/api/v1/hosts/#{repo_metadata['host']['name']}/repositories/#{repo_metadata['full_name']}/ping")
   end
 
   def fetch_issue_metadata
@@ -1148,7 +1148,11 @@ class Package < ApplicationRecord
 
   def ping_commits
     return unless repo_metadata.present?
-    ecosystems_api_get("#{commits_api_url}/ping")
+    ping_repository_service("#{commits_api_url}/ping")
+  end
+
+  def ping_repository_service(url)
+    RepositoryPingCooldown.run(url) { ecosystems_api_get(url, status_only: true) }
   end
 
   def fetch_commit_stats
