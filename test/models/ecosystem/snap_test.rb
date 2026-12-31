@@ -59,6 +59,12 @@ class SnapTest < ActiveSupport::TestCase
     assert_equal %w[snap-6 snap-5 snap-4 snap-3 snap-2 snap-1], @ecosystem.recently_updated_package_names
   end
 
+  test 'a stalled search page ends the poll after one request' do
+    page = stub_request(:get, %r{\Ahttps://api\.snapcraft\.io/api/v1/snaps/search\?}).to_timeout
+    assert_empty @ecosystem.all_package_names
+    assert_requested page, times: 1
+  end
+
   test 'search index retries a failed page' do
     @ecosystem.stubs(:sleep)
     stub_request(:get, "https://api.snapcraft.io/api/v1/snaps/search?scope=wide&arch=wide&fields=package_name,last_updated&confinement=strict,classic,devmode&size=250&page=1")

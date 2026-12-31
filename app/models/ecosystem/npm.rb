@@ -204,7 +204,16 @@ module Ecosystem
         "packages:#{Rails.env}:npm:#{host}:cooldown"
       end
 
-      def on_request(env)
+      def call(env)
+        check_cooldown(env)
+        @app.call(env)
+      rescue Faraday::TimeoutError
+        # Another worker may have received a Retry-After while this request was in flight.
+        check_cooldown(env)
+        raise
+      end
+
+      def check_cooldown(env)
         delay = Base::RequestCooldown.remaining(self.class.key(env.url.host))
         raise Deferred.new(env.url.host, delay) if delay.positive?
       end

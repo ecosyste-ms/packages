@@ -134,7 +134,6 @@ module Ecosystem
     def download_packages_json
       connection = Faraday.new(packages_url) do |builder|
         builder.use Faraday::FollowRedirects::Middleware
-        builder.request :retry, { max: 3, interval: 0.5, backoff_factor: 2 }
         builder.request :instrumentation
         builder.headers['Accept-Encoding'] = 'identity'
         builder.adapter :net_http
