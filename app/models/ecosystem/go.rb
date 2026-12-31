@@ -283,7 +283,7 @@ module Ecosystem
       resp = request("#{PKGSITE_API}/module/#{name}?licenses=true")
       if resp.success?
         mod = Oj.load(resp.body)
-        return { name: name, module: mod, synopsis: fetch_synopsis(name) }
+        return { name: name, module: mod }.merge(synopsis_metadata(name))
       end
 
       package = fetch_pkgsite_package(name)
@@ -350,12 +350,19 @@ module Ecosystem
       nil
     end
 
-    def fetch_synopsis(name)
-      fetch_pkgsite_package(name)&.fetch('synopsis', nil)
+    def synopsis_metadata(name)
+      key = ['go-missing-synopsis', name]
+      return {} if Rails.cache.read(key)
+
+      package = fetch_pkgsite_package(name) do |status|
+        Rails.cache.write(key, true, expires_in: 5.minutes) if status == 404
+      end
+      { synopsis: package&.fetch('synopsis', nil) }
     end
 
     def fetch_pkgsite_package(name)
       resp = request("#{PKGSITE_API}/package/#{name}")
+      yield resp.status if block_given?
       return nil unless resp.success?
       Oj.load(resp.body)
     rescue RateLimited
@@ -373,7 +380,6 @@ module Ecosystem
 
                    {
                      name: package[:name],
-                     description: package[:synopsis],
                      licenses: licenses,
                      repository_url: url,
                      homepage: url,
@@ -382,6 +388,7 @@ module Ecosystem
                  else
                    { name: package[:name], repository_url: UrlParser.try_all(package[:name]) }
                  end
+      metadata[:description] = package[:synopsis] if package.key?(:synopsis)
       if package[:module_path].present? && package[:module_path] != package[:name]
         metadata[:metadata] = { 'module_path' => package[:module_path] }
       elsif package[:module] || package[:version]
