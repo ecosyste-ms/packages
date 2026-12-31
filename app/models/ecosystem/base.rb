@@ -251,6 +251,23 @@ module Ecosystem
       1.minute.from_now
     end
 
+    def sync_existing_package(package)
+      registry.sync_package(package.name)
+    end
+
+    def sync_validator_key(package, url, synced_at = package.last_synced_at)
+      ['registry-etag', package.id, Digest::SHA256.hexdigest(url), synced_at.iso8601(6)]
+    end
+
+    def record_unchanged_sync(package, url, etag)
+      now = Time.current
+      current = registry.packages.active.where(id: package.id, name: package.name, last_synced_at: package.last_synced_at)
+      return if current.update_all(last_synced_at: now, last_status_checked_at: now).zero?
+
+      Rails.cache.write(sync_validator_key(package, url, now), etag, expires_in: 7.days)
+      package
+    end
+
     def fetch_package_metadata(name, version: nil)
       cache_key = [name, version]
       return @last_fetched_metadata if @last_fetched_key == cache_key
