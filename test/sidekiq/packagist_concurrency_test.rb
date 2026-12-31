@@ -13,7 +13,6 @@ class PackagistConcurrencyTest < ActiveSupport::TestCase
     Rails.stubs(:cache).returns(@cache)
     LiveEvent.stubs(:enabled?).returns(false)
     Package.any_instance.stubs(:update_repo_metadata_async)
-    Package.any_instance.stubs(:update_dependent_repos_count_async)
     @time = Time.current.change(usec: 0)
     suffix = SecureRandom.hex(6)
     @registry = Registry.create!(name: "packagist-#{suffix}", url: "https://packagist.org/#{suffix}", ecosystem: 'Packagist',
@@ -284,9 +283,8 @@ class PackagistConcurrencyTest < ActiveSupport::TestCase
   test 'a repository enqueue failure preserves the committed result and continues sync work' do
     upstream(@first, repository: 'https://example.com/library', maintainers: [{'name' => 'callback-maintainer'}])
     Package.any_instance.unstub(:update_repo_metadata_async)
-    Package.any_instance.unstub(:update_dependent_repos_count_async)
     UpdateRepoMetadataWorker.expects(:perform_async).with(@first.id).raises(Redis::CannotConnectError, 'queue unavailable')
-    UpdateDependentReposCountWorker.expects(:perform_async).with(@first.id)
+    UpdateDependentReposCountWorker.expects(:perform_async).never
     Rails.logger.expects(:warn).with("Packagist post-sync callback failed for packagist:#{@registry.id}:#{@first.name}: Redis::CannotConnectError: queue unavailable")
     LiveEvent.stubs(:enabled?).returns(true)
     events = []

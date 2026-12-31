@@ -39,6 +39,7 @@ class NpmRevalidationTest < ActiveSupport::TestCase
   end
 
   test 'scheduled npm sync revalidates a completed import and still imports changed releases' do
+    UpdateDependentReposCountWorker.expects(:perform_async).never
     Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
     registry = Registry.create!(name: 'npmjs.org', url: 'https://registry.npmjs.org', ecosystem: 'npm')
     package = registry.packages.create!(name: 'base62', ecosystem: 'npm', last_synced_at: 2.days.ago)

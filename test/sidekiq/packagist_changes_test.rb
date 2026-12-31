@@ -7,7 +7,6 @@ class PackagistChangesTest < ActiveSupport::TestCase
     Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
     LiveEvent.stubs(:enabled?).returns(false)
     Package.any_instance.stubs(:update_repo_metadata_async)
-    Package.any_instance.stubs(:update_dependent_repos_count_async)
     @time = Time.current.change(usec: 0)
     @cursor = (@time.to_i - 900) * 10_000
     @next_cursor = @time.to_i * 10_000 + 1

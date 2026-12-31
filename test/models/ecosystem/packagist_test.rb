@@ -334,7 +334,6 @@ class PackagistTest < ActiveSupport::TestCase
     registry = Registry.create!(name: 'packagist.org', url: 'https://packagist.org', ecosystem: 'packagist', default: true)
     LiveEvent.stubs(:enabled?).returns(false)
     Package.any_instance.stubs(:update_repo_metadata_async)
-    Package.any_instance.stubs(:update_dependent_repos_count_async)
     stub_request(:get, 'https://packagist.org/packages/psr/log.json')
       .to_return(status: 200, body: file_fixture('packagist/log.json.1'))
     stub_request(:get, 'https://repo.packagist.org/p2/psr/log~dev.json')

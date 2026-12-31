@@ -661,7 +661,6 @@ class Registry < ApplicationRecord
 
     ecosystem_instance.update_dependency_links(package)
     ecosystem_instance.after_package_synced(package)
-    package.update_dependent_repos_count_async if ecosystem_instance.has_dependent_repos?
     if maintainers_supported?
       if ecosystem_instance.sync_maintainers_inline?
         sync_maintainers(package)
