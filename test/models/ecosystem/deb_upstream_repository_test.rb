@@ -329,8 +329,24 @@ class DebUpstreamRepositoryTest < ActiveSupport::TestCase
     assert_equal @package.latest_release_number, @package.metadata['upstream_repository_checked']
   end
 
+  test 'Ubuntu preserves legacy Salsa refs and directories without browser annotations' do
+    ubuntu = Ecosystem::Ubuntu.new(@registry)
+    project = 'https://salsa.debian.org/rust-team/debcargo-conf'
+    {
+      '/tree/debian/sid' => 'debian/sid',
+      '.git/tree/master/src/lcms2' => 'master/src/lcms2',
+      '/tree/master/src/lcms2?ref_type=heads' => 'master/src/lcms2',
+      '/tree/master/src/lcms2#readme' => 'master/src/lcms2'
+    }.each do |suffix, tree|
+      package = Package.new(name: 'rust-lcms2', repository_url: project + suffix)
+      assert_equal ["#{project}/-/raw/#{tree}/debian/copyright"],
+                   ubuntu.packaging_file_urls(package, '1.0-1', 'debian/copyright'), suffix
+    end
+  end
+
   test 'packaging files are read from salsa projects in nested groups' do
     { 'https://salsa.debian.org/python-team/packages/python-rack' => 'https://salsa.debian.org/python-team/packages/python-rack',
+      'https://salsa.debian.org/debian/tree/master' => 'https://salsa.debian.org/debian/tree/master',
       'https://salsa.debian.org/ruby-team/ruby-rack/-/tree/debian/main' => 'https://salsa.debian.org/ruby-team/ruby-rack',
       'https://salsa.debian.org/ruby-team/ruby-rack.git' => 'https://salsa.debian.org/ruby-team/ruby-rack' }.each do |vcs, project|
       package = Package.new(name: 'rack', repository_url: vcs)
