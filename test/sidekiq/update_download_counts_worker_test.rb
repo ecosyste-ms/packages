@@ -147,8 +147,10 @@ class UpdateDownloadCountsWorkerTest < ActiveSupport::TestCase
   test 'a download cooldown is shared across workers without blocking registry sync' do
     a = package('aaa', downloads: 42)
     stub_request(:get, "#{@base}/aaa").to_return(status: 429, headers: { 'Retry-After' => '120' })
+    ignored = YAML.load_file(Rails.root.join('config/appsignal.yml')).fetch('production').fetch('ignore_errors')
     2.times do
       error = assert_raises(Ecosystem::Npm::RateLimited) { UpdateDownloadCountsWorker.new.perform(@registry.id, ['aaa']) }
+      assert_includes ignored, error.class.name
       assert_in_delta 120, error.delay, 2
     end
     assert_requested :get, "#{@base}/aaa", times: 1
