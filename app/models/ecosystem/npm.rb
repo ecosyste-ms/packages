@@ -157,8 +157,8 @@ module Ecosystem
     # to a full URL before it reaches the generic URL parser.
     def extract_repository_url(repo)
       repo = repo[0] if repo.is_a?(Array)
-      url = repo.is_a?(String) ? repo : repo.try(:fetch, "url", nil)
-      expand_repository_shorthand(url)
+      url = repo.is_a?(Hash) ? repo["url"] : repo
+      expand_repository_shorthand(url) if url.is_a?(String)
     end
 
     def expand_repository_shorthand(url)

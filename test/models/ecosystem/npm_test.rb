@@ -243,6 +243,18 @@ class NpmTest < ActiveSupport::TestCase
     assert_nil url
   end
 
+  test 'a malformed release repository URL falls back to the package repository' do
+    source = JSON.parse(file_fixture("npm/repository-package-fallback.json").read)
+    source['time'] = {}
+    source['versions']['1.0.0']['repository'] = { 'url' => { 'type' => 'git' } }
+    stub_request(:get, 'https://registry.npmjs.org/fixture-repo').to_return(body: source.to_json)
+    stub_request(:get, 'https://api.npmjs.org/downloads/point/last-month/fixture-repo')
+      .to_return(body: '{"downloads":1}')
+
+    metadata = @ecosystem.package_metadata('fixture-repo')
+    assert_equal 'https://github.com/foo/package', metadata[:repository_url]
+  end
+
   test 'repository metadata imports string, object, shorthand, fallback, array and placeholder forms' do
     {
       'string-version' => 'https://github.com/date-fns/date-fns',
