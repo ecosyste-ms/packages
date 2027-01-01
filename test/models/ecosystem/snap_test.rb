@@ -374,7 +374,7 @@ class SnapTest < ActiveSupport::TestCase
   end
 
   test 'sync by id checks a missing snap only once after the metadata request' do
-    Appsignal.stubs(:add_distribution_value)
+    Appsignal.stubs(:add_distribution_value).with { |name, *| name != 'registry_sync_duration_ms' }
     Appsignal.expects(:add_distribution_value).with('registry_sync_duration_ms', anything,
                                                    { ecosystem: 'snap', source: 'by_id', outcome: 'missing_metadata' })
     @registry.save!

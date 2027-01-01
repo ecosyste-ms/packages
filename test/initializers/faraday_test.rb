@@ -52,7 +52,7 @@ class FaradayInitializerTest < ActiveSupport::TestCase
   end
 
   test "registry quota readings use the host's header format and preserve zero" do
-    Appsignal.stubs(:add_distribution_value)
+    Appsignal.stubs(:add_distribution_value).with { |name, *| name != 'registry_rate_limit_remaining' }
     {
       'api.github.com' => [{'X-RateLimit-Remaining' => '0'}, 0],
       'hex.pm' => [{'x-ratelimit-remaining' => '99'}, 99],
@@ -67,7 +67,7 @@ class FaradayInitializerTest < ActiveSupport::TestCase
   end
 
   test "unknown hosts and malformed quota headers do not generate quota metrics" do
-    Appsignal.stubs(:add_distribution_value)
+    Appsignal.stubs(:add_distribution_value).with { |name, *| name != 'registry_rate_limit_remaining' }
     Appsignal.expects(:add_distribution_value).with('registry_rate_limit_remaining', anything, anything).never
     stub_request(:get, 'https://example.org/x').to_return(headers: {'X-RateLimit-Remaining' => '90'})
     stub_request(:get, 'https://hex.pm/x').to_return(headers: {'X-RateLimit-Remaining' => 'bad'})

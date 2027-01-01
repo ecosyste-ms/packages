@@ -9,8 +9,8 @@ class NpmRevalidationTest < ActiveSupport::TestCase
     stub_request(:get, url).to_return(body: file_fixture('npm/base62'), headers: { 'ETag' => '"one"' })
     conditional = stub_request(:get, url).with(headers: { 'If-None-Match' => '"one"' }).to_return(status: 304)
     keys = []
-    Appsignal.stubs(:increment_counter)
-    Appsignal.stubs(:add_distribution_value)
+    Appsignal.stubs(:increment_counter).with { |name, *| name != 'registry_http_cache_hits' }
+    Appsignal.stubs(:add_distribution_value).with { |name, *| %w[registry_sync_duration_ms registry_sync_interval_seconds].exclude?(name) }
     Appsignal.expects(:increment_counter).with('registry_http_cache_hits', 1, ecosystem: 'npm').times(4)
     Appsignal.expects(:add_distribution_value).with('registry_sync_duration_ms', anything,
                                                  { ecosystem: 'npm', source: 'by_id', outcome: 'success' }).times(6)

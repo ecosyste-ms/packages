@@ -560,7 +560,7 @@ class GoTest < ActiveSupport::TestCase
     @registry.save!
     name = @package.name
     package = @registry.packages.create!(name: name, ecosystem: 'Go', last_synced_at: 10.minutes.ago)
-    Appsignal.stubs(:add_distribution_value)
+    Appsignal.stubs(:add_distribution_value).with { |name, *| name != 'registry_sync_interval_seconds' }
     Appsignal.expects(:add_distribution_value).with('registry_sync_interval_seconds', 600,
                                                    ecosystem: 'go', source: 'version', tier: 'regular')
     old = package.versions.create!(number: 'v1.0.0', registry_id: @registry.id)

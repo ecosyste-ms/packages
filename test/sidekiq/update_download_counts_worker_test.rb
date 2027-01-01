@@ -161,7 +161,7 @@ class UpdateDownloadCountsWorkerTest < ActiveSupport::TestCase
   test 'registry 429 pauses both sync workers without updating package status' do
     a = package('aaa')
     stub_request(:get, 'https://registry.npmjs.org/aaa').to_return(status: 429, headers: { 'Retry-After' => 2.minutes.from_now.httpdate })
-    Appsignal.stubs(:add_distribution_value)
+    Appsignal.stubs(:add_distribution_value).with { |name, *| name != 'registry_sync_duration_ms' }
     Appsignal.expects(:add_distribution_value).with('registry_sync_duration_ms', anything,
       { ecosystem: 'npm', source: 'by_name', outcome: 'rate_limited' })
     Appsignal.expects(:add_distribution_value).with('registry_sync_duration_ms', anything,

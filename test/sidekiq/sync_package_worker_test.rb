@@ -29,7 +29,7 @@ class SyncPackageWorkerTest < ActiveSupport::TestCase
 
   test 'forced npm updates still reach the registry during cooldown' do
     freeze_time
-    Appsignal.stubs(:add_distribution_value)
+    Appsignal.stubs(:add_distribution_value).with { |name, *| name != 'registry_sync_interval_seconds' }
     Appsignal.expects(:add_distribution_value).with('registry_sync_interval_seconds', 3600,
                                                    ecosystem: 'npm', source: 'by_name', tier: 'regular')
     registry = Registry.create!(name: 'npmjs.org', url: 'https://registry.npmjs.org', ecosystem: 'npm')
@@ -119,7 +119,7 @@ class SyncPackageWorkerTest < ActiveSupport::TestCase
   end
 
   test 'Cargo shares API backoff across workers and polling without blocking the sparse index' do
-    Appsignal.stubs(:add_distribution_value)
+    Appsignal.stubs(:add_distribution_value).with { |name, *| name != 'registry_sync_duration_ms' }
     Appsignal.expects(:add_distribution_value).with('registry_sync_duration_ms', anything,
                                                    { ecosystem: 'cargo', source: 'by_name', outcome: 'rate_limited' })
     Appsignal.expects(:add_distribution_value).with('registry_sync_duration_ms', anything,
