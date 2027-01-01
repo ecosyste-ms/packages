@@ -303,7 +303,7 @@ module Ecosystem
       return if rock.key?("description") && !rock["description"].is_a?(Hash)
 
       rows = dependencies(rock)
-      return unless rows && rows.size <= MAX_DEPENDENCIES
+      return unless rows
 
       rock["description"] = rock["description"].to_h.slice("summary", "detailed", "license", "homepage", "labels", "issues_url")
       return unless rock["description"].except("labels").values.all?(String)
@@ -347,6 +347,7 @@ module Ecosystem
     end
 
     def dependencies(rock)
+      total = 0
       DEPENDENCY_KINDS.flat_map do |field, kind|
         list = rock.fetch(field, [])
         if list.is_a?(Hash)
@@ -355,7 +356,7 @@ module Ecosystem
 
           list = list.values
         end
-        return unless list.is_a?(Array)
+        return unless list.is_a?(Array) && (total += list.size) <= MAX_DEPENDENCIES
 
         list.filter_map do |spec|
           match = spec.is_a?(String) && spec.match(%r{\A\s*((?:[\w.-]+/)?[a-zA-Z0-9][\w.-]*)\s*([^/]*)\z})

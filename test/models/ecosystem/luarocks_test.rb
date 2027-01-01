@@ -357,14 +357,14 @@ class LuarocksTest < ActiveSupport::TestCase
     end
   end
 
-  test "a rockspec with more than a thousand dependencies counts as unreadable" do
+  test "a rockspec with more than a thousand dependency entries counts as unreadable" do
     manifest("1-1", "2-1")
-    dependencies = "dependencies = { 'lua', #{(1..500).map { |i| "'a#{i}'" }.join(",")} } build_dependencies = { #{(1..500).map { |i| "'b#{i}'" }.join(",")} }"
+    dependencies = "dependencies = { 'lua', 'a1', #{(1..498).map { |i| "'a#{i}'" }.join(",")} } build_dependencies = { #{(1..500).map { |i| "'b#{i}'" }.join(",")} }"
     rockspec("1-1", dependencies)
-    rockspec("2-1", "#{dependencies} test_dependencies = { 'c' }")
+    rockspec("2-1", "#{dependencies} test_dependencies = { 'lua' }")
     5.times { poll }
     assert_requested :get, "#{@root}/demo-2-1.rockspec", times: 3
-    assert_equal 1_000, @registry.packages.sole.versions.active.sole.dependencies.count
+    assert_equal 998, @registry.packages.sole.versions.active.sole.dependencies.count
   end
 
   test "a rockspec whose saved JSON is over 256 kilobytes counts as unreadable" do
