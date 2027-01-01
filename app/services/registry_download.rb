@@ -1,18 +1,16 @@
-require 'faraday/net_http'
+require 'timeout'
 require 'faraday/retry'
 
 class RegistryDownload
   class Failed < StandardError; end
 
-  class Adapter < Faraday::Adapter::NetHttp
-    def save_http_response(env, response)
-      response.response_byte_limit = BoundedArchive::MAX_STREAM_BYTES
-      response.ignore_eof = false
-      super
+  class AttemptDeadline < Faraday::Middleware
+    def call(env)
+      Timeout.timeout(options.fetch(:seconds), Faraday::TimeoutError) { @app.call(env) }
     end
   end
 
-  def self.fetch(url, path, retries: 0)
+  def self.fetch(url, path, deadline: 600)
     uri = URI.parse(url)
     raise Failed, 'Expected an HTTP URL' unless uri.is_a?(URI::HTTP) && uri.host
 
@@ -21,13 +19,14 @@ class RegistryDownload
         builder.options.open_timeout = 10
         builder.options.timeout = 120
         builder.headers['Accept-Encoding'] = 'identity'
-        builder.request :retry, max: retries, interval: 1, backoff_factor: 2, max_interval: 120,
+        builder.request :retry, max: 2, interval: 1, backoff_factor: 2, max_interval: 120,
           exceptions: [Faraday::TimeoutError, Faraday::ConnectionFailed, Faraday::RetriableResponse],
           retry_statuses: [408, 429, 500, 502, 503, 504],
           retry_block: proc { file.reopen(path, 'wb') }
+        builder.use AttemptDeadline, seconds: deadline
         builder.use Faraday::FollowRedirects::Middleware, limit: 5
         builder.request :instrumentation
-        builder.adapter Adapter
+        builder.adapter StreamingNetHttp
       end
 
       response = connection.get(uri) do |request|

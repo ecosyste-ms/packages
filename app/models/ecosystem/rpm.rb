@@ -202,7 +202,7 @@ module Ecosystem
 
       Tempfile.create('rpm', dir) do |temp|
         temp.close
-        RegistryDownload.fetch("#{url}/#{href}", temp.path, retries: 2)
+        RegistryDownload.fetch("#{url}/#{href}", temp.path, deadline: 120)
         raise InvalidIndex, "Invalid primary checksum for #{url}" unless digest.file(temp.path).hexdigest == checksum
 
         File.rename(temp.path, file)

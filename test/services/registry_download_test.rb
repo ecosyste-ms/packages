@@ -23,13 +23,43 @@ class RegistryDownloadTest < ActiveSupport::TestCase
     end
   end
 
-  test 'a truncated or oversized response never enters the cache' do
+  test 'a transient failure and a short read retry with an empty cache file' do
+    serve("503 Unavailable\r\n\r\nerror", "200 OK\r\nContent-Length: 8\r\n\r\nshort", "200 OK\r\n\r\nindex") do |url|
+      assert_equal @cached, @importer.download_and_cache(url, @key)
+      assert_equal 'index', @cached.read
+    end
+  end
+
+  test 'a rejected archive is not retried' do
     stub_const(BoundedArchive, :MAX_STREAM_BYTES, 8) do
-      serve("200 OK\r\nContent-Length: 8\r\n\r\nshort", "200 OK\r\n\r\noversized") do |url|
-        2.times do
-          assert_nil @importer.download_and_cache(url, @key)
-          refute @cached.exist?
-        end
+      serve("200 OK\r\n\r\noversized", "200 OK\r\n\r\nindex") do |url|
+        assert_nil @importer.download_and_cache(url, @key)
+        refute @cached.exist?
+      end
+    end
+  end
+
+  test 'repeated short reads leave no partial cache entry' do
+    serve(*Array.new(3, "200 OK\r\nContent-Length: 8\r\n\r\nshort")) do |url|
+      assert_nil @importer.download_and_cache(url, @key)
+      refute @cached.exist?
+    end
+  end
+
+  test 'an attempt deadline interrupts a slow transfer and resets for the retry' do
+    slow = proc do |socket|
+      socket.write("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n")
+      5.times do
+        socket.write('a')
+        sleep 0.08
+      end
+    rescue Errno::EPIPE, Errno::ECONNRESET
+      nil
+    end
+    serve(slow, "200 OK\r\n\r\nindex") do |url|
+      Tempfile.create do |file|
+        RegistryDownload.fetch(url, file.path, deadline: 0.2)
+        assert_equal 'index', File.read(file.path)
       end
     end
   end
@@ -51,7 +81,7 @@ class RegistryDownloadTest < ActiveSupport::TestCase
       responses.each do |response|
         server.accept.tap do |socket|
           socket.gets("\r\n\r\n")
-          socket.write("HTTP/1.1 #{response}")
+          response.respond_to?(:call) ? response.call(socket) : socket.write("HTTP/1.1 #{response}")
         ensure
           socket.close
         end
