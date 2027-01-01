@@ -110,7 +110,63 @@ class DockerQuayTest < ActiveSupport::TestCase
       assert_equal 0, @registry.sync_missing_packages_async
       assert_raises(Ecosystem::Base::CatalogUnavailable) { @registry.sync_missing_packages_async }
     end
-    assert_equal 'same', @registry.reload.metadata['sync_missing_packages_cursor']
+    assert_equal 'same', @registry.reload.metadata.dig('sync_missing_packages_cursor', 'token')
+  end
+
+  test 'a silent restart picks up the fresh cursor without requeuing page one' do
+    @registry.save!
+    url = 'https://quay.io/api/v1/repository?public=true'
+    image = { namespace: 'org', kind: 'image', is_public: true, name: 'one' }
+    stub_request(:get, url).to_return(body: { repositories: [image], next_page: 'expired' }.to_json)
+    stub_request(:get, url + '&next_page=expired').to_return(body: { repositories: [image], next_page: 'fresh' }.to_json)
+    stub_request(:get, url + '&next_page=fresh').to_return(body: { repositories: [nil, {}, image.merge(name: 'two')] }.to_json)
+
+    assert_equal 1, @registry.sync_missing_packages_async
+    assert_no_difference -> { SyncPackageWorker.jobs.size } do
+      assert_equal 0, Registry.find(@registry.id).sync_missing_packages_async
+    end
+    assert_equal 1, Registry.find(@registry.id).sync_missing_packages_async
+    assert_equal [@registry.id, 'org/two'], SyncPackageWorker.jobs.last['args']
+    assert_nil @registry.reload.metadata['sync_missing_packages_cursor']
+  end
+
+  test 'transient errors preserve progress and an explicitly rejected cursor restarts discovery' do
+    @registry.update!(metadata: { 'sync_missing_packages_cursor' => 'expired' })
+    url = 'https://quay.io/api/v1/repository?public=true'
+    stub_request(:get, url + '&next_page=expired').to_timeout.then.to_return(
+      { status: 429 }, { body: '<html>' }, { body: '{}' }, { status: 400 }
+    )
+    stub_request(:get, url).to_return(body: { repositories: [] }.to_json)
+
+    4.times do
+      assert_raises(Ecosystem::Base::CatalogUnavailable) { @registry.sync_missing_packages_async }
+      assert_equal 'expired', @registry.reload.metadata['sync_missing_packages_cursor']
+    end
+    assert_raises(Ecosystem::Base::CatalogUnavailable) { @registry.sync_missing_packages_async }
+    assert_nil @registry.reload.metadata['sync_missing_packages_cursor']
+    assert_equal 0, @registry.sync_missing_packages_async
+  end
+
+  test 'a cursor rejected after another caller advanced cannot clear newer progress' do
+    @registry.update!(metadata: { 'sync_missing_packages_cursor' => 'expired' })
+    Registry.find(@registry.id).merge_metadata_key('sync_missing_packages_cursor', 'newer')
+    stub_request(:get, 'https://quay.io/api/v1/repository?public=true&next_page=expired').to_return(status: 410)
+    assert_raises(Ecosystem::Base::CatalogUnavailable) { @registry.sync_missing_packages_async }
+    assert_equal 'newer', @registry.reload.metadata['sync_missing_packages_cursor']
+  end
+
+  test 'discovery stops if the registry becomes read only during the request' do
+    @registry.save!
+    stub_request(:get, 'https://quay.io/api/v1/repository?public=true').to_return do
+      Registry.find(@registry.id).merge_metadata_key('lifecycle', { 'status' => 'read_only' })
+      image = { namespace: 'org', kind: 'image', is_public: true, name: 'one' }
+      { body: { repositories: [image], next_page: 'next' }.to_json }
+    end
+
+    assert_no_difference -> { SyncPackageWorker.jobs.size } do
+      assert_equal 0, @registry.sync_missing_packages_async
+    end
+    assert_nil @registry.reload.metadata['sync_missing_packages_cursor']
   end
 
   test 'failed enqueue leaves the cursor on the same page' do
