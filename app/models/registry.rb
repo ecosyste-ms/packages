@@ -1059,9 +1059,7 @@ class Registry < ApplicationRecord
   def sync_one_percent_of_packages(period: 20.minutes)
     return if deno_archive? || sync_in_batches?
 
-    budget = sync_budget(period)
-    # Reserve a third of the Hugging Face throttle for new models and recent updates.
-    budget -= budget / 3 if budget && ecosystem.casecmp?('huggingface')
+    budget = ecosystem_instance.historical_sync_budget(period)
     limit = [one_percent_of_packages_count, budget].compact.min - pending_package_syncs
     return unless limit.positive?
 

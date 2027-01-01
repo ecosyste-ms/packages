@@ -78,6 +78,10 @@ module Ecosystem
       false
     end
 
+    def historical_sync_budget(period)
+      registry.sync_budget(period)
+    end
+
     def sync_missing_packages_incrementally?
       false
     end
