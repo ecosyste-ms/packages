@@ -2,6 +2,9 @@
 
 module Ecosystem
   class Docker < Base
+    def self.scheduled_sync?
+      false
+    end
 
     def purl_params(package, version = nil)
       parts = package.name.split('/')

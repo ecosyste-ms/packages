@@ -4,6 +4,10 @@ module Ecosystem
   class Packagist < Base
     include PackagistMalware
 
+    def syncs_package_status?
+      true
+    end
+
     class RetryableError < RuntimeError; end
     class PackageNotFound < RuntimeError; end
 

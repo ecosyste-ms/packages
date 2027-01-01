@@ -180,8 +180,7 @@ class Package < ApplicationRecord
   scope :sole_maintainer, -> { where("json_array_length(issue_metadata->'maintainers') = 1") }
   scope :order_by_maintainer_count_asc, -> { order(Arel.sql("json_array_length(issue_metadata->'maintainers') ASC NULLS LAST")) }
 
-  scope :not_docker, -> { joins(:registry).where.not(registries: { ecosystem: 'docker' }) }
-  scope :frequently_synced, -> { joins(:registry).where.not(registries: { ecosystem: ['docker', 'cocoapods', 'bower', 'deno'] }) }
+  scope :frequently_synced, -> { joins(:registry).merge(Registry.frequently_synced) }
 
   scope :repository_owner, ->(owner) { where("repo_metadata->'owner_record'->>'login' = ?", owner) }
 
@@ -255,7 +254,7 @@ class Package < ApplicationRecord
     cutoff = 5.weeks.ago
     due = Package.where('packages.last_status_checked_at IS NULL OR packages.last_status_checked_at < ?', cutoff)
       .select(:id, :registry_id)
-    deprecated = due.where(status: 'deprecated', registry: Registry.where('LOWER(ecosystem) = ?', 'npm'))
+    deprecated = due.where(status: 'deprecated', registry: Registry.frequently_synced.where('LOWER(ecosystem) = ?', 'npm'))
       .where('packages.last_synced_at IS NULL OR packages.last_synced_at < ?', cutoff)
       .limit(100).to_a
     deprecated.each(&:check_status_async)
@@ -577,7 +576,7 @@ class Package < ApplicationRecord
   end
 
   def sync
-    return if registry.deno_archive?
+    return if registry.read_only?
 
     result = RegistryMetrics.sync(registry.ecosystem, 'by_id', self) do |observe|
       registry.ecosystem_instance.sync_existing_package(self, &observe)
@@ -598,11 +597,12 @@ class Package < ApplicationRecord
 
   def sync_async
     return if next_sync_at && next_sync_at > Time.current
-    return if registry&.deno_archive? || registry&.sync_in_batches?
+    return if registry&.read_only? || registry&.sync_in_batches?
     SyncPackageByIdWorker.perform_async(registry_id, id)
   end
 
   def sync_npm_change_async
+    return if registry.read_only?
     # Coalesce bursts under the same job lock as recent release polling.
     at = 1.minute.from_now
     at = [at, last_synced_at + 10.minutes].max if last_synced_at

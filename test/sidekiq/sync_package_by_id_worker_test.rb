@@ -6,14 +6,24 @@ class SyncPackageByIdWorkerTest < ActiveSupport::TestCase
     @package = @registry.packages.create!(name: 'foo', ecosystem: 'rubygems')
   end
 
-  test "queued Deno jobs finish without contacting the registry or changing status" do
-    registry = Registry.create!(name: "deno.land", url: "https://deno.land", ecosystem: "deno")
-    package = registry.packages.create!(name: "oak", ecosystem: "deno", status: "removed")
+  test "read-only registries skip pings and previously queued jobs" do
+    SyncPackageByIdWorker.expects(:perform_async).never
+    SyncPackageWorker.expects(:perform_async).never
     Registry.any_instance.expects(:sync_package).never
-    SyncPackageByIdWorker.new.perform(registry.id, package.id)
-    SyncPackageWorker.new.perform(registry.id, package.name)
-    assert_equal "removed", package.reload.status
-    assert_nil package.last_synced_at
+    Package.any_instance.expects(:check_status).never
+    { 'deno.land' => 'deno', 'Bower.io' => 'bower', 'cocoapods.org' => 'cocoapods' }.each do |host, ecosystem|
+      registry = Registry.create!(name: host, url: "https://#{host}", ecosystem: ecosystem)
+      package = registry.packages.create!(name: "example", ecosystem: ecosystem, status: "removed")
+      registry.sync_package_async("missing")
+      package.sync_async
+      SyncPackageByIdWorker.new.perform(registry.id, package.id)
+      SyncPackageWorker.new.perform(registry.id, package.name)
+      SyncPackageVersionWorker.new.perform(registry.id, package.name, '1.0')
+      CheckPackageStatusWorker.new.perform(registry.id, package.id)
+      assert_equal "removed", package.reload.status
+      assert_nil package.last_synced_at
+      assert_not_includes Registry.frequently_synced, registry
+    end
   end
 
   test "a critical refresh makes a scheduled historical fetch unnecessary" do

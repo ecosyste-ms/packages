@@ -917,6 +917,24 @@ class RegistryTest < ActiveSupport::TestCase
     Registry.reset_throttle_cache
   end
 
+  test 'scheduled refreshes skip archived releases without retiring the entire importer' do
+    archived, current = %w[24.10 24.04].map do |version|
+      Registry.create!(name: "ubuntu-#{version}", ecosystem: 'Ubuntu', version: version,
+                       url: "https://example.org/ubuntu/#{version}")
+    end
+    current.update!(metadata: { lifecycle: { support_end: '2020-01-01' } })
+    registries = [archived, current, @registry]
+    packages = registries.map { |r| r.packages.create!(name: 'example', ecosystem: r.ecosystem) }
+    @registry.update!(metadata: { lifecycle: { status: 'read_only' } })
+
+    assert_equal [current], registries.reject(&:read_only?)
+    assert_equal [current], Registry.frequently_synced.where(id: registries).to_a
+    assert_equal [packages.second], Package.frequently_synced.where(id: packages).to_a
+    archived.sync_missing_packages_async
+    archived.sync_recently_updated_packages_async
+    archived.sync_one_percent_of_packages
+  end
+
   test 'sync_one_percent_of_packages caps at sync_budget' do
     @registry.stubs(:one_percent_of_packages_count).returns(4000)
     @registry.rate_limit = 1

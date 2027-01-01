@@ -6,6 +6,9 @@ class CheckPackageStatusWorker
   sidekiq_throttle_as :registry_host
 
   def perform(registry_id, package_id)
-    Package.find_by_id(package_id).try(:check_status)
+    package = Package.find_by_id(package_id)
+    return if package.nil? || package.registry.read_only?
+
+    package.check_status
   end
 end
