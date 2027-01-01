@@ -55,12 +55,13 @@ module Ecosystem
 
     def map_package_metadata(package)
       return false unless package["name"].present?
+      homepages = Array(package["homepages"])
       {
         name: package["name"],
         description: package["summary"],
-        homepage: package.fetch("homepages", []).first,
+        homepage: homepages.first,
         licenses: [],
-        repository_url: package.fetch("homepages", []).first,
+        repository_url: find_repository_url(homepages),
         versions: package["version"],
         dependencies: package['dependencies']
       }

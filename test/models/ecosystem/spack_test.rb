@@ -137,8 +137,33 @@ class SpackTest < ActiveSupport::TestCase
     assert_equal package_metadata[:description], "3proxy - tiny free proxy server\n"
     assert_equal package_metadata[:homepage], "https://3proxy.org"
     assert_equal package_metadata[:licenses], []
-    assert_equal package_metadata[:repository_url], "https://3proxy.org"
+    assert_nil package_metadata[:repository_url]
     assert_nil package_metadata[:keywords_array]
+  end
+
+  test 'a repository homepage is also the repository URL' do
+    url = 'https://github.com/adplug/libbinio'
+    metadata = @ecosystem.map_package_metadata('name' => 'libbinio', 'homepages' => [url])
+
+    assert_equal url, metadata[:homepage]
+    assert_equal url, metadata[:repository_url]
+  end
+
+  test 'a later repository URL preserves the first homepage' do
+    metadata = @ecosystem.map_package_metadata(
+      'name' => '3proxy',
+      'homepages' => ['https://3proxy.org', 'https://github.com/z3APA3A/3proxy.git']
+    )
+
+    assert_equal 'https://3proxy.org', metadata[:homepage]
+    assert_equal 'https://github.com/z3APA3A/3proxy', metadata[:repository_url]
+  end
+
+  test 'missing homepages leave both URLs unset' do
+    metadata = @ecosystem.map_package_metadata('name' => 'example')
+
+    assert_nil metadata[:homepage]
+    assert_nil metadata[:repository_url]
   end
 
   test 'versions_metadata' do
