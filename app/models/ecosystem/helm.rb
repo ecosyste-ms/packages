@@ -94,7 +94,7 @@ module Ecosystem
     rescue CooldownActive => error
       raise DependenciesDeferred.new(error.message, retry_at: error.delay.seconds.from_now)
     rescue RateLimited => error
-      raise DependenciesUnavailable.new(error.message, retry_at: error.delay.seconds.from_now)
+      raise DependenciesRateLimited.new(error.message, retry_at: error.delay.seconds.from_now)
     rescue
       []
     end

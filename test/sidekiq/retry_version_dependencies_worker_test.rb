@@ -98,16 +98,34 @@ class RetryVersionDependenciesWorkerTest < ActiveSupport::TestCase
   end
 
   test 'PyPI respects Retry-After on wheel lookups' do
+    ignored = YAML.load_file(Rails.root.join('config/appsignal.yml')).fetch('production').fetch('ignore_errors')
     importer = Registry.new(url: 'https://pypi.org', ecosystem: 'pypi').ecosystem_instance
     url = stub_wheels(['metadata']).first
     stub_request(:get, "#{url}.metadata").to_return(status: 429, headers: { 'Retry-After' => '900' })
     2.times do
       error = assert_raises(Ecosystem::Base::DependenciesUnavailable) { importer.dependencies_metadata('some_package', '1.0', nil) }
+      assert_includes ignored, error.class.name
       assert_operator error.retry_after, :>=, 898
     end
     assert_requested :get, "#{url}.metadata", times: 1
     stub_request(:get, 'https://pypi.org/pypi/some_package/2.0/json').to_return(body: { info: { requires_dist: ['pytest'] } }.to_json)
     assert_equal 'pytest', importer.dependencies_metadata('some_package', '2.0', nil).sole[:package_name]
+  end
+
+  test 'only rate limits are ignored when PyPI pauses requests across releases' do
+    ignored = YAML.load_file(Rails.root.join('config/appsignal.yml')).fetch('production').fetch('ignore_errors')
+    [429, 503].each do |status|
+      importer = Registry.new(url: 'https://pypi.org', ecosystem: 'pypi').ecosystem_instance
+      name = "client#{status}"
+      request = stub_request(:get, "https://pypi.org/pypi/#{name}/1.0/json")
+        .to_return(status: status, headers: { 'Retry-After' => '900' })
+      %w[1.0 2.0].each do |version|
+        error = assert_raises(Ecosystem::Base::DependenciesUnavailable) { importer.dependencies_metadata(name, version, nil) }
+        assert_equal status == 429, ignored.include?(error.class.name)
+        assert_operator error.retry_after, :>=, 898
+      end
+      assert_requested request, times: 1
+    end
   end
 
   test 'PyPI ignores invalid UTF-8 and wheel metadata for another release' do
@@ -220,6 +238,9 @@ class RetryVersionDependenciesWorkerTest < ActiveSupport::TestCase
     assert_operator job['at'], :>=, 898.seconds.from_now.to_f
     worker = RetryCargoDependenciesWorker.new
     error = assert_raises(Ecosystem::Cargo::IndexUnavailable) { worker.perform(*job['args']) }
+    ignored = YAML.load_file(Rails.root.join('config/appsignal.yml')).fetch('production').fetch('ignore_errors')
+    assert_includes ignored, error.class.name
+    assert_not_includes ignored, Ecosystem::Cargo::IndexUnavailable.name
     assert_operator RetryCargoDependenciesWorker.sidekiq_retry_in_block.call(0, error), :>=, 1198
     2.times { worker.perform(*job['args']) }
     assert_equal [['regex', 'normal']] * 4, Dependency.where(version_id: package.versions.select(:id)).pluck(:package_name, :kind)

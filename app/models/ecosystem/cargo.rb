@@ -36,6 +36,7 @@ module Ecosystem
       end
     end
     class IndexUnavailable < DependenciesUnavailable; end
+    class IndexRateLimited < IndexUnavailable; end
 
     API_COOLDOWN = "packages:#{Rails.env}:crates.io:cooldown".freeze
 
@@ -221,7 +222,8 @@ module Ecosystem
       index = package_metadata[:cargo_index] ||= begin
         dependency_index(package_metadata[:name] || name)
       rescue DependenciesUnavailable => error
-        raise IndexUnavailable.new(error.message, retry_at: error.retry_after.seconds.from_now)
+        error_class = error.is_a?(DependenciesRateLimited) ? IndexRateLimited : IndexUnavailable
+        raise error_class.new(error.message, retry_at: error.retry_after.seconds.from_now)
       end
       return [] if index == :missing
 

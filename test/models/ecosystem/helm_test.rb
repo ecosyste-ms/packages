@@ -24,7 +24,10 @@ class HelmTest < ActiveSupport::TestCase
     error = assert_raises(Ecosystem::Base::RateLimited) { SyncPackageWorker.new.perform(@registry.id, @package.name, true) }
     assert_in_delta 300, error.delay, 2
     assert_nil @registry.packages.find_by!(name: @package.name).last_synced_at
-    assert_raises(Ecosystem::Base::RateLimited) { SyncPackageWorker.new.perform(@registry.id, 'other/chart', true) }
+    cooldown = assert_raises(Ecosystem::Base::RateLimited) { SyncPackageWorker.new.perform(@registry.id, 'other/chart', true) }
+    ignored = YAML.load_file(Rails.root.join('config/appsignal.yml')).fetch('production').fetch('ignore_errors')
+    assert_includes ignored, error.class.name
+    assert_includes ignored, cooldown.class.name
     assert_not_requested :get, 'https://artifacthub.io/api/v1/packages/helm/other/chart'
   ensure
     REDIS.del(Ecosystem::Helm::API_COOLDOWN)
@@ -53,6 +56,9 @@ class HelmTest < ActiveSupport::TestCase
 
     REDIS.del(Ecosystem::Helm::API_COOLDOWN)
     error = assert_raises(Ecosystem::Base::DependenciesUnavailable) { worker.perform_one }
+    ignored = YAML.load_file(Rails.root.join('config/appsignal.yml')).fetch('production').fetch('ignore_errors')
+    assert_includes ignored, error.class.name
+    assert_not_includes ignored, Ecosystem::Base::DependenciesUnavailable.name
     assert_in_delta 300, error.retry_after, 2
     assert_requested :get, url, times: 1
   ensure

@@ -5,6 +5,13 @@ production:
     - Ecosystem::Huggingface::RetryableError
     - Ecosystem::Opam::ManifestUnavailable
     - Ecosystem::Opam::PackageNotFound
+    - Ecosystem::Base::RateLimited
+    - Ecosystem::Base::DependenciesRateLimited
+    - Ecosystem::Npm::RateLimited
+    - Ecosystem::Npm::Deferred
+    - Ecosystem::Helm::CooldownActive
+    - Ecosystem::Helm::DependenciesDeferred
+    - Ecosystem::Cargo::IndexRateLimited
     - Ecosystem::Snap::RateLimited
     - Ecosystem::Cargo::RateLimited
     - Ecosystem::Deb::SalsaRateLimited

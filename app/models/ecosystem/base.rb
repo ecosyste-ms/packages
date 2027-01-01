@@ -54,6 +54,8 @@ module Ecosystem
       end
     end
 
+    class DependenciesRateLimited < DependenciesUnavailable; end
+
     attr_accessor :registry
     attr_accessor :registry_url
     attr_reader :incomplete_index, :index_date
@@ -223,17 +225,18 @@ module Ecosystem
     def dependency_body(url, accept:)
       @dependency_pauses ||= {}
       host = URI(url).host
-      retry_at = @dependency_pauses[host]
+      retry_at, error_class = @dependency_pauses[host]
       if retry_at && retry_at > Time.current
-        raise DependenciesUnavailable.new("Dependency requests paused", retry_at: retry_at)
+        raise error_class.new("Dependency requests paused", retry_at: retry_at)
       end
 
       response = request(url, headers: { "Accept" => accept })
       return nil if [400, 404, 410].include?(response.status)
       if response.status == 429 || (response.status == 503 && response.headers['Retry-After'].present?)
         retry_at = dependency_retry_time(response.headers['Retry-After'].to_s)
-        @dependency_pauses[host] = retry_at
-        raise DependenciesUnavailable.new("HTTP #{response.status} fetching #{url}", retry_at: retry_at)
+        error_class = response.status == 429 ? DependenciesRateLimited : DependenciesUnavailable
+        @dependency_pauses[host] = [retry_at, error_class]
+        raise error_class.new("HTTP #{response.status} fetching #{url}", retry_at: retry_at)
       end
       raise DependenciesUnavailable, "HTTP #{response.status} fetching #{url}" unless response.success?
 
