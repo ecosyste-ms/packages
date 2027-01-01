@@ -42,13 +42,13 @@ class DockerQuayTest < ActiveSupport::TestCase
     @registry.save!
     url = 'https://quay.io/api/v1/repository/trice/ruby'
     stub_request(:get, url + '?includeTags=false&includeStats=true').to_timeout.then.to_return(
-      { status: 503 }, { body: '<html>' }, { body: '{"name":"ruby"}' },
+      { status: 503 }, { status: 403, body: '<html>Blocked</html>' }, { body: '<html>' }, { body: '{"name":"ruby"}' },
       { body: { namespace: 'trice', name: 'ruby', state: 'NORMAL' }.to_json }
     )
     stub_request(:get, url + '/tag/?limit=100&onlyActiveTags=true&page=1')
       .to_return(body: { page: 1, tags: [{ name: 'latest' }], has_additional: false }.to_json)
 
-    4.times do
+    5.times do
       assert_raises(Ecosystem::Base::CatalogUnavailable) { SyncPackageWorker.new.perform(@registry.id, 'trice/ruby') }
       assert_empty @registry.packages.reload
     end
@@ -63,7 +63,7 @@ class DockerQuayTest < ActiveSupport::TestCase
     @registry.save!
     [401, 403, 404, 410].each do |status|
       stub_request(:get, "https://quay.io/api/v1/repository/org/image#{status}?includeTags=false&includeStats=true")
-        .to_return(status: status, body: 'unavailable')
+        .to_return(status: status, body: { status: status, type: 'https://quay.io/api/v1/error/forbidden' }.to_json)
       refute SyncPackageWorker.new.perform(@registry.id, "org/image#{status}")
     end
     assert_empty @registry.packages
@@ -79,7 +79,48 @@ class DockerQuayTest < ActiveSupport::TestCase
     assert deferred.cooldown
     assert_operator deferred.delay, :>=, 599
   ensure
-    REDIS.del(Ecosystem::Docker::Quay::METADATA_COOLDOWN)
+    REDIS.del(Ecosystem::Docker::Quay::API_COOLDOWN)
+  end
+
+  test 'status checks preserve removed images until Quay confirms they are available' do
+    @registry.save!
+    image = @registry.packages.create!(name: 'org/one', ecosystem: 'docker', status: 'removed')
+    stub_request(:get, 'https://quay.io/api/v1/repository/org/one?includeTags=false&includeStats=true')
+      .to_timeout.then.to_return({ status: 503 }, { status: 401 }, { body: '{}' },
+                                 { body: '{"namespace":"org","name":"one"}' }, { status: 404 })
+    %w[removed removed removed removed active removed].each do |status|
+      CheckPackageStatusWorker.new.perform(@registry.id, image.id)
+      assert_equal status, image.reload[:status]
+    end
+  end
+
+  test 'a tag rate limit defers status checks and discovery without losing progress' do
+    @registry.update!(metadata: { 'sync_missing_packages_cursor' => 'next' })
+    url = 'https://quay.io/api/v1/repository/org/one'
+    stub_request(:get, url + '?includeTags=false&includeStats=true').to_return(body: '{"namespace":"org","name":"one"}')
+    stub_request(:get, url + '/tag/?limit=100&onlyActiveTags=true&page=1')
+      .to_return(status: 429, headers: { 'Retry-After' => '600' })
+    error = assert_raises(Ecosystem::Base::RateLimited) { SyncPackageWorker.new.perform(@registry.id, 'org/one') }
+    assert_operator error.delay, :>=, 599
+    image = @registry.packages.create!(name: 'org/two', ecosystem: 'docker', status: 'removed')
+    deferred = assert_raises(Ecosystem::Base::RateLimited) { CheckPackageStatusWorker.new.perform(@registry.id, image.id) }
+    assert deferred.cooldown
+    assert_nil image.reload.last_status_checked_at
+    assert_equal 'removed', image.status
+    assert_raises(Ecosystem::Base::CatalogUnavailable) { @registry.sync_missing_packages_async }
+    assert_equal 'next', @registry.reload.metadata['sync_missing_packages_cursor']
+  ensure
+    REDIS.del(Ecosystem::Docker::Quay::API_COOLDOWN)
+  end
+
+  test 'a discovery rate limit defers image syncs' do
+    @registry.save!
+    stub_request(:get, 'https://quay.io/api/v1/repository?public=true').to_return(status: 429)
+    assert_raises(Ecosystem::Base::CatalogUnavailable) { @registry.sync_missing_packages_async }
+    error = assert_raises(Ecosystem::Base::RateLimited) { SyncPackageWorker.new.perform(@registry.id, 'org/one') }
+    assert error.cooldown
+  ensure
+    REDIS.del(Ecosystem::Docker::Quay::API_COOLDOWN)
   end
 
   test 'versions_metadata' do
@@ -178,11 +219,11 @@ class DockerQuayTest < ActiveSupport::TestCase
     @registry.update!(metadata: { 'sync_missing_packages_cursor' => 'expired' })
     url = 'https://quay.io/api/v1/repository?public=true'
     stub_request(:get, url + '&next_page=expired').to_timeout.then.to_return(
-      { status: 429 }, { body: '<html>' }, { body: '{}' }, { status: 400 }
+      { body: '<html>' }, { body: '{}' }, { status: 400 }
     )
     stub_request(:get, url).to_return(body: { repositories: [] }.to_json)
 
-    4.times do
+    3.times do
       assert_raises(Ecosystem::Base::CatalogUnavailable) { @registry.sync_missing_packages_async }
       assert_equal 'expired', @registry.reload.metadata['sync_missing_packages_cursor']
     end

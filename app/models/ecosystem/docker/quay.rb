@@ -4,7 +4,13 @@ module Ecosystem
   class Docker
     class Quay < Docker
       CURSOR_KEY = 'sync_missing_packages_cursor'
-      METADATA_COOLDOWN = "packages:#{Rails.env}:quay.io:cooldown".freeze
+      API_COOLDOWN = "packages:#{Rails.env}:quay.io:cooldown".freeze
+
+      def request(url, options = {})
+        return super unless url.start_with?('https://quay.io/')
+
+        with_request_cooldown(API_COOLDOWN, url) { super }
+      end
 
       def sync_missing_packages_incrementally?
         true
@@ -53,7 +59,7 @@ module Ecosystem
         raise CatalogUnavailable, "Quay listing returned HTTP #{response.status}" unless response.success?
 
         JSON.parse(response.body)
-      rescue JSON::ParserError, Faraday::Error => error
+      rescue JSON::ParserError, Faraday::Error, RateLimited => error
         raise CatalogUnavailable, "Quay listing failed (#{error.class})"
       end
 
@@ -82,12 +88,25 @@ module Ecosystem
         "https://quay.io/api/v1/repository/#{package.name}?includeTags=false"
       end
 
+      def check_status(package)
+        metadata = fetch_package_metadata(package.name)
+        return 'removed' if metadata.nil?
+        return false unless metadata
+
+        nil
+      rescue CatalogUnavailable
+        false
+      end
+
       def fetch_package_metadata_uncached(name)
         url = "https://quay.io/api/v1/repository/#{name}?includeTags=false&includeStats=true"
-        response = with_request_cooldown(METADATA_COOLDOWN, url) do
-          request(url, headers: { 'Accept' => 'application/json' })
+        response = request(url, headers: { 'Accept' => 'application/json' })
+        return nil if [404, 410].include?(response.status)
+        return false if [400, 401, 422].include?(response.status)
+        if response.status == 403
+          error = JSON.parse(response.body)
+          return false if error.is_a?(Hash) && error['status'] == 403 && error['type'].to_s.start_with?('https://quay.io/api/v1/error/')
         end
-        return nil if [400, 401, 403, 404, 410, 422].include?(response.status)
         raise CatalogUnavailable, "Quay metadata returned HTTP #{response.status}" unless response.success?
 
         json = JSON.parse(response.body)
