@@ -648,7 +648,9 @@ class Registry < ApplicationRecord
           import_version_dependencies(package, name, all_versions, package_metadata)
         rescue Ecosystem::Cargo::IndexUnavailable => error
           delay = [60, error.retry_after].max + rand(60)
-          RetryCargoDependenciesWorker.perform_in(delay, id, package.id)
+          args = [id, package.id]
+          args << package_metadata[:cargo_unlisted].to_a if package_metadata[:cargo_unlisted].present?
+          RetryCargoDependenciesWorker.perform_in(delay, *args)
         end
       end
 
