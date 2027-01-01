@@ -54,9 +54,9 @@ module Ecosystem
     end
 
     def extract_fields(page)
-      keys = page.css('dl').first.css('dt').map(&:text)
-      values = page.css('dl').first.css('dd').map(&:text)
-      Hash[keys.zip(values)] 
+      page.at_css('dl').element_children.slice_before { |node| node.name == 'dt' }.to_h do |term, *values|
+        [term.text, values.map(&:text).join(', ')]
+      end
     end
 
     def map_package_metadata(package)
@@ -65,8 +65,8 @@ module Ecosystem
       {
         name: package[:name],
         description: fields["Description"],
-        homepage: fields["Home page"],
-        repository_url: repo_fallback(fields["Home page"], ''),
+        homepage: fields["Home page"] || fields["Website"],
+        repository_url: repo_fallback(fields["Home page"], fields["Website"]),
         page: package[:page]
       }
     rescue
@@ -75,9 +75,8 @@ module Ecosystem
 
     def versions_metadata(pkg_metadata, existing_version_numbers = [])
       fields = extract_fields(pkg_metadata[:page])
-      filename = fields['Latest'].split(',')[0]
-      date = fields['Latest'].split(', ')[1]
-      version = filename.gsub("#{pkg_metadata[:name]}-",'').gsub('.tar','')
+      filename, date = fields['Latest'].split(', ', 3)
+      version = filename.delete_prefix("#{pkg_metadata[:name]}-").partition('.tar').first
       [{ number: version, published_at: date }]
     end
 
