@@ -310,7 +310,7 @@ module Ecosystem
     PACKAGING_UPSTREAM_SOURCES = %w[debian/upstream/metadata debian/copyright].freeze
 
     class UpstreamForgeUrlParser < ForgeUrlParser
-      DEFAULT_GITLAB_HOSTS = %w[https://invent.kde.org https://gitlab.gnome.org https://gitlab.freedesktop.org].freeze
+      DEFAULT_GITLAB_HOSTS = (ForgeUrlParser::DEFAULT_GITLAB_HOSTS + %w[https://invent.kde.org]).freeze
     end
 
     def homepage_upstream_repository(homepage)

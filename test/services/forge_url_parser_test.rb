@@ -3,10 +3,12 @@ require "test_helper"
 class ForgeUrlParserTest < ActiveSupport::TestCase
   test 'preserves GitLab subgroups and removes project page suffixes' do
     original = ENV['GITLAB_HOSTS']
-    ENV['GITLAB_HOSTS'] = 'https://gitlab.gnome.org,https://gitlab.freedesktop.org,https://invent.kde.org'
+    ENV.delete('GITLAB_HOSTS')
+    assert_equal 'https://gitlab.cern.ch/VecGeom/VecGeom', UrlParser.try_all('https://gitlab.cern.ch/VecGeom/VecGeom')
+    assert_equal 'https://gitlab.inria.fr/solverstack/pastix', UrlParser.try_all('https://gitlab.inria.fr/solverstack/pastix/blob/master/README.md')
     assert_equal 'https://gitlab.gnome.org/World/Phosh/gmobile', UrlParser.try_all('https://gitlab.gnome.org/World/Phosh/gmobile/-/tree/main')
     assert_equal 'https://gitlab.freedesktop.org/xorg/app/xdm', UrlParser.try_all('git@gitlab.freedesktop.org:xorg/app/xdm.git')
-    assert_equal 'https://invent.kde.org/utilities/kate', UrlParser.try_all('https://invent.kde.org/utilities/kate/-/issues')
+    assert_nil UrlParser.try_all('https://gitlab.cern.ch/-/project/981/uploads/example.tar.gz')
     assert_nil UrlParser.try_all('https://gitlab.gnome.org/World')
     assert_nil UrlParser.try_all('https://notgitlab.gnome.org/World/Phosh/gmobile')
   ensure
@@ -16,6 +18,7 @@ class ForgeUrlParserTest < ActiveSupport::TestCase
   test 'configured GitLab paths keep subgroups without changing other forges' do
     original = ENV['GITLAB_HOSTS']
     ENV['GITLAB_HOSTS'] = 'https://example.org:8443/lab'
+    assert_equal 'https://gitlab.gnome.org/GNOME/glib', UrlParser.try_all('https://gitlab.gnome.org/GNOME/glib.git')
     root = 'https://example.org:8443/lab'
     with_forge_hosts(root) do
       assert_equal "#{root}/org/team/app", UrlParser.try_all("#{root}/org/team/app.git")

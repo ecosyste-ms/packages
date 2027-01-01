@@ -28,6 +28,11 @@ class DebUpstreamRepositoryTest < ActiveSupport::TestCase
     @salsa = 'https://salsa.debian.org/ruby-team/ruby-rack/-/raw/HEAD'
   end
 
+  test 'Debian upstream metadata recognises shared GitLab hosts' do
+    url = 'https://gitlab.cern.ch/VecGeom/VecGeom'
+    assert_equal url, @ecosystem.homepage_upstream_repository(url)[:upstream_repository_url]
+  end
+
   test 'a Salsa 429 defers other packages without blocking Debian Sources' do
     stub_request(:get, %r{https://sources\.debian\.org/}).to_return(status: 404)
     salsa = stub_request(:get, "#{@salsa}/debian/upstream/metadata")
