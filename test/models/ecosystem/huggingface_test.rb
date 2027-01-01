@@ -511,12 +511,23 @@ class HuggingfaceTest < ActiveSupport::TestCase
       @registry.packages.create!(name: "owner/model-#{i}", ecosystem: "huggingface", status: "active", last_synced_at: 2.months.ago)
     end
 
-    SyncPackageByIdWorker.expects(:perform_async).with(@registry.id, anything).times(4)
-    @registry.sync_one_percent_of_packages(period: 2.seconds)
+    @registry.stubs(:pending_package_syncs).returns(0)
+    SyncPackageByIdWorker.clear
+    SyncPackageWorker.clear
+    freeze_time do
+      @registry.sync_one_percent_of_packages(period: 2.seconds)
+      jobs = SyncPackageByIdWorker.jobs
+      assert_equal [0, 0.5, 1, 1.5], jobs.map { |job| job['at'] - Time.current.to_f }
+      assert_equal ['low'], jobs.pluck('queue').uniq
+    end
 
     names = 6.times.map { |i| "owner/new-#{i}" }
-    SyncPackageWorker.expects(:perform_bulk).with(names.map { |name| [@registry.id, name] })
     @registry.sync_packages_async(names, period: 2.seconds)
+    assert_equal names.map { |name| [@registry.id, name] }, SyncPackageWorker.jobs.pluck('args')
+    assert SyncPackageWorker.jobs.all? { |job| job['queue'] == 'critical' && !job['at'] }
+  ensure
+    SyncPackageByIdWorker.clear
+    SyncPackageWorker.clear
   end
 
   test "a rate limited detail request fails the job and the model can be synced on retry" do

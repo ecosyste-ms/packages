@@ -921,7 +921,8 @@ class RegistryTest < ActiveSupport::TestCase
     @registry.stubs(:one_percent_of_packages_count).returns(4000)
     @registry.rate_limit = 1
     scope = mock
-    scope.expects(:limit).with(1200).returns([])
+    @registry.stubs(:pending_package_syncs).returns(0)
+    scope.expects(:limit).with(1200).returns(stub(pluck: []))
     @registry.packages.stubs(:active).returns(stub(outdated: stub(order: scope)))
     @registry.sync_one_percent_of_packages(period: 20.minutes)
   end
@@ -929,9 +930,31 @@ class RegistryTest < ActiveSupport::TestCase
   test 'sync_one_percent_of_packages uses one_percent when unthrottled' do
     @registry.stubs(:one_percent_of_packages_count).returns(300)
     scope = mock
-    scope.expects(:limit).with(300).returns([])
+    @registry.stubs(:pending_package_syncs).returns(0)
+    scope.expects(:limit).with(300).returns(stub(pluck: []))
     @registry.packages.stubs(:active).returns(stub(outdated: stub(order: scope)))
     @registry.sync_one_percent_of_packages
+  end
+
+  test 'historical refresh counts waiting syncs for this registry and stops at capacity' do
+    @registry.rate_limit = 1
+    queued = stub(jid: 'recent', klass: 'SyncPackageWorker', args: [@registry.id, 'new-gem'])
+    other = stub(klass: 'SyncPackageByIdWorker', args: [@registry.id + 1, 2])
+    waiting = stub(jid: 'waiting', klass: 'SyncPackageByIdWorker', args: [@registry.id, 3])
+    scheduled = stub(jid: 'scheduled', klass: 'SyncPackageByIdWorker', args: [@registry.id, 4], queue: 'low')
+    Sidekiq::Queue.stubs(:new).with('critical').returns([queued, other])
+    Sidekiq::Queue.stubs(:new).with('low').returns([waiting])
+    Sidekiq::ScheduledSet.stubs(:new).returns(stub(scan: [scheduled, scheduled]))
+    3.times do |i|
+      @registry.packages.create!(name: "gem-#{i}", ecosystem: 'rubygems', status: 'active', last_synced_at: 2.months.ago)
+    end
+    SyncPackageByIdWorker.clear
+    @registry.sync_one_percent_of_packages(period: 3.seconds)
+    assert_empty SyncPackageByIdWorker.jobs
+    @registry.sync_one_percent_of_packages(period: 4.seconds)
+    assert_equal 1, SyncPackageByIdWorker.jobs.size
+  ensure
+    SyncPackageByIdWorker.clear
   end
 
   test 'sync_worst_one_percent skips when critical queue is backed up' do

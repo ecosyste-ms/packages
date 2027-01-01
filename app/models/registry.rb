@@ -1057,15 +1057,38 @@ class Registry < ApplicationRecord
   end
 
   def sync_one_percent_of_packages(period: 20.minutes)
+    return if deno_archive? || sync_in_batches?
+
     budget = sync_budget(period)
     # Reserve a third of the Hugging Face throttle for new models and recent updates.
     budget -= budget / 3 if budget && ecosystem.casecmp?('huggingface')
-    limit = [one_percent_of_packages_count, budget].compact.min
-    packages.active.outdated.order('RANDOM()').limit(limit).each(&:sync_async)
+    limit = [one_percent_of_packages_count, budget].compact.min - pending_package_syncs
+    return unless limit.positive?
+
+    ids = packages.active.outdated.order('RANDOM()').limit(limit).pluck(:id)
+    return if ids.empty?
+
+    start = Time.current.to_f
+    times = ids.each_index.map { |i| start + i * period.to_f / ids.size }
+    SyncPackageByIdWorker.set(queue: 'low').perform_bulk(ids.map { |package_id| [id, package_id] }, at: times)
+  end
+
+  def pending_package_syncs
+    # Redis scans can return the same job more than once.
+    pending = Set.new
+    %w[critical low].each do |queue|
+      Sidekiq::Queue.new(queue).each do |job|
+        pending << job.jid if %w[SyncPackageByIdWorker SyncPackageWorker].include?(job.klass) && job.args.first == id
+      end
+    end
+    Sidekiq::ScheduledSet.new.scan('SyncPackageByIdWorker').each do |job|
+      pending << job.jid if job.klass == 'SyncPackageByIdWorker' && job.args.first == id && job.queue == 'low'
+    end
+    pending.size
   end
 
   def self.sync_worst_one_percent
-    return if Sidekiq::Queue.new('critical').size > 10_000
+    return if %w[critical low].any? { |queue| Sidekiq::Queue.new(queue).size > 10_000 }
     Registry.frequently_synced.sort_by(&:outdated_percentage).last.sync_one_percent_of_packages
   end
 
