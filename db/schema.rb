@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2027_01_01_180000) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_01_190000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "pg_stat_statements"
@@ -47,6 +47,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_180000) do
     t.integer "version_id"
     t.index ["ecosystem", "package_name"], name: "index_dependencies_on_ecosystem_and_package_name"
     t.index ["package_id"], name: "index_dependencies_on_package_id"
+    t.index ["package_name"], name: "index_dependencies_on_unlinked_swiftpm_package_name", where: "(((ecosystem)::text = 'swiftpm'::text) AND (package_id IS NULL))"
     t.index ["version_id"], name: "index_dependencies_on_version_id"
   end
 

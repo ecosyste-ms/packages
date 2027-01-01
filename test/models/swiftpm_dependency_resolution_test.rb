@@ -24,6 +24,15 @@ class SwiftpmDependencyResolutionTest < ActiveSupport::TestCase
     assert_equal 1, @target.reload.dependent_packages_count
   end
 
+  test 'package linking can use the unlinked swiftpm index' do
+    sql = @target.unlinked_dependencies_named([@dependency.package_name]).to_sql
+    plan = Dependency.transaction do
+      Dependency.connection.execute('SET LOCAL enable_seqscan = off')
+      Dependency.connection.select_values("EXPLAIN #{sql}").join("\n")
+    end
+    assert_includes plan, 'index_dependencies_on_unlinked_swiftpm_package_name'
+  end
+
   test 'case insensitive lookups stay within the owning registry' do
     other = Registry.create!(name: 'Other Swift', url: 'https://swift.example.org', ecosystem: 'swiftpm')
     external = other.packages.create!(name: @dependency.package_name, ecosystem: 'swiftpm')
