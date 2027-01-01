@@ -371,6 +371,9 @@ module Ecosystem
       repo_url = UrlParser.try_all(repo) rescue ""
       homepage_url = UrlParser.try_all(homepage) rescue ""
       if repo_url.present?
+        # Package lookups match the stored URL including its trailing slash.
+        return repo if repo == "#{repo_url}/" && ForgeUrlParser::DEFAULT_GITLAB_HOSTS.any? { |host| repo.start_with?("#{host}/") }
+
         repo_url
       elsif homepage_url.present?
         homepage_url

@@ -11,7 +11,12 @@ class ForgeUrlParser < UrlParser
   end
 
   DEFAULT_HOSTS = %w[https://codeberg.org https://gitea.com].freeze
-  DEFAULT_GITLAB_HOSTS = [].freeze
+  DEFAULT_GITLAB_HOSTS = %w[
+    https://gitlab.cern.ch
+    https://gitlab.freedesktop.org
+    https://gitlab.gnome.org
+    https://gitlab.inria.fr
+  ].freeze
   GITLAB_SITE_ROUTES = %w[groups explore api users help dashboard snippets -].freeze
   GITLAB_PROJECT_ROUTES = %w[tree blob raw commits commit issues merge_requests wikis tags releases uploads pipelines archive].freeze
   COMMON_SUBDOMAINS = %w[www ssh raw git wiki].freeze
