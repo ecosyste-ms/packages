@@ -26,6 +26,20 @@ class SyncPackageByIdWorkerTest < ActiveSupport::TestCase
     end
   end
 
+  test "retiring a registry stops version and maintainer jobs queued before retirement" do
+    @registry.update!(metadata: { lifecycle: { status: 'read_only' } })
+    @package.reload
+    UpdateVersionsWorker.expects(:perform_async).never
+    SyncMaintainersWorker.expects(:perform_async).never
+    Package.any_instance.expects(:update_versions).never
+    Package.any_instance.expects(:sync_maintainers).never
+
+    @package.update_versions_async
+    @package.sync_maintainers_async
+    UpdateVersionsWorker.new.perform(@package.id)
+    SyncMaintainersWorker.new.perform(@package.id)
+  end
+
   test "a critical refresh makes a scheduled historical fetch unnecessary" do
     @package.update!(status: "active", last_synced_at: 2.months.ago)
     @registry.stubs(:pending_package_syncs).returns(0)

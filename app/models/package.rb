@@ -668,6 +668,8 @@ class Package < ApplicationRecord
   end
 
   def update_versions_async
+    return if registry.read_only?
+
     UpdateVersionsWorker.perform_async(id)
   end
 
@@ -1229,6 +1231,8 @@ class Package < ApplicationRecord
   end
 
   def sync_maintainers_async
+    return if registry.read_only?
+
     SyncMaintainersWorker.perform_async(id) if registry.maintainers_supported?
   end
 

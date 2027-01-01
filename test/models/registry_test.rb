@@ -917,6 +917,18 @@ class RegistryTest < ActiveSupport::TestCase
     Registry.reset_throttle_cache
   end
 
+  test 'scheduling still respects stored lifecycle status when configuration cannot be loaded' do
+    broken = Registry.create!(name: 'closed.example', url: 'https://closed.example', ecosystem: 'rubygems',
+                              metadata: { lifecycle: { status: 'read_only' } })
+    YAML.stubs(:safe_load_file).raises(Psych::SyntaxError.new('config', 1, 1, 0, 'invalid', ''))
+    RegistryLifecycle.stubs(:read_only_names).returns(RegistryLifecycle.load_mapping('read_only_registries').keys)
+    RegistryLifecycle.stubs(:archived_releases).returns(RegistryLifecycle.load_mapping('distro_releases'))
+    Ecosystem::Docker.stubs(:scheduled_sync?).returns(true)
+
+    assert_predicate broken, :read_only?
+    assert_equal [@registry], Registry.frequently_synced.where(id: [broken, @registry]).to_a
+  end
+
   test 'scheduled refreshes skip archived releases without retiring the entire importer' do
     archived, current = %w[24.10 24.04].map do |version|
       Registry.create!(name: "ubuntu-#{version}", ecosystem: 'Ubuntu', version: version,
