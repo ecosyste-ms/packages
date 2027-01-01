@@ -257,7 +257,7 @@ class DebSuitesTest < ActiveSupport::TestCase
     cache_dir = Rails.root.join('tmp', 'cache', 'ecosystems')
     keys = ['debian-buster-updates-main', 'debian-buster%2Fupdates-main']
     keys.each { |key| FileUtils.rm_f(cache_dir.join(key)) }
-    ecosystem.stubs(:system).with('wget', '-q', '-P', anything, anything) do |_wget, _q, _p, dir, url|
+    ecosystem.stubs(:system).with('wget', '-q', '-P', anything, anything, anything) do |_wget, _q, _p, dir, url|
       next false unless url.end_with?('.gz')
       Zlib::GzipWriter.open(File.join(dir, 'Sources.gz')) { |gz| gz.write(sources_entry(url.include?('debian-security') ? '1.1.1n-0+deb10u6' : '1.1.1n-0+deb10u3')) }
       true

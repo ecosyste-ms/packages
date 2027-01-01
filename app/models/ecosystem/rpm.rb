@@ -181,10 +181,10 @@ module Ecosystem
       @index_date = [@index_date, Time.at(timestamp).utc.to_date].compact.max if timestamp.positive?
       file = primary_file(repository, href, checksum, digest)
       if href.end_with?('.gz')
-        Zlib::GzipReader.open(file) { |io| parse_index(io, &block) }
+        Zlib::GzipReader.open(file) { |io| parse_index(BoundedArchive.new(io), &block) }
       else
-        command = href.end_with?('.xz') ? 'xz' : 'zstd'
-        IO.popen([command, '-dc', file.to_s]) { |io| parse_index(io, &block) }
+        command = href.end_with?('.xz') ? ['xz', '--memlimit-decompress=256MiB'] : ['zstd']
+        IO.popen([*command, '-dc', file.to_s]) { |io| parse_index(BoundedArchive.new(io), &block) }
         raise InvalidIndex, "Decompression failed for #{url}" unless $?.success?
       end
     end
@@ -202,7 +202,7 @@ module Ecosystem
 
       Tempfile.create('rpm', dir) do |temp|
         temp.close
-        system('curl', '-fsSL', '--max-time', '120', '--retry', '2', '-o', temp.path, "#{url}/#{href}", exception: true)
+        system('curl', '-fsSL', '--max-time', '120', '--retry', '2', '-o', temp.path, "#{url}/#{href}", rlimit_fsize: BoundedArchive::MAX_STREAM_BYTES, exception: true)
         raise InvalidIndex, "Invalid primary checksum for #{url}" unless digest.file(temp.path).hexdigest == checksum
 
         File.rename(temp.path, file)

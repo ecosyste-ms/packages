@@ -93,8 +93,12 @@ module Ecosystem
         return md5_cache_root if dest.join("metadata", "md5-cache").directory? && dest.mtime >= File.mtime(cached_xz)
 
         Dir.mktmpdir("gentoo-", dest.dirname) do |work|
-          ok = system("bsdtar", "-xJf", cached_xz.to_s, "-C", work,
-                      "--include", "portage/metadata/md5-cache", "--include", "portage/*/*/metadata.xml")
+          tar = File.join(work, 'portage.tar')
+          ok = system('xz', '--memlimit-decompress=256MiB', '-dc', cached_xz.to_s,
+                      out: tar, rlimit_fsize: BoundedArchive::MAX_STREAM_BYTES)
+          ok &&= system("bsdtar", "-xf", tar, "-C", work,
+                      "--include", "portage/metadata/md5-cache", "--include", "portage/*/*/metadata.xml",
+                      rlimit_fsize: BoundedArchive::MAX_BUFFERED_BYTES, rlimit_cpu: 120)
           extracted = Pathname.new(work).join("portage")
           unless ok && extracted.join("metadata", "md5-cache").directory?
             Rails.logger.error("Gentoo #{registry.name}: failed to extract package metadata from portage snapshot")

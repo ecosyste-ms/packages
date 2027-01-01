@@ -142,7 +142,7 @@ module Ecosystem
       @download_stats ||= begin
         url = "https://julialang-logs.s3.amazonaws.com/public_outputs/current/package_requests_by_date.csv.gz"
         response = Faraday.get(url)
-        csv_data = Zlib::GzipReader.new(StringIO.new(response.body)).read
+        csv_data = BoundedArchive.gunzip(response.body)
         stats = {}
         CSV.parse(csv_data, headers: true) do |row|
           uid = row['package_uuid']
@@ -150,6 +150,9 @@ module Ecosystem
           stats[uid] += row['request_count'].to_i
         end
         stats
+      rescue RemoteResponseLimit::Exceeded, Faraday::ConnectionFailed => e
+        Rails.logger.warn "Julia download statistics unavailable: #{e.message}"
+        {}
       rescue
         {}
       end

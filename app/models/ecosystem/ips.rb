@@ -49,7 +49,7 @@ module Ecosystem
     end
 
     def check_status(package)
-      return "removed" if fetch_package_metadata(package.name).blank?
+      status_from_index(package)
     end
 
     def publisher
@@ -64,7 +64,7 @@ module Ecosystem
       cache_key = "ips-#{@registry.name}-#{part.gsub('.', '-')}"
       cached_file = download_and_cache(catalog_url(part), cache_key)
       return {} if cached_file.nil?
-      Oj.load(File.read(cached_file)) || {}
+      Oj.load(BoundedArchive.read_all(File.open(cached_file, "rb"))) || {}
     end
 
     def base_catalog
@@ -80,7 +80,7 @@ module Ecosystem
     end
 
     def base_packages
-      @base_packages ||= base_catalog.dig(publisher) || {}
+      @base_packages ||= (base_catalog.dig(publisher) || {}).tap { |entries| @incomplete_index = true if entries.empty? }
     end
 
     def summary_packages

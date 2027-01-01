@@ -155,6 +155,7 @@ class RegistryRankingPublisher
     Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: 5, read_timeout: 300) do |http|
       http.request(request) do |response|
         response.value
+        response.response_byte_limit = BoundedArchive::MAX_STREAM_BYTES
         response.read_body do |chunk|
           output.write(chunk)
           refresh_lock_if_due

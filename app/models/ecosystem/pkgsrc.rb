@@ -92,7 +92,7 @@ module Ecosystem
     end
 
     def check_status(package)
-      return "removed" if fetch_package_metadata(package.name).blank?
+      status_from_index(package)
     end
 
     def build_index
@@ -102,6 +102,7 @@ module Ecosystem
 
       unless path.present? && File.exist?(path.to_s)
         Rails.logger.warn("Pkgsrc #{registry.name}: missing #{pkg_summary_url}")
+        @incomplete_index = true
         @records_by_pkgpath = {}
         return @records_by_pkgpath
       end
@@ -109,7 +110,11 @@ module Ecosystem
       open_summary_lines(path.to_s) { |reader| parse_summary_stream(reader) }
 
       @records_by_pkgpath
+    rescue RemoteResponseLimit::Exceeded
+      @records_by_pkgpath = nil
+      raise
     rescue StandardError => e
+      @incomplete_index = true
       Rails.logger.error("Pkgsrc #{registry.name}: failed to load pkg_summary (#{pkg_summary_url}): #{e.message}")
       (@records_by_pkgpath = {})
     end
@@ -225,7 +230,7 @@ module Ecosystem
     def parse_summary_stream(io)
       buf = Hash.new { |h, k| h[k] = [] }
 
-      io.each_line do |line|
+      BoundedArchive.each_line(io) do |line|
         line_enc = sanitize_line_encoding(line.to_s.chomp("\n"))
 
         if line_enc.strip.empty?

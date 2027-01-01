@@ -85,7 +85,7 @@ module Ecosystem
         response = request(ARCHIVE_INDEX_URL)
         raise "Opam archive index unavailable (HTTP #{response.status})" unless response.success?
         index = {}
-        Gem::Package::TarReader.new(Zlib::GzipReader.new(StringIO.new(response.body))).each do |entry|
+        BoundedArchive.each_tar_entry(response.body) do |entry|
           match = entry.full_name.match(%r{/packages/([^/]+)/\1\.([^/]+)/opam\z})
           next unless entry.file? && match
           (index[match[1]] ||= []) << match[2]

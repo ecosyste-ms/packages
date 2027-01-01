@@ -95,6 +95,7 @@ class DependentRepoCountPublisher
       http.options.open_timeout = 5
       http.options.timeout = 180
       http.response :raise_error
+      http.adapter StreamingNetHttp
     end
   end
 
