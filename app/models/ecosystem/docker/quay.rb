@@ -4,6 +4,7 @@ module Ecosystem
   class Docker
     class Quay < Docker
       CURSOR_KEY = 'sync_missing_packages_cursor'
+      METADATA_COOLDOWN = "packages:#{Rails.env}:quay.io:cooldown".freeze
 
       def sync_missing_packages_incrementally?
         true
@@ -82,11 +83,20 @@ module Ecosystem
       end
 
       def fetch_package_metadata_uncached(name)
-        json = get_json("https://quay.io/api/v1/repository/#{name}?includeTags=false&includeStats=true")
-        return nil unless json && json['name']
+        url = "https://quay.io/api/v1/repository/#{name}?includeTags=false&includeStats=true"
+        response = with_request_cooldown(METADATA_COOLDOWN, url) do
+          request(url, headers: { 'Accept' => 'application/json' })
+        end
+        return nil if [400, 401, 403, 404, 410, 422].include?(response.status)
+        raise CatalogUnavailable, "Quay metadata returned HTTP #{response.status}" unless response.success?
+
+        json = JSON.parse(response.body)
+        unless json.is_a?(Hash) && %w[namespace name].all? { |key| json[key].is_a?(String) && json[key].present? }
+          raise CatalogUnavailable, 'Invalid Quay repository metadata'
+        end
         json
-      rescue
-        nil
+      rescue JSON::ParserError, Faraday::Error => error
+        raise CatalogUnavailable, "Quay metadata failed (#{error.class})"
       end
 
       def map_package_metadata(package)
