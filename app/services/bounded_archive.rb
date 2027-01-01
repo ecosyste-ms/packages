@@ -3,10 +3,10 @@ class BoundedArchive
   MAX_STREAM_BYTES = 4.gigabytes
   MAX_LINE_BYTES = 8.megabytes
 
-  def self.read_all(io)
+  def self.read_all(io, limit: MAX_BUFFERED_BYTES)
     result = ''.b
     while (chunk = io.read(64.kilobytes)) && !chunk.empty?
-      raise RemoteResponseLimit::Exceeded, 'Decoded file too large' if result.bytesize + chunk.bytesize > MAX_BUFFERED_BYTES
+      raise RemoteResponseLimit::Exceeded, 'Decoded file too large' if result.bytesize + chunk.bytesize > limit
 
       result << chunk
     end

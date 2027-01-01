@@ -150,6 +150,9 @@ module Ecosystem
           stats[uid] += row['request_count'].to_i
         end
         stats
+      rescue RemoteResponseLimit::Exceeded, Faraday::ConnectionFailed => e
+        Rails.logger.warn "Julia download statistics unavailable: #{e.message}"
+        {}
       rescue
         {}
       end

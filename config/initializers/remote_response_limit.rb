@@ -1,7 +1,7 @@
 require 'net/http'
 
 module RemoteResponseLimit
-  class Exceeded < StandardError; end
+  class Exceeded < Faraday::Error; end
 
   MAX_BYTES = 256.megabytes
 

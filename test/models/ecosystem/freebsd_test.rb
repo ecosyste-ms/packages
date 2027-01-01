@@ -206,6 +206,24 @@ class FreebsdTest < ActiveSupport::TestCase
     assert Purl.parse(purl_str), "invalid purl #{purl_str}"
   end
 
+  test 'an oversized index cannot cache a false removal' do
+    package = Package.new(name: 'present')
+    Tempfile.create do |file|
+      file.puts({ name: 'present', version: '1' }.to_json)
+      file.flush
+      @ecosystem.stubs(:packagesite_yaml_path).returns(file.path)
+      stub_const(BoundedArchive, :MAX_LINE_BYTES, 8) do
+        assert_raises(RemoteResponseLimit::Exceeded) { @ecosystem.check_status(package) }
+      end
+      assert_nil @ecosystem.check_status(package)
+    end
+  end
+
+  test 'an unavailable index cannot confirm removal' do
+    @ecosystem.stubs(:packagesite_yaml_path).returns(nil)
+    assert_equal false, @ecosystem.check_status(Package.new(name: 'present'))
+  end
+
   test 'check_status removed when unknown package' do
     fb = Ecosystem::Freebsd.new(@registry)
     fb.stubs(:packagesite_yaml_path).returns(@yaml_fixture.to_s)

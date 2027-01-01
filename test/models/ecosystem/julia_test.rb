@@ -13,6 +13,15 @@ class JuliaTest < ActiveSupport::TestCase
       .to_return({ status: 200, body: file_fixture('julia/Registry.toml') }.merge(response))
   end
 
+  test 'oversized download statistics log the failure' do
+    stub_request(:get, 'https://julialang-logs.s3.amazonaws.com/public_outputs/current/package_requests_by_date.csv.gz')
+      .to_return(body: Zlib.gzip("package_uuid,request_count\nexample,1\n"))
+    Rails.logger.expects(:warn).with(regexp_matches(/Julia download statistics unavailable: Decoded file too large/))
+    stub_const(BoundedArchive, :MAX_BUFFERED_BYTES, 8) do
+      assert_nil @ecosystem.fetch_downloads('example')
+    end
+  end
+
   test 'registry_url' do
     registry_url = @ecosystem.registry_url(@package)
     assert_equal registry_url, "https://juliahub.com/ui/Packages/General/Inequality/"

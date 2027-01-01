@@ -14,9 +14,17 @@ class BoundedArchiveTest < ActiveSupport::TestCase
     registry = Registry.new(url: 'https://channels.nixos.org/nixos-unstable', version: 'unstable', ecosystem: 'nixpkgs')
     importer = Ecosystem::Nixpkgs.new(registry)
     stub_request(:get, importer.packages_url).to_return(body: Brotli.deflate('x' * 131072))
-    stub_const(BoundedArchive, :MAX_BUFFERED_BYTES, 65536) do
+    stub_const(Ecosystem::Nixpkgs, :MAX_INDEX_BYTES, 65536) do
       assert_raises(RemoteResponseLimit::Exceeded) { importer.download_and_cache_packages(ttl: 0.seconds) }
     end
+  end
+
+  test 'short lines count toward the total stream limit' do
+    lines = []
+    assert_raises(RemoteResponseLimit::Exceeded) do
+      BoundedArchive.each_line(StringIO.new("a\nb\nc\n"), limit: 4) { |line| lines << line }
+    end
+    assert_equal ["a\n", "b\n"], lines
   end
 
   test 'the gzip limit includes earlier chunks and permits exact fits' do

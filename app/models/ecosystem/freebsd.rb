@@ -62,7 +62,9 @@ module Ecosystem
     end
 
     def check_status(package)
-      return 'removed' if fetch_package_metadata(package.name).blank?
+      metadata = fetch_package_metadata(package.name)
+      return false if @incomplete_index && metadata.blank?
+      return 'removed' if metadata.blank?
     end
 
     def packagesite_pkg_url
@@ -109,6 +111,7 @@ module Ecosystem
 
       unless yaml_path.present? && File.exist?(yaml_path)
         Rails.logger.warn("FreeBSD #{registry.name}: no packagesite data at #{yaml_path.inspect}")
+        @incomplete_index = true
         @packages_by_name = idx
         return
       end
@@ -134,7 +137,10 @@ module Ecosystem
       end
 
       @packages_by_name = idx
+    rescue RemoteResponseLimit::Exceeded
+      raise
     rescue StandardError => e
+      @incomplete_index = true
       Rails.logger.error("FreeBSD packagesite load error: #{e.message}")
       @packages_by_name = {}
     end

@@ -2,6 +2,8 @@
 
 module Ecosystem
   class Nixpkgs < Base
+    MAX_INDEX_BYTES = 512.megabytes
+
     def self.purl_type
       'nix'
     end
@@ -90,7 +92,7 @@ module Ecosystem
       raise "Failed to download packages.json.br from #{packages_url}: #{response.status}" unless response.success?
 
       begin
-        decompressed = BoundedArchive.read_all(Brotli::Reader.new(StringIO.new(response.body)))
+        decompressed = BoundedArchive.read_all(Brotli::Reader.new(StringIO.new(response.body)), limit: MAX_INDEX_BYTES)
       rescue Brotli::Error => e
         raise "Failed to decompress packages.json.br from #{packages_url}: #{e.message}"
       end
