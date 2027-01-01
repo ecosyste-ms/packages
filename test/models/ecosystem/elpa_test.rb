@@ -131,8 +131,48 @@ class ElpaTest < ActiveSupport::TestCase
     registry = Registry.new(name: 'elpa.gnu.org', url: 'https://elpa.gnu.org/packages', ecosystem: 'elpa')
     ecosystem = Ecosystem::Elpa.new(registry)
     stub_request(:get, 'https://elpa.gnu.org/packages/avy.html').to_return(body: file_fixture('elpa/avy.html'))
+    stub_request(:get, 'https://elpa.gnu.org/packages/archive-contents')
+      .to_return(body: "(1\n (avy . [(0 5 0) nil \"Jump\" tar nil]))")
 
     assert_empty ecosystem.versions_metadata(ecosystem.package_metadata('avy'))
+  end
+
+  test 'single files skip legacy rows and reject conflicting version headers' do
+    base = 'https://elpa.gnu.org/packages'
+    ecosystem = Ecosystem::Elpa.new(Registry.new(url: base, ecosystem: 'elpa'))
+    stub_request(:get, "#{base}/archive-contents")
+      .to_return(body: "(1\n (diffview . [(1 0) nil \"View diffs\" single nil]))")
+    metadata = { name: 'diffview', page: Nokogiri::HTML('<dl><dt>Latest</dt><dd>diffview.tar</dd></dl>') }
+    assert_empty ecosystem.versions_metadata(metadata, ['1.0.el'])
+    stub_request(:get, "#{base}/diffview-1.0.el")
+      .to_return(headers: { 'Last-Modified' => 'Thu, 04 Aug 2016 09:03:40 GMT' }, body: ';; Version: 0.9')
+    assert_empty ecosystem.versions_metadata(metadata)
+  end
+
+  test 'sync imports a single file using its archive version and file date' do
+    base = 'https://elpa.gnu.org/packages'
+    registry = Registry.create!(name: 'elpa.gnu.org', url: base, ecosystem: 'elpa')
+    stub_request(:get, "#{base}/diffview.html").to_return(body: <<~HTML)
+      <dl><dt>Latest</dt>
+      <dd>diffview.tar (.sig), 2026-Sep-20, ??KiB</dd></dl>
+    HTML
+    stub_request(:get, "#{base}/archive-contents").to_return(body: <<~INDEX)
+      (1
+       (diffview
+        . [(1 0) nil "View diffs" single
+           ((:keywords "diff"))]))
+    INDEX
+    file = stub_request(:get, "#{base}/diffview-1.0.el")
+      .to_return(headers: { 'Last-Modified' => 'Thu, 04 Aug 2016 09:03:40 GMT' }, body: ';; Version: 1.0')
+
+    package = registry.sync_package('diffview')
+    version = package.reload.versions.sole
+    assert_equal '1.0', version.number
+    assert_equal Time.utc(2016, 8, 4, 9, 3, 40), version.published_at
+    assert_equal "#{base}/diffview-1.0.el", version.download_url
+    assert_equal version.download_url, package.download_url
+    registry.sync_package('diffview', force: true)
+    assert_requested file, times: 1
   end
 
   test 'NonGNU ELPA reads both maintainers and the website that follows them' do
