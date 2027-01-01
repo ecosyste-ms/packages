@@ -3,8 +3,8 @@ class SyncCondaPackagesWorker
   sidekiq_options queue: :critical
 
   def perform(registry_id, names, digest)
-    registry = Registry.find_by(id: registry_id, ecosystem: 'conda')
-    return unless registry
+    registry = Registry.find_for_sync(registry_id)
+    return unless registry&.ecosystem == 'conda'
 
     registry.ecosystem_instance.index.prepare_changes(names, digest)
     failures = {}

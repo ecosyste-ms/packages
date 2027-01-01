@@ -8,8 +8,8 @@ class SyncPackageVersionWorker
   sidekiq_throttle_as :registry_host
 
   def perform(registry_id, name, version)
-    registry = Registry.find_by_id(registry_id)
-    return if registry.nil? || registry.read_only?
+    registry = Registry.find_for_sync(registry_id)
+    return unless registry
 
     package = registry.packages.find_by(name: name)
     return if package&.versions&.exists?(number: version)

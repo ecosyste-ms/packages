@@ -6,7 +6,7 @@ class SyncPackagistChangeWorker
   sidekiq_throttle_as :registry_host
 
   def perform(registry_id, action)
-    registry = Registry.find_by_id(registry_id)
+    registry = Registry.find_for_sync(registry_id)
     return unless registry&.ecosystem_instance.is_a?(Ecosystem::Packagist)
 
     registry.ecosystem_instance.sync_metadata_change(action)
