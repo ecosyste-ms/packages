@@ -524,39 +524,25 @@ module Ecosystem
         return cached_file
       end
 
-      Dir.mktmpdir do |dir|
-        success = system('wget', '-q', '-P', dir, url, rlimit_fsize: BoundedArchive::MAX_STREAM_BYTES)
-        downloaded = Dir.glob("#{dir}/*").first
+      Dir.mktmpdir('index', cache_dir) do |dir|
+        downloaded = File.join(dir, 'download')
+        RegistryDownload.fetch(url, downloaded)
 
-        unless success && downloaded && File.exist?(downloaded)
-          Rails.logger.error "Failed to download from #{url}, deleting stale cache if present"
-          File.delete(cached_file) if cached_file.exist?
-          return nil
-        end
-
-        if downloaded.end_with?('.tar.gz')
+        if URI.parse(url).path.end_with?('.tar.gz')
           extracted = File.join(dir, 'APKINDEX')
           extracted_ok = system('tar', '-xOzf', downloaded, 'APKINDEX', out: extracted,
                                 rlimit_fsize: BoundedArchive::MAX_BUFFERED_BYTES, rlimit_cpu: 120)
+          raise RegistryDownload::Failed, 'Missing APKINDEX' unless extracted_ok && File.size?(extracted)
 
-          unless extracted_ok && File.size?(extracted)
-            Rails.logger.error "Failed to extract #{downloaded}, deleting stale cache if present"
-            File.delete(cached_file) if cached_file.exist?
-            return nil
-          end
-
-          FileUtils.cp(extracted, cached_file)
-        else
-          FileUtils.cp(downloaded, cached_file)
+          downloaded = extracted
         end
-      end
 
-      unless cached_file.exist?
-        Rails.logger.error "Failed to create cache file #{cached_file} from #{url}"
-        return nil
+        File.rename(downloaded, cached_file)
       end
-
       cached_file
+    rescue Faraday::Error, RegistryDownload::Failed, RemoteResponseLimit::Exceeded, URI::InvalidURIError => e
+      Rails.logger.error "Failed to download #{url}: #{e.message}"
+      nil
     end
 
     MAX_TARBALL_ENTRY_SIZE = 1.megabyte

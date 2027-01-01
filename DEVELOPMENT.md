@@ -12,7 +12,6 @@ The project uses ruby on rails which have a number of system dependencies you'll
 - [postgresql 14](https://www.postgresql.org/download/)
 - [redis 6+](https://redis.io/download/)
 - [node.js 16+](https://nodejs.org/en/download/)
-- [wget](https://www.gnu.org/software/wget/)
 - [maven](https://maven.apache.org/download.cgi) (`brew install maven` on macOS)
 
 You will then need to set some configuration environment variables. Copy `env.example` to `.env.development` and customise the values to suit your local setup.
@@ -105,7 +104,7 @@ See the `Base` class for the full list of methods and their default implementati
 
 To test your ecosystem, add a new test file to [test/models/ecosystem/](test/models/ecosystem/) named `myecosystem_test.rb`, again the Cargo test class is a good example to follow: [test/models/ecosystem/cargo.rb](test/models/ecosystem/cargo.rb).
 
-To avoid making actual http requests during testing, mock out the requests using the `stub_request` helper method, and download (via wget or similar) the file you wish to return into a new directory like [test/fixtures/files/myecosystem](test/fixtures/files/myecosystem).
+To avoid making actual http requests during testing, mock out the requests using the `stub_request` helper method, and download the file you wish to return into a new directory like [test/fixtures/files/myecosystem](test/fixtures/files/myecosystem).
 
 ```ruby
 stub_request(:get, "https://crates.io/api/v1/crates?page=1&per_page=100")

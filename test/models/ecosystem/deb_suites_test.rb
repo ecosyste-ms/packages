@@ -257,11 +257,11 @@ class DebSuitesTest < ActiveSupport::TestCase
     cache_dir = Rails.root.join('tmp', 'cache', 'ecosystems')
     keys = ['debian-buster-updates-main', 'debian-buster%2Fupdates-main']
     keys.each { |key| FileUtils.rm_f(cache_dir.join(key)) }
-    ecosystem.stubs(:system).with('wget', '-q', '-P', anything, anything, anything) do |_wget, _q, _p, dir, url|
-      next false unless url.end_with?('.gz')
-      Zlib::GzipWriter.open(File.join(dir, 'Sources.gz')) { |gz| gz.write(sources_entry(url.include?('debian-security') ? '1.1.1n-0+deb10u6' : '1.1.1n-0+deb10u3')) }
-      true
-    end.returns(true)
+    [updates, security].each do |suite|
+      url = "#{suite[:mirror]}/dists/#{suite[:suite]}/main/source/Sources.gz"
+      version = suite == security ? '1.1.1n-0+deb10u6' : '1.1.1n-0+deb10u3'
+      stub_request(:get, url).to_return(body: Zlib.gzip(sources_entry(version)))
+    end
 
     assert_equal ['1.1.1n-0+deb10u3'], ecosystem.fetch_packages_for_component('main', suite: updates).map { |entry| entry[:version] }
     assert_equal ['1.1.1n-0+deb10u6'], ecosystem.fetch_packages_for_component('main', suite: security).map { |entry| entry[:version] }

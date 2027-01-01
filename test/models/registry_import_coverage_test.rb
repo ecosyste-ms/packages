@@ -169,14 +169,11 @@ class RegistryImportCoverageTest < ActiveSupport::TestCase
     registry = Registry.create!(name: 'alpine-edge', ecosystem: 'alpine', version: 'edge',
                                 url: 'https://dl-cdn.alpinelinux.org/alpine/edge')
     source = registry.ecosystem_instance
-    source.define_singleton_method(:system) do |command, *args|
-      if command == 'wget'
-        File.write(File.join(args[-2], 'APKINDEX.tar.gz'), 'truncated')
-        args.last.include?('/community/')
-      else
-        File.write(File.join(args.last, 'APKINDEX'), "P:busybox\nV:1.37.0-r18\n")
-        false
-      end
+    stub_request(:get, %r{alpinelinux.org/alpine/edge/.*/APKINDEX.tar.gz}).to_return(status: 503)
+    stub_request(:get, "#{registry.url}/community/x86_64/APKINDEX.tar.gz").to_return(body: 'truncated')
+    source.define_singleton_method(:system) do |*args, out:, **options|
+      File.write(out, "P:busybox\nV:1.37.0-r18\n")
+      false
     end
     Dir.mktmpdir do |dir|
       Rails.stubs(:root).returns(Pathname.new(dir))
