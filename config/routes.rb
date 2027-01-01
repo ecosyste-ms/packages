@@ -111,9 +111,6 @@ Rails.application.routes.draw do
 
     resources :packages, constraints: { id: /.*/ }, only: [:index, :show] do 
       resources :versions, only: [:index, :show], constraints: { id: /.*/ }
-      collection do
-        get :recent_versions_data, to: 'packages#recent_versions_data'
-      end
       member do
         get :dependent_packages, to: 'packages#dependent_packages'
         get :maintainers, to: 'packages#maintainers'
@@ -160,8 +157,6 @@ Rails.application.routes.draw do
   
   get :unseen, to: 'unseen#index'
   get 'unseen/:ecosystem', to: 'unseen#ecosystem', as: :unseen_ecosystem
-
-  get :recent_versions_data, to: 'home#recent_versions_data'
 
   resources :exports, only: [:index], path: 'open-data'
 

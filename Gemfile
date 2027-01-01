@@ -45,7 +45,6 @@ gem "vers", github: "andrew/vers", branch: "main"
 gem "sanitize-url"
 gem "toml-rb"
 gem "chartkick"
-gem "groupdate"
 gem 'jquery-rails'
 gem 'addressable'
 gem 'appsignal'
