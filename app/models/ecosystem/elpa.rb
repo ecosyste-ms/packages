@@ -83,12 +83,15 @@ module Ecosystem
     def maintainers_metadata(name)
       pkg = fetch_package_metadata(name)
       fields = extract_fields(pkg[:page])
-      fields['Maintainer'].split(', ').map do |string|
-        name, email = string.split(' <')
-        email = email.gsub('>','')
+      fields['Maintainer'].split(',').filter_map do |entry|
+        contact = entry.strip
+        display, address = contact.match(/\A([^<>]*)<([^<>]+)>\z/)&.captures
+        email = address ? address.strip : contact
+        next unless email.match?(URI::MailTo::EMAIL_REGEXP)
+
         {
           uuid: email,
-          name: name,
+          name: display&.strip.presence || email,
           email: email
         }
       end

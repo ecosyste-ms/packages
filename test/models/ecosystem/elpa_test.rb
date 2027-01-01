@@ -135,6 +135,24 @@ class ElpaTest < ActiveSupport::TestCase
     assert_requested(:get, "https://elpa.nongnu.org/nongnu/magit.html", times: 1)
   end
 
+  test 'maintainers_metadata keeps addresses without names and skips invalid entries' do
+    html = <<~HTML
+      <dl>
+        <dt>Maintainer</dt>
+        <dd>Alex Example &lt;alex@example.org&gt;, team@example.org</dd>
+        <dd>Unknown,&lt; list@example.org &gt;</dd>
+      </dl>
+    HTML
+    stub_request(:get, "https://elpa.nongnu.org/nongnu/example.html")
+      .to_return({ status: 200, body: html })
+
+    assert_equal [
+      { uuid: 'alex@example.org', name: 'Alex Example', email: 'alex@example.org' },
+      { uuid: 'team@example.org', name: 'team@example.org', email: 'team@example.org' },
+      { uuid: 'list@example.org', name: 'list@example.org', email: 'list@example.org' }
+    ], @ecosystem.maintainers_metadata('example')
+  end
+
   test 'check_status reuses memoized metadata without extra HTTP request' do
     stub_request(:get, "https://elpa.nongnu.org/nongnu/ample-theme.html")
       .to_return({ status: 200, body: file_fixture('elpa/ample-theme.html') })
