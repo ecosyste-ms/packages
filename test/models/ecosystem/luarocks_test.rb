@@ -249,7 +249,7 @@ class LuarocksTest < ActiveSupport::TestCase
     assert_equal %w[one three], version.dependencies.pluck(:package_name).sort
     version.update!(status: "deprecated")
     rockspec("1-1", "dependencies = {}")
-    @registry.sync_package("demo", force: true)
+    assert_queries_match(/\ADELETE FROM "dependencies"/, count: 1) { 2.times { @registry.sync_package("demo", force: true) } }
     assert_empty version.dependencies.reload
     assert_equal "deprecated", version.reload.status
   end
