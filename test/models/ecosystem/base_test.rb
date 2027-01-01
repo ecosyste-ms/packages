@@ -175,13 +175,14 @@ class BaseTest < ActiveSupport::TestCase
     assert_equal false, status
   end
 
-  test 'download_and_cache returns nil when wget fails to download' do
+  test 'download_and_cache returns nil on HTTP errors' do
     cache_dir = Rails.root.join('tmp', 'cache', 'ecosystems')
     FileUtils.mkdir_p(cache_dir)
-    cached_file = cache_dir.join('test-wget-fail')
+    cached_file = cache_dir.join('test-download-fail')
     FileUtils.rm_f(cached_file)
 
-    result = @ecosystem.download_and_cache('https://nonexistent.example.com/file.tar.gz', 'test-wget-fail', ttl: 0.seconds)
+    stub_request(:get, 'https://nonexistent.example.com/file.tar.gz').to_return(status: 404)
+    result = @ecosystem.download_and_cache('https://nonexistent.example.com/file.tar.gz', 'test-download-fail', ttl: 0.seconds)
 
     assert_nil result
     FileUtils.rm_f(cached_file)
@@ -197,7 +198,8 @@ class BaseTest < ActiveSupport::TestCase
       empty_tar = File.join(test_dir, 'empty.tar.gz')
       `tar -czf #{empty_tar} -T /dev/null`
 
-      test_url = "file://#{empty_tar}"
+      test_url = 'https://test.example.com/empty.tar.gz'
+      stub_request(:get, test_url).to_return(body: File.binread(empty_tar))
 
       result = @ecosystem.download_and_cache(test_url, 'test-tar-fail', ttl: 0.seconds)
 
@@ -215,6 +217,7 @@ class BaseTest < ActiveSupport::TestCase
     old_time = 2.hours.ago.to_time
     File.utime(old_time, old_time, cached_file)
 
+    stub_request(:get, 'https://nonexistent.example.com/file.tar.gz').to_return(status: 404)
     result = @ecosystem.download_and_cache('https://nonexistent.example.com/file.tar.gz', 'test-stale-cache', ttl: 0.seconds)
 
     assert_nil result

@@ -136,6 +136,7 @@ class FreebsdTest < ActiveSupport::TestCase
       name: package.name,
       metadata: package.metadata
     )
+    ecosystem.stubs(:packages_by_name).returns({})
     ecosystem.stubs(:versions_metadata).returns([
       {
         number: version.number,

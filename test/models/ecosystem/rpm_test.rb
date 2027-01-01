@@ -165,7 +165,7 @@ class RpmTest < ActiveSupport::TestCase
       File.write(path, 'corrupt')
       importer = Registry.find(registry.id).ecosystem_instance
       importer.stubs(:cache_directory).returns(path.dirname)
-      importer.expects(:system).returns(true)
+      stub_request(:get, "#{registry.url}/repodata/primary.xml.gz").to_return(body: 'invalid')
       assert_raises(Ecosystem::Rpm::InvalidIndex) { importer.all_package_names }
     end
   end
@@ -180,7 +180,7 @@ class RpmTest < ActiveSupport::TestCase
           <location href="repodata/primary.xml.gz"/>
         </data></repomd>
       XML
-      @rpm.stubs(:system).returns(true)
+      stub_request(:get, "#{@url}/repodata/primary.xml.gz").to_return(body: 'invalid')
       @rpm.stubs(:cache_directory).returns(Pathname(dir))
       assert_raises(Ecosystem::Rpm::InvalidIndex) { @registry.all_package_names }
       assert_equal 'previous index', File.read(cached)
