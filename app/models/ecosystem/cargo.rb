@@ -130,6 +130,9 @@ module Ecosystem
         response = request("#{@registry_url}/api/v1/crates/#{name}/versions#{query}")
         json = Oj.load(response.body)
         raise VersionsUnavailable, "#{name}#{query} returned HTTP #{response.status}" unless json.is_a?(Hash) && json["versions"].is_a?(Array)
+        unless json["versions"].all? { |row| row.is_a?(Hash) && row["num"].is_a?(String) && row["num"].present? }
+          raise VersionsUnavailable, "#{name}#{query} returned an invalid version number"
+        end
         versions += json["versions"]
         query = json.dig("meta", "next_page")
         break if query.blank?
@@ -159,6 +162,7 @@ module Ecosystem
     end
 
     def versions_metadata(pkg_metadata, existing_version_numbers = [])
+      pkg_metadata[:cargo_unlisted] = (existing_version_numbers - pkg_metadata[:versions].pluck("num")).to_set
       pkg_metadata[:versions].map do |version|
         {
           number: version["num"],
@@ -220,6 +224,9 @@ module Ecosystem
         raise IndexUnavailable.new(error.message, retry_at: error.retry_after.seconds.from_now)
       end
       return [] if index == :missing
+
+      # Stored releases can outlive both the crate's API listing and sparse index.
+      return [] if !index.key?(version) && package_metadata[:cargo_unlisted]&.include?(version)
 
       deps = index[version]
       raise DependenciesUnavailable, "Missing dependencies for #{name} #{version}" unless deps.is_a?(Array)

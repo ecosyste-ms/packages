@@ -140,6 +140,45 @@ class RetryVersionDependenciesWorkerTest < ActiveSupport::TestCase
     [registry, url, 'https://index.crates.io/pa/ra/parameters_lib']
   end
 
+  test 'Cargo skips a stored release absent from both sources but retries a listed release missing from the index' do
+    registry, _, index = stub_cargo_sync
+    package = registry.packages.create!(name: 'parameters_lib', ecosystem: 'cargo')
+    old = package.versions.create!(number: '0.0.1', registry_id: registry.id)
+    releases = %w[0.1.0-dev.1 0.1.0-dev.2 0.2.2].map do |number|
+      { name: package.name, vers: number, deps: [] }.to_json
+    end
+    stub_request(:get, index).to_return(body: releases.join("\n"))
+
+    SyncPackageWorker.new.perform(registry.id, package.name, true)
+
+    assert_empty old.reload.dependencies
+    listed = package.versions.find_by!(number: '0.1.0')
+    assert_equal [[registry.id, listed.id]], RetryVersionDependenciesWorker.jobs.pluck('args')
+    assert_requested :get, index, times: 1
+  end
+
+  test 'Cargo remembers unlisted releases after an index outage and still imports recovered entries' do
+    registry, _, index = stub_cargo_sync
+    package = registry.packages.create!(name: 'parameters_lib', ecosystem: 'cargo')
+    %w[0.0.1 0.0.2].each { |number| package.versions.create!(number: number, registry_id: registry.id) }
+    releases = %w[0.1.0-dev.1 0.1.0-dev.2 0.2.2].map { |number| { name: package.name, vers: number, deps: [] } }
+    releases << { name: package.name, vers: '0.0.2', deps: [{ name: 'regex', req: '^1' }] }
+    stub_request(:get, index).to_return({ status: 503 }, { body: releases.map(&:to_json).join("\n") })
+
+    SyncPackageWorker.new.perform(registry.id, package.name, true)
+    RetryCargoDependenciesWorker.new.perform(*RetryCargoDependenciesWorker.jobs.sole.fetch('args'))
+
+    assert_equal ['regex'], package.versions.find_by!(number: '0.0.2').dependencies.pluck(:package_name)
+    assert_equal [[registry.id, package.versions.find_by!(number: '0.1.0').id]], RetryVersionDependenciesWorker.jobs.pluck('args')
+  end
+
+  test 'Cargo rejects a version list with missing numbers before importing' do
+    registry, url, index = stub_cargo_sync
+    stub_request(:get, "#{url}/versions?per_page=100&sort=date").to_return(body: { versions: [{num: '1.0.0'}, {}] }.to_json)
+    assert_raises(Ecosystem::Cargo::VersionsUnavailable) { SyncPackageWorker.new.perform(registry.id, 'parameters_lib', true) }
+    assert_not_requested :get, index
+  end
+
   test 'an absent Cargo index does not enqueue dependency retries' do
     registry, _, index = stub_cargo_sync
     stub_request(:get, index).to_return(status: 404)
