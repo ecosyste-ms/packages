@@ -561,6 +561,12 @@ module Ecosystem
       nil
     end
 
+    def status_from_index(package)
+      return if fetch_package_metadata(package.name).present?
+
+      incomplete_index ? false : 'removed'
+    end
+
     def parse_apkindex(file, repository = nil)
       unless file && File.size?(file)
         @incomplete_index = true

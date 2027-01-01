@@ -48,7 +48,7 @@ module Ecosystem
     end
 
     def check_status(package)
-      return "removed" if fetch_package_metadata(package.name).blank?
+      status_from_index(package)
     end
 
     def install_command(package, version = nil)

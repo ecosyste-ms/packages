@@ -62,9 +62,7 @@ module Ecosystem
     end
 
     def check_status(package)
-      metadata = fetch_package_metadata(package.name)
-      return false if @incomplete_index && metadata.blank?
-      return 'removed' if metadata.blank?
+      status_from_index(package)
     end
 
     def packagesite_pkg_url

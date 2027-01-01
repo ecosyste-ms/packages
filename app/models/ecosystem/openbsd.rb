@@ -68,7 +68,7 @@ module Ecosystem
     end
 
     def check_status(package)
-      return "removed" if fetch_package_metadata(package.name).blank?
+      status_from_index(package)
     end
 
     def catalog_version_numbers(name)
@@ -174,7 +174,7 @@ module Ecosystem
     end
 
     def synced_ports
-      @synced_ports ||= load_synced_ports
+      @synced_ports ||= load_synced_ports.tap { |ports| @incomplete_index = true if ports.empty? }
     end
 
     def ports_by_path
