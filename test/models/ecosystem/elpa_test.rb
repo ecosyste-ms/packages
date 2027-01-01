@@ -8,6 +8,14 @@ class ElpaTest < ActiveSupport::TestCase
     @version = @package.versions.build(number: '0.3.0')
   end
 
+  test 'latest release compares all numeric components regardless of their count' do
+    @package.registry = @registry
+    [%w[1.9.9 2.0], %w[0.9.9 0.9.9.6], %w[1.9 1.10]].each do |older, newer|
+      releases = [older, newer, "#{newer}-pre1"].map { |number| @package.versions.build(number: number) }
+      assert_equal newer, @package.latest_version_from(releases).number
+    end
+  end
+
   test 'registry_url' do
     registry_url = @ecosystem.registry_url(@package)
     assert_equal registry_url, 'https://elpa.nongnu.org/nongnu/ample-theme.html'

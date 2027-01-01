@@ -10,6 +10,11 @@ module Ecosystem
       'melpa'
     end
 
+    def version_scheme
+      # ELPA releases can have any number of dot-separated numeric components.
+      'gem'
+    end
+
     def registry_url(package, version = nil)
       "#{@registry_url}/#{package.name}.html"
     end
