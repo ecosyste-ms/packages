@@ -1,5 +1,5 @@
 module RegistryMetrics
-  COOLDOWN_HOSTS = %w[registry.npmjs.org api.npmjs.org crates.io pkg.go.dev artifacthub.io salsa.debian.org].freeze
+  COOLDOWN_HOSTS = %w[registry.npmjs.org api.npmjs.org crates.io pkg.go.dev artifacthub.io salsa.debian.org quay.io].freeze
 
   def self.record
     yield
