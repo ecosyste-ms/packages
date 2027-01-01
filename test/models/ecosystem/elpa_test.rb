@@ -103,6 +103,78 @@ class ElpaTest < ActiveSupport::TestCase
     ]
   end
 
+  test 'GNU ELPA uses the archive version without the signature link' do
+    registry = Registry.new(name: 'elpa.gnu.org', url: 'https://elpa.gnu.org/packages', ecosystem: 'elpa')
+    ecosystem = Ecosystem::Elpa.new(registry)
+    stub_request(:get, "https://elpa.gnu.org/packages/company.html")
+      .to_return({ status: 200, body: file_fixture('elpa/company.html') })
+
+    metadata = ecosystem.package_metadata('company')
+    version = ecosystem.versions_metadata(metadata).first
+    assert_equal '1.3.1', version[:number]
+    assert_equal '2026-Nov-28', version[:published_at]
+    download_url = ecosystem.download_url(Package.new(name: 'company'), version[:number])
+    assert_equal 'https://elpa.gnu.org/packages/company-1.3.1.tar', download_url
+    assert_equal 'http://company-mode.github.io/', metadata[:homepage]
+    assert_equal '', metadata[:repository_url]
+  end
+
+  test 'an unversioned ELPA archive does not create a release' do
+    registry = Registry.new(name: 'elpa.gnu.org', url: 'https://elpa.gnu.org/packages', ecosystem: 'elpa')
+    ecosystem = Ecosystem::Elpa.new(registry)
+    stub_request(:get, 'https://elpa.gnu.org/packages/avy.html').to_return(body: file_fixture('elpa/avy.html'))
+
+    assert_empty ecosystem.versions_metadata(ecosystem.package_metadata('avy'))
+  end
+
+  test 'NonGNU ELPA reads both maintainers and the website that follows them' do
+    stub_request(:get, "https://elpa.nongnu.org/nongnu/magit.html")
+      .to_return({ status: 200, body: file_fixture('elpa/magit.html') })
+
+    metadata = @ecosystem.package_metadata('magit')
+    assert_equal [
+      { uuid: 'alex@example.org', name: 'Alex Example', email: 'alex@example.org' },
+      { uuid: 'sam@example.org', name: 'Sam Example', email: 'sam@example.org' }
+    ], @ecosystem.maintainers_metadata('magit')
+    assert_equal 'A Git porcelain inside Emacs', metadata[:description]
+    assert_equal 'https://github.com/magit/magit', metadata[:homepage]
+    assert_equal 'https://github.com/magit/magit', metadata[:repository_url]
+    assert_equal [{ number: '4.7.2', published_at: '2026-Nov-08' }], @ecosystem.versions_metadata(metadata)
+    assert_requested(:get, "https://elpa.nongnu.org/nongnu/magit.html", times: 1)
+  end
+
+  test 'maintainers_metadata preserves commas in names alongside address-only contacts' do
+    html = <<~HTML
+      <dl>
+        <dt>Maintainer</dt>
+        <dd>team@example.org,other@example.org, Doe,John &lt;john@example.org&gt;</dd>
+        <dd>Smith, Alex &lt;alex@example.org&gt;</dd>
+      </dl>
+    HTML
+    stub_request(:get, 'https://elpa.nongnu.org/nongnu/example.html').to_return(body: html)
+
+    assert_equal ['team@example.org', 'other@example.org', 'Doe,John', 'Smith, Alex'],
+      @ecosystem.maintainers_metadata('example').pluck(:name)
+  end
+
+  test 'maintainers_metadata keeps addresses without names and skips invalid entries' do
+    html = <<~HTML
+      <dl>
+        <dt>Maintainer</dt>
+        <dd>Alex Example &lt;alex@example.org&gt;, team@example.org</dd>
+        <dd>Unknown,&lt; list@example.org &gt;</dd>
+      </dl>
+    HTML
+    stub_request(:get, "https://elpa.nongnu.org/nongnu/example.html")
+      .to_return({ status: 200, body: html })
+
+    assert_equal [
+      { uuid: 'alex@example.org', name: 'Alex Example', email: 'alex@example.org' },
+      { uuid: 'team@example.org', name: 'team@example.org', email: 'team@example.org' },
+      { uuid: 'list@example.org', name: 'list@example.org', email: 'list@example.org' }
+    ], @ecosystem.maintainers_metadata('example')
+  end
+
   test 'check_status reuses memoized metadata without extra HTTP request' do
     stub_request(:get, "https://elpa.nongnu.org/nongnu/ample-theme.html")
       .to_return({ status: 200, body: file_fixture('elpa/ample-theme.html') })
