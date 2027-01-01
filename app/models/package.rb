@@ -305,9 +305,15 @@ class Package < ApplicationRecord
     if normalized_name && self.class.dependency_package_id(registry_id, registry.ecosystem, normalized_name) == id
       names << normalized_name
     end
-    Dependency.where(package_id: nil, ecosystem: registry.ecosystem, package_name: names.uniq)
+    unlinked_dependencies_named(names.uniq)
       .where(version_id: version_ids)
       .in_batches.update_all(package_id: id)
+  end
+
+  def unlinked_dependencies_named(names)
+    # A bound ecosystem would hide the value from the planner, which needs it to use a partial index.
+    ecosystem = Dependency.connection.quote(registry.ecosystem)
+    Dependency.where(package_id: nil, package_name: names).where("dependencies.ecosystem = #{ecosystem}")
   end
 
   def self.dependency_package_id(registry_id, ecosystem, name)
