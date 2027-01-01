@@ -166,6 +166,20 @@ class PkgsrcTest < ActiveSupport::TestCase
     assert_includes @ecosystem.all_package_names, "www/p5-Apache-Gallery"
   end
 
+  test "a rejected summary cannot remove packages or cache a partial index" do
+    package = Package.new(name: "devel/minizip", ecosystem: "pkgsrc")
+    stub_const(BoundedArchive, :MAX_STREAM_BYTES, @fixture.binread.index("PKGPATH=devel/minizip")) do
+      assert_raises(RemoteResponseLimit::Exceeded) { @ecosystem.check_status(package) }
+    end
+    assert_nil @ecosystem.check_status(package)
+    assert_includes @ecosystem.all_package_names, "games/hello-kitty"
+  end
+
+  test "a failed summary download cannot confirm removal" do
+    @ecosystem.stubs(:pkg_summary_archive_path).returns(nil)
+    assert_equal false, @ecosystem.check_status(Package.new(name: "devel/minizip", ecosystem: "pkgsrc"))
+  end
+
   test "check_status removed when missing" do
     g = Ecosystem::Pkgsrc.new(@registry)
     g.stubs(:pkg_summary_archive_path).returns(@fixture)
