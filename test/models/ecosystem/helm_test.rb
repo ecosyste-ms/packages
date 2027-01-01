@@ -44,6 +44,12 @@ class HelmTest < ActiveSupport::TestCase
     Sidekiq::Testing.server_middleware { |chain| chain.add RegistryDeferral }
     jid = worker.perform_async(@registry.id, version.id)
     worker.jobs.sole['retry_count'] = 3
+    Appsignal.stubs(:increment_counter).with { |name, *| %w[registry_cooldown_checks registry_jobs_deferred].exclude?(name) }
+    Appsignal.expects(:increment_counter).with('registry_cooldown_checks', 1, host: 'artifacthub.io', result: 'clear')
+    Appsignal.stubs(:add_distribution_value).with { |name, *| name != 'registry_cooldown_seconds' }
+    Appsignal.expects(:increment_counter).with('registry_cooldown_checks', 1, host: 'artifacthub.io', result: 'blocked')
+    Appsignal.expects(:increment_counter).with('registry_jobs_deferred', 1, ecosystem: 'helm')
+    Appsignal.expects(:add_distribution_value).with('registry_cooldown_seconds', anything, host: 'artifacthub.io')
     REDIS.set(Ecosystem::Helm::API_COOLDOWN, 1, ex: 120)
     started = Time.now.to_f
 

@@ -6,7 +6,12 @@ module Ecosystem
   class Base
     class RequestCooldown
       def self.remaining(key)
-        (REDIS.pttl(key) / 1000.0).ceil
+        seconds = (REDIS.pttl(key) / 1000.0).ceil
+        RegistryMetrics.record do
+          Appsignal.increment_counter('registry_cooldown_checks', 1, host: RegistryMetrics.cooldown_host(key),
+                                       result: seconds.positive? ? 'blocked' : 'clear')
+        end
+        seconds
       end
 
       def self.pause(key, seconds)
@@ -17,14 +22,18 @@ module Ecosystem
           redis.call('set', KEYS[1], '1', 'EX', ARGV[1])
           return tonumber(ARGV[1]) * 1000
         LUA
+        RegistryMetrics.record do
+          Appsignal.add_distribution_value('registry_cooldown_seconds', ttl / 1000.0, host: RegistryMetrics.cooldown_host(key))
+        end
         (ttl / 1000.0).ceil
       end
     end
 
     class RateLimited < RuntimeError
-      attr_reader :delay
+      attr_reader :delay, :cooldown
 
-      def initialize(message, delay)
+      def initialize(message, delay, cooldown: false)
+        @cooldown = cooldown
         @delay = delay
         super(message)
       end
@@ -32,7 +41,7 @@ module Ecosystem
 
     def with_request_cooldown(key, url, error: RateLimited, deferred: error)
       remaining = RequestCooldown.remaining(key)
-      raise deferred.new("#{URI(url).host} cooldown active", remaining) if remaining.positive?
+      raise deferred.new("#{URI(url).host} cooldown active", remaining, cooldown: true) if remaining.positive?
 
       response = yield
       return response unless response.status == 429
@@ -252,8 +261,8 @@ module Ecosystem
       1.minute.from_now
     end
 
-    def sync_existing_package(package)
-      registry.sync_package(package.name)
+    def sync_existing_package(package, &)
+      registry.sync_package(package.name, &)
     end
 
     def sync_validator_version(url, synced_at)
@@ -276,6 +285,7 @@ module Ecosystem
       return if current.update_all(last_synced_at: now, last_status_checked_at: now, updated_at: now).zero?
 
       write_sync_validator(package, url, validator, now)
+      RegistryMetrics.record { Appsignal.increment_counter('registry_http_cache_hits', 1, ecosystem: package.ecosystem.to_s.downcase) }
       package
     end
 

@@ -374,6 +374,9 @@ class SnapTest < ActiveSupport::TestCase
   end
 
   test 'sync by id checks a missing snap only once after the metadata request' do
+    Appsignal.stubs(:add_distribution_value).with { |name, *| name != 'registry_sync_duration_ms' }
+    Appsignal.expects(:add_distribution_value).with('registry_sync_duration_ms', anything,
+                                                   { ecosystem: 'snap', source: 'by_id', outcome: 'missing_metadata' })
     @registry.save!
     package = @registry.packages.create!(name: 'gimp', ecosystem: 'snap', last_synced_at: 2.days.ago)
     url = 'https://api.snapcraft.io/v2/snaps/info/gimp'

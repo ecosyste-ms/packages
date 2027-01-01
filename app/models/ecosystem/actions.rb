@@ -258,7 +258,7 @@ module Ecosystem
         links.each do |link|
           slugs << link['href']
         end
-        sleep 1
+        RegistryMetrics.wait('github.com') { sleep 1 }
       end
       slugs
     end
@@ -311,7 +311,7 @@ module Ecosystem
           Rack::Utils.parse_nested_query(URI.parse(category).query)['category']
         end.compact
         all_categories.merge sub_categories_slugs
-        sleep 1
+        RegistryMetrics.wait('github.com') { sleep 1 }
       end
       all_categories
     end
@@ -330,7 +330,7 @@ module Ecosystem
         rescue
           puts "Error: #{url}"
         end
-        sleep 1
+        RegistryMetrics.wait('github.com') { sleep 1 }
       end
       repo_names
     end

@@ -21,16 +21,17 @@ module Ecosystem
         end
         break if changes.last.first < since || data.fetch("meta").fetch("next_page").blank?
         page += 1
-        sleep 1
+        RegistryMetrics.wait('crates.io') { sleep 1 }
       end
       changes
     end
 
     class VersionsUnavailable < RuntimeError; end
     class RateLimited < VersionsUnavailable
-      attr_reader :delay
+      attr_reader :delay, :cooldown
 
-      def initialize(message, delay)
+      def initialize(message, delay, cooldown: false)
+        @cooldown = cooldown
         @delay = delay
         super(message)
       end
@@ -127,7 +128,7 @@ module Ecosystem
       versions = []
       query = "?per_page=100&sort=date"
       loop do
-        sleep 1
+        RegistryMetrics.wait('crates.io') { sleep 1 }
         response = request("#{@registry_url}/api/v1/crates/#{name}/versions#{query}")
         json = Oj.load(response.body)
         raise VersionsUnavailable, "#{name}#{query} returned HTTP #{response.status}" unless json.is_a?(Hash) && json["versions"].is_a?(Array)

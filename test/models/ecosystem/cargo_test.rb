@@ -95,6 +95,8 @@ class CargoTest < ActiveSupport::TestCase
     stub_request(:get, "https://crates.io/api/v1/crates/parameters_lib/versions?per_page=100&sort=date&seek=abc")
       .to_return({ status: 200, body: { versions: versions.last(2), meta: { total: 4, next_page: nil } }.to_json })
     @ecosystem.expects(:sleep).with(1).twice
+    Appsignal.stubs(:add_distribution_value).with { |name, *| name != 'registry_wait_ms' }
+    Appsignal.expects(:add_distribution_value).with('registry_wait_ms', anything, host: 'crates.io').twice
 
     package_metadata = @ecosystem.package_metadata('parameters_lib')
 

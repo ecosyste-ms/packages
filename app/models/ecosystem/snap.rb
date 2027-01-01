@@ -81,7 +81,7 @@ module Ecosystem
       rescue
         attempts += 1
         raise if attempts >= SEARCH_PAGE_ATTEMPTS
-        sleep attempts
+        RegistryMetrics.wait('api.snapcraft.io') { sleep attempts }
         retry
       end
     end

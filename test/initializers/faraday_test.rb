@@ -51,6 +51,30 @@ class FaradayInitializerTest < ActiveSupport::TestCase
       headers: { 'User-Agent' => 'packages.ecosyste.ms' }
   end
 
+  test "registry quota readings use the host's header format and preserve zero" do
+    Appsignal.stubs(:add_distribution_value).with { |name, *| name != 'registry_rate_limit_remaining' }
+    {
+      'api.github.com' => [{'X-RateLimit-Remaining' => '0'}, 0],
+      'hex.pm' => [{'x-ratelimit-remaining' => '99'}, 99],
+      'huggingface.co' => [{'RateLimit' => '"api";r=499;t=292'}, 499],
+      'salsa.debian.org' => [{'RateLimit-Limit' => '60', 'RateLimit-Remaining' => '3599'}, 3599]
+    }.each do |host, (headers, remaining)|
+      url = "https://#{host}/example"
+      stub_request(:get, url).to_return(headers: headers)
+      Appsignal.expects(:add_distribution_value).with('registry_rate_limit_remaining', remaining, host: host)
+      Faraday.get(url)
+    end
+  end
+
+  test "unknown hosts and malformed quota headers do not generate quota metrics" do
+    Appsignal.stubs(:add_distribution_value).with { |name, *| name != 'registry_rate_limit_remaining' }
+    Appsignal.expects(:add_distribution_value).with('registry_rate_limit_remaining', anything, anything).never
+    stub_request(:get, 'https://example.org/x').to_return(headers: {'X-RateLimit-Remaining' => '90'})
+    stub_request(:get, 'https://hex.pm/x').to_return(headers: {'X-RateLimit-Remaining' => 'bad'})
+    Faraday.get('https://example.org/x')
+    Faraday.get('https://hex.pm/x')
+  end
+
   test "Faraday.get emits registry_http_requests metric" do
     stub_request(:get, "https://direct.example.org/x").to_return(status: 200)
     Appsignal.expects(:increment_counter).with("registry_http_requests", 1, host: "direct.example.org", status: "200")

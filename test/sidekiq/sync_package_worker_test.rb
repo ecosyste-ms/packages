@@ -11,7 +11,27 @@ class SyncPackageWorkerTest < ActiveSupport::TestCase
     assert_not_requested :get, %r{https://}
   end
 
+  test 'unavailable metrics do not prevent a successful sync or mask a registry failure' do
+    Appsignal.stubs(:increment_counter).raises(RuntimeError, 'metrics unavailable')
+    Appsignal.stubs(:add_distribution_value).raises(RuntimeError, 'metrics unavailable')
+    registry = Registry.create!(name: 'npmjs.org', url: 'https://registry.npmjs.org', ecosystem: 'npm')
+    stub_request(:get, 'https://registry.npmjs.org/base62')
+      .to_return(body: file_fixture('npm/base62')).then.to_return(status: 429, headers: { 'Retry-After' => '120' })
+
+    worker = SyncPackageWorker.new
+    worker.perform(registry.id, 'base62', true)
+    assert registry.packages.find_by!(name: 'base62').versions.exists?
+    error = assert_raises(Ecosystem::Npm::RateLimited) { worker.perform(registry.id, 'base62', true) }
+    assert_in_delta 120, error.delay, 2
+  ensure
+    REDIS.del(Ecosystem::Npm::Cooldown.key('registry.npmjs.org'))
+  end
+
   test 'forced npm updates still reach the registry during cooldown' do
+    freeze_time
+    Appsignal.stubs(:add_distribution_value).with { |name, *| name != 'registry_sync_interval_seconds' }
+    Appsignal.expects(:add_distribution_value).with('registry_sync_interval_seconds', 3600,
+                                                   ecosystem: 'npm', source: 'by_name', tier: 'regular')
     registry = Registry.create!(name: 'npmjs.org', url: 'https://registry.npmjs.org', ecosystem: 'npm')
     package = registry.packages.create!(name: 'base62', ecosystem: 'npm', last_synced_at: 1.hour.ago)
     stub_request(:get, 'https://registry.npmjs.org/base62').to_return(body: file_fixture('npm/base62'))
@@ -99,6 +119,11 @@ class SyncPackageWorkerTest < ActiveSupport::TestCase
   end
 
   test 'Cargo shares API backoff across workers and polling without blocking the sparse index' do
+    Appsignal.stubs(:add_distribution_value).with { |name, *| name != 'registry_sync_duration_ms' }
+    Appsignal.expects(:add_distribution_value).with('registry_sync_duration_ms', anything,
+                                                   { ecosystem: 'cargo', source: 'by_name', outcome: 'rate_limited' })
+    Appsignal.expects(:add_distribution_value).with('registry_sync_duration_ms', anything,
+                                                   { ecosystem: 'cargo', source: 'by_id', outcome: 'deferred' })
     registry = Registry.create!(name: 'Crates.io', url: 'https://crates.io', ecosystem: 'Cargo')
     package = registry.packages.create!(name: 'rand', ecosystem: 'cargo', last_synced_at: 3.days.ago)
     limited = stub_request(:get, 'https://crates.io/api/v1/crates/serde?include=keywords,categories')

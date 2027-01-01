@@ -556,9 +556,13 @@ class GoTest < ActiveSupport::TestCase
   end
 
   test 'an indexed release of a known module fetches only that release and leaves gaps to full syncs' do
+    freeze_time
     @registry.save!
     name = @package.name
-    package = @registry.packages.create!(name: name, ecosystem: 'Go')
+    package = @registry.packages.create!(name: name, ecosystem: 'Go', last_synced_at: 10.minutes.ago)
+    Appsignal.stubs(:add_distribution_value).with { |name, *| name != 'registry_sync_interval_seconds' }
+    Appsignal.expects(:add_distribution_value).with('registry_sync_interval_seconds', 600,
+                                                   ecosystem: 'go', source: 'version', tier: 'regular')
     old = package.versions.create!(number: 'v1.0.0', registry_id: @registry.id)
     proxy = "https://proxy.golang.org/cached-only/#{name}/@v"
     historical = stub_request(:get, "#{proxy}/v1.0.0.mod").to_return(body: file_fixture('go/v1.9.0.mod'))
