@@ -14,8 +14,8 @@ class SyncPackageVersionWorker
     package = registry.packages.find_by(name: name)
     return if package&.versions&.exists?(number: version)
 
-    RegistryMetrics.sync(registry.ecosystem, 'version') do
-      registry.sync_package(name, force: package.present?, version: version)
+    RegistryMetrics.sync(registry.ecosystem, 'version') do |observe|
+      registry.sync_package(name, force: package.present?, version: version, &observe)
     end
   end
 end

@@ -28,6 +28,10 @@ class SyncPackageWorkerTest < ActiveSupport::TestCase
   end
 
   test 'forced npm updates still reach the registry during cooldown' do
+    freeze_time
+    Appsignal.stubs(:add_distribution_value)
+    Appsignal.expects(:add_distribution_value).with('registry_sync_interval_seconds', 3600,
+                                                   ecosystem: 'npm', source: 'by_name', tier: 'regular')
     registry = Registry.create!(name: 'npmjs.org', url: 'https://registry.npmjs.org', ecosystem: 'npm')
     package = registry.packages.create!(name: 'base62', ecosystem: 'npm', last_synced_at: 1.hour.ago)
     stub_request(:get, 'https://registry.npmjs.org/base62').to_return(body: file_fixture('npm/base62'))
@@ -115,6 +119,11 @@ class SyncPackageWorkerTest < ActiveSupport::TestCase
   end
 
   test 'Cargo shares API backoff across workers and polling without blocking the sparse index' do
+    Appsignal.stubs(:add_distribution_value)
+    Appsignal.expects(:add_distribution_value).with('registry_sync_duration_ms', anything,
+                                                   { ecosystem: 'cargo', source: 'by_name', outcome: 'rate_limited' })
+    Appsignal.expects(:add_distribution_value).with('registry_sync_duration_ms', anything,
+                                                   { ecosystem: 'cargo', source: 'by_id', outcome: 'deferred' })
     registry = Registry.create!(name: 'Crates.io', url: 'https://crates.io', ecosystem: 'Cargo')
     package = registry.packages.create!(name: 'rand', ecosystem: 'cargo', last_synced_at: 3.days.ago)
     limited = stub_request(:get, 'https://crates.io/api/v1/crates/serde?include=keywords,categories')

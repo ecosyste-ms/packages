@@ -23,6 +23,8 @@ class SyncPackageWorker
       end
     end
 
-    RegistryMetrics.sync(registry.ecosystem, 'by_name') { registry.sync_package(name, force: force) }
+    RegistryMetrics.sync(registry.ecosystem, 'by_name') do |observe|
+      registry.sync_package(name, force: force, &observe)
+    end
   end
 end

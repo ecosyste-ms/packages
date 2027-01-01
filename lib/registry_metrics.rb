@@ -37,18 +37,25 @@ module RegistryMetrics
 
   def self.sync(ecosystem, source, package = nil)
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    previous = package&.read_attribute(:last_synced_at)
-    result = yield
-    outcome = case result
-              when Package then 'success'
-              when nil then 'skipped'
-              else 'failed'
+    context = { previous: package&.read_attribute(:last_synced_at) }
+    result = yield ->(**attributes) { context.merge!(attributes) }
+    outcome = if context[:missing]
+                'missing_metadata'
+              elsif result.is_a?(Package)
+                'success'
+              elsif result.nil?
+                'skipped'
+              else
+                'failed'
               end
     result
   rescue Ecosystem::Npm::Deferred
     outcome = 'deferred'
     raise
-  rescue Ecosystem::Base::RateLimited, Ecosystem::Npm::RateLimited, Ecosystem::Cargo::RateLimited, Ecosystem::Snap::RateLimited
+  rescue Ecosystem::Base::RateLimited, Ecosystem::Cargo::RateLimited => error
+    outcome = error.cooldown ? 'deferred' : 'rate_limited'
+    raise
+  rescue Ecosystem::Npm::RateLimited, Ecosystem::Snap::RateLimited
     outcome = 'rate_limited'
     raise
   ensure
@@ -56,9 +63,9 @@ module RegistryMetrics
       elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
       tags = { ecosystem: ecosystem.to_s.downcase, source: source, outcome: outcome || 'error' }
       Appsignal.add_distribution_value('registry_sync_duration_ms', elapsed * 1000, tags)
-      if previous && outcome == 'success'
-        Appsignal.add_distribution_value('registry_sync_interval_seconds', Time.current - previous,
-                                         ecosystem: tags[:ecosystem], tier: tier(package))
+      if outcome == 'success' && context[:previous]
+        Appsignal.add_distribution_value('registry_sync_interval_seconds', Time.current - context[:previous],
+                                         ecosystem: tags[:ecosystem], source: source, tier: tier(result))
       end
     end
   end

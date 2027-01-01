@@ -30,9 +30,10 @@ module Ecosystem
     end
 
     class RateLimited < RuntimeError
-      attr_reader :delay
+      attr_reader :delay, :cooldown
 
-      def initialize(message, delay)
+      def initialize(message, delay, cooldown: false)
+        @cooldown = cooldown
         @delay = delay
         super(message)
       end
@@ -40,7 +41,7 @@ module Ecosystem
 
     def with_request_cooldown(key, url, error: RateLimited, deferred: error)
       remaining = RequestCooldown.remaining(key)
-      raise deferred.new("#{URI(url).host} cooldown active", remaining) if remaining.positive?
+      raise deferred.new("#{URI(url).host} cooldown active", remaining, cooldown: true) if remaining.positive?
 
       response = yield
       return response unless response.status == 429
@@ -257,8 +258,8 @@ module Ecosystem
       1.minute.from_now
     end
 
-    def sync_existing_package(package)
-      registry.sync_package(package.name)
+    def sync_existing_package(package, &)
+      registry.sync_package(package.name, &)
     end
 
     def sync_validator_version(url, synced_at)

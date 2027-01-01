@@ -28,9 +28,10 @@ module Ecosystem
 
     class VersionsUnavailable < RuntimeError; end
     class RateLimited < VersionsUnavailable
-      attr_reader :delay
+      attr_reader :delay, :cooldown
 
-      def initialize(message, delay)
+      def initialize(message, delay, cooldown: false)
+        @cooldown = cooldown
         @delay = delay
         super(message)
       end

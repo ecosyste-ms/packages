@@ -527,6 +527,7 @@ class Registry < ApplicationRecord
                          ecosystem_instance.package_metadata(name)
                        end
     unless package_metadata
+      yield missing: true if block_given?
       logger.error "Failed to sync #{name}: package_metadata returned nil or false"
       if maintenance && ecosystem_instance.is_a?(Ecosystem::Packagist)
         return ecosystem_instance.handle_missing_package(name, package_id: existing_package.id)
@@ -577,6 +578,7 @@ class Registry < ApplicationRecord
         return
       end
 
+      yield previous: package.last_synced_at if block_given?
       new_package = package.new_record?
       update_repo_metadata_after_save = with_package_metadata_lock(package) do
         previous_repository_url = package.repository_or_homepage_url if maintenance

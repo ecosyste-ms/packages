@@ -15,7 +15,7 @@ class NpmRevalidationTest < ActiveSupport::TestCase
     Appsignal.expects(:add_distribution_value).with('registry_sync_duration_ms', anything,
                                                  { ecosystem: 'npm', source: 'by_id', outcome: 'success' }).times(6)
     Appsignal.expects(:add_distribution_value).with('registry_sync_interval_seconds', anything,
-                                                 ecosystem: 'npm', tier: 'regular').times(6)
+                                                 ecosystem: 'npm', source: 'by_id', tier: 'regular').times(6)
     capture = ->(event) { keys << event.payload[:key] if event.payload[:key].include?('registry-etag') }
 
     ActiveSupport::Notifications.subscribed(capture, 'cache_write.active_support') do

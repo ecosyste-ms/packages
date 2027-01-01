@@ -579,7 +579,9 @@ class Package < ApplicationRecord
   def sync
     return if registry.deno_archive?
 
-    result = RegistryMetrics.sync(registry.ecosystem, 'by_id', self) { registry.ecosystem_instance.sync_existing_package(self) }
+    result = RegistryMetrics.sync(registry.ecosystem, 'by_id', self) do |observe|
+      registry.ecosystem_instance.sync_existing_package(self, &observe)
+    end
     return if result.nil? # The registry deferred the sync or already handled the status check.
 
     check_status(after_failed_sync: true) unless result
