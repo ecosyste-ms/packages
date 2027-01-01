@@ -13,6 +13,9 @@ class ReplaceVersionIntegrityIndex < ActiveRecord::Migration[8.1]
   end
 
   def replace_index(old_name, new_name, method)
+    indexes = connection.indexes(:versions)
+    return if indexes.none? { |index| index.name == old_name } && replacement_ready?(indexes, new_name, method)
+
     timeout = connection.select_value("SHOW statement_timeout")
     execute "SET statement_timeout TO 0"
 
@@ -23,14 +26,18 @@ class ReplaceVersionIntegrityIndex < ActiveRecord::Migration[8.1]
     add_index :versions, :integrity, name: new_name, using: method, where: "integrity IS NOT NULL",
       algorithm: :concurrently, if_not_exists: true
 
-    replacement = connection.indexes(:versions).find { |index| index.name == new_name }
-    unless replacement&.valid? && replacement.using == method && replacement.columns == ["integrity"] &&
-           replacement.where == "(integrity IS NOT NULL)"
+    unless replacement_ready?(connection.indexes(:versions), new_name, method)
       raise "Unexpected or invalid index #{new_name}"
     end
 
     remove_index :versions, name: old_name, algorithm: :concurrently, if_exists: true
   ensure
     execute "SET statement_timeout TO #{connection.quote(timeout)}" if timeout
+  end
+
+  def replacement_ready?(indexes, name, method)
+    index = indexes.find { |candidate| candidate.name == name }
+    index&.valid? && index.using == method && index.columns == ["integrity"] &&
+      index.where == "(integrity IS NOT NULL)"
   end
 end
