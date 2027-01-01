@@ -77,6 +77,65 @@ class DockerQuayTest < ActiveSupport::TestCase
     assert @package.versions.exists?(number: 'v21')
   end
 
+  test 'missing sync queues one page of new public images and resumes after a failed request' do
+    @registry.update!(rate_limit: 2)
+    @registry.packages.create!(ecosystem: 'docker', name: 'org/known')
+    url = 'https://quay.io/api/v1/repository?public=true'
+    image = { namespace: 'org', kind: 'image', is_public: true, name: 'one' }
+    page = [image, image, image.merge(name: 'known'), image.merge(name: 'private', is_public: false),
+            image.merge(name: 'chart', kind: 'application')]
+    stub_request(:get, url).to_return(body: { repositories: page, next_page: 'a+b=' }.to_json)
+    second = stub_request(:get, url + '&next_page=a%2Bb%3D')
+      .to_return(status: 503).then.to_return(body: { repositories: [image.merge(name: 'two')] }.to_json)
+
+    assert_equal 1, @registry.sync_missing_packages_async
+    assert_not_requested second
+    assert_equal [@registry.id, 'org/one'], SyncPackageWorker.jobs.last['args']
+    assert_raises(Ecosystem::Base::CatalogUnavailable) { Registry.find(@registry.id).sync_missing_packages_async }
+    assert_equal 1, Registry.find(@registry.id).sync_missing_packages_async
+    assert_equal [@registry.id, 'org/two'], SyncPackageWorker.jobs.last['args']
+    assert_nil @registry.reload.metadata['sync_missing_packages_cursor']
+    assert_equal 2, @registry.rate_limit
+  end
+
+  test 'discovery advances past known images but rejects a repeated cursor' do
+    @registry.save!
+    @registry.packages.create!(ecosystem: 'docker', name: 'org/known')
+    image = { namespace: 'org', kind: 'image', is_public: true, name: 'known' }
+    url = 'https://quay.io/api/v1/repository?public=true'
+    stub_request(:get, url).to_return(body: { repositories: [image], next_page: 'same' }.to_json)
+    stub_request(:get, url + '&next_page=same')
+      .to_return(body: { repositories: [image.merge(name: 'new')], next_page: 'same' }.to_json)
+    assert_no_difference -> { SyncPackageWorker.jobs.size } do
+      assert_equal 0, @registry.sync_missing_packages_async
+      assert_raises(Ecosystem::Base::CatalogUnavailable) { @registry.sync_missing_packages_async }
+    end
+    assert_equal 'same', @registry.reload.metadata['sync_missing_packages_cursor']
+  end
+
+  test 'failed enqueue leaves the cursor on the same page' do
+    @registry.save!
+    image = { namespace: 'org', kind: 'image', is_public: true, name: 'new' }
+    stub_request(:get, 'https://quay.io/api/v1/repository?public=true')
+      .to_return(body: { repositories: [image], next_page: 'next' }.to_json)
+    SyncPackageWorker.expects(:perform_bulk).raises(RuntimeError, 'queue unavailable')
+    assert_raises(RuntimeError) { @registry.sync_missing_packages_async }
+    assert_nil @registry.reload.metadata.to_h['sync_missing_packages_cursor']
+  end
+
+  test 'stale discovery cannot rewind the cursor or queue the same page again' do
+    @registry.save!
+    other = Registry.find(@registry.id)
+    image = { namespace: 'org', kind: 'image', is_public: true, name: 'new' }
+    stub_request(:get, 'https://quay.io/api/v1/repository?public=true')
+      .to_return(body: { repositories: [image], next_page: 'next' }.to_json)
+    other.merge_metadata_key('sync_missing_packages_cursor', 'newer')
+    assert_no_difference -> { SyncPackageWorker.jobs.size } do
+      assert_equal 0, @registry.sync_missing_packages_async
+    end
+    assert_equal 'newer', @registry.reload.metadata['sync_missing_packages_cursor']
+  end
+
   test 'namespace_package_names paginates via next_page cursor' do
     stub_request(:get, "https://quay.io/api/v1/repository?public=true&namespace=foo")
       .to_return(status: 200, body: '{"repositories":[{"namespace":"foo","name":"a"}],"next_page":"CUR"}', headers: { 'content-type' => 'application/json' })

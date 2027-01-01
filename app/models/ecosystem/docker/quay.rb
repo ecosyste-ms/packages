@@ -3,6 +3,51 @@
 module Ecosystem
   class Docker
     class Quay < Docker
+      CURSOR_KEY = 'sync_missing_packages_cursor'
+
+      def sync_missing_packages_incrementally?
+        true
+      end
+
+      def sync_missing_packages_async
+        cursor = @registry.metadata.to_h[CURSOR_KEY]
+        response = request(listing_url(cursor))
+        raise CatalogUnavailable, "Quay listing returned HTTP #{response.status}" unless response.success?
+
+        page = JSON.parse(response.body)
+        names = public_image_names(page)
+        next_cursor = page['next_page']
+        if !next_cursor.nil? && (!next_cursor.is_a?(String) || next_cursor.blank? || next_cursor == cursor)
+          raise CatalogUnavailable, 'Invalid Quay listing cursor'
+        end
+
+        @registry.with_lock do
+          next 0 if @registry.read_only? || @registry.metadata.to_h[CURSOR_KEY] != cursor
+
+          missing = names - @registry.packages.where(name: names).pluck(:name)
+          jobs = missing.map { |name| [@registry.id, name] }
+          queued = jobs.empty? ? [] : SyncPackageWorker.perform_bulk(jobs)
+          @registry.merge_metadata_key(CURSOR_KEY, next_cursor)
+          queued.compact.size
+        end
+      end
+
+      def public_image_names(page)
+        unless page.is_a?(Hash) && page['repositories'].is_a?(Array)
+          raise CatalogUnavailable, 'Invalid Quay repository listing'
+        end
+
+        page['repositories'].filter_map do |repo|
+          unless repo.is_a?(Hash) && %w[namespace name kind].all? { |key| repo[key].is_a?(String) && repo[key].present? } &&
+                 [true, false].include?(repo['is_public'])
+            raise CatalogUnavailable, 'Invalid Quay repository'
+          end
+          next unless repo['is_public'] == true && repo['kind'] == 'image'
+
+          "#{repo['namespace']}/#{repo['name']}"
+        end.uniq
+      end
+
       def registry_url(package, _version = nil)
         "https://quay.io/repository/#{package.name}"
       end
@@ -74,14 +119,18 @@ module Ecosystem
         list_repositories(namespace: namespace)
       end
 
+      def listing_url(cursor, namespace = nil)
+        url = "https://quay.io/api/v1/repository?public=true"
+        url += "&namespace=#{CGI.escape(namespace)}" if namespace
+        url += "&next_page=#{CGI.escape(cursor)}" if cursor
+        url
+      end
+
       def list_repositories(namespace: nil)
         names = []
         cursor = nil
         10_000.times do
-          url = "https://quay.io/api/v1/repository?public=true"
-          url += "&namespace=#{CGI.escape(namespace)}" if namespace
-          url += "&next_page=#{CGI.escape(cursor)}" if cursor
-          json = get_json(url)
+          json = get_json(listing_url(cursor, namespace))
           break unless json && json['repositories'].present?
           names.concat(json['repositories'].map { |r| "#{r['namespace']}/#{r['name']}" })
           cursor = json['next_page']
