@@ -957,6 +957,23 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     assert_equal actual_response.first['name'], @package.name
   end
 
+  test 'Docker PURLs distinguish the same image on Hub and Quay in single and bulk lookup' do
+    hub = Registry.create!(name: 'hub.docker.com', url: 'https://hub.docker.com', ecosystem: 'docker', default: true)
+    quay = Registry.create!(name: 'quay.io', url: 'https://quay.io', ecosystem: 'docker')
+    assert_empty Registry.supports_scheduled_sync.where(id: [hub.id, quay.id])
+    images = [hub, quay].map { |registry| registry.packages.create!(ecosystem: 'docker', name: 'library/python') }
+
+    [images.first.purl, images.last.purl, 'pkg:docker/python'].zip([images.first, images.last, images.first]).each do |purl, image|
+      get lookup_api_v1_packages_path, params: { purl: purl }
+      assert_response :success
+      assert_equal [image.id], Oj.load(response.body).pluck('id')
+
+      post bulk_lookup_api_v1_packages_path, params: { purls: [purl] }
+      assert_response :success
+      assert_equal [image.id], Oj.load(response.body).pluck('id')
+    end
+  end
+
   test 'lookup by purl docker no namespace' do
     @registry = Registry.create(name: 'hub.docker.com', url: 'https://hub.docker.com', ecosystem: 'docker')
     @package = @registry.packages.create(ecosystem: 'docker', name: 'library/python', namespace: 'library')

@@ -20,6 +20,7 @@ class PurlLookupResolver
   end
 
   def package_name(namespace: @purl.namespace)
+    namespace ||= "library" if @purl.type == "docker"
     return @purl.name if %w[alpm apk deb rpm].include?(@purl.type)
 
     separator = Ecosystem::Base.purl_type_to_namespace_separator(@purl.type)
@@ -40,6 +41,9 @@ class PurlLookupResolver
     end
     qualifiers = @purl.qualifiers || {}
     repository_url = qualifiers["repository_url"]
+    if @purl.type == "docker" && repository_url.blank?
+      return registries.where(default: true).or(registries.where(name: "hub.docker.com")).pluck(:id)
+    end
     if @purl.type == "brew" && repository_url.blank?
       registries = Registry.for_ecosystem_lookup(ecosystem)
     end
