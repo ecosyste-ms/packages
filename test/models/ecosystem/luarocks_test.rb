@@ -343,6 +343,7 @@ class LuarocksTest < ActiveSupport::TestCase
     {
       "dependency" => "build_dependencies = { '#{long}' }",
       "label" => "description = { labels = { '#{long}' } }",
+      "wide label" => "description = { labels = { '#{"\u20AC" * 400}' } }",
       "source" => "source.url = 'https://github.com/#{long}/demo'",
       "homepage" => "source.url = 'https://example.org/demo.zip' description = { homepage = 'https://github.com/#{long}/demo' }",
       "key" => "source.platforms = { \xFF = 'linux' }".b
