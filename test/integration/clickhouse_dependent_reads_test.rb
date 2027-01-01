@@ -403,15 +403,70 @@ class ClickhouseDependentReadsTest < ActionDispatch::IntegrationTest
     assert_equal "201", response.headers["total-count"]
   end
 
+  test "dependent totals stay separate by release scope and download filter" do
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
+    ENV["CLICKHOUSE_DEPENDENTS_REGISTRIES"] = "*"
+    counts
+    current = query("current_edge = 1 GROUP BY kind").to_return(body: {data: [{kind: "runtime", total: 12}]}.to_json)
+    query("FROM edges WHERE target = {target:UInt64} GROUP BY kind")
+      .to_return(body: {data: [{kind: "runtime", total: 18}]}.to_json)
+    kinds = dependent_package_kinds_api_v1_registry_package_path(**@params)
+    2.times do
+      get kinds
+      assert_equal({"runtime" => 12}, response.parsed_body)
+    end
+    assert_requested current, times: 1
+    get kinds, params: {latest: false}
+    assert_equal({"runtime" => 18}, response.parsed_body)
+
+    path = dependent_packages_api_v1_registry_package_path(**@params, page: 99999)
+    {100 => 21, 500 => 0}.each do |downloads, total|
+      filtered = query("count() AS total FROM serving", min_downloads: downloads)
+        .to_return(body: {data: [{total: total}]}.to_json)
+      2.times do
+        get path, params: {min_downloads: downloads}
+        assert_equal total.to_s, response.headers["total-count"]
+      end
+      assert_requested filtered, times: 1
+    end
+  end
+
+  test "pages share totals for a day while reading the requested IDs each time" do
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
+    ENV["CLICKHOUSE_DEPENDENTS_REGISTRIES"] = "*"
+    totals = query("FROM all_counts").to_return(
+      {body: {data: [{historical: 5000, current_count: 201}]}.to_json},
+      {body: {data: [{historical: 5001, current_count: 202}]}.to_json}
+    )
+    query("ORDER BY source", limit: 1, offset: 0).to_return(body: {data: [{source: @a.id}]}.to_json)
+    query("ORDER BY source", limit: 1, offset: 1).to_return(body: {data: [{source: @b.id}]}.to_json)
+    path = dependent_packages_api_v1_registry_package_path(**@params, per_page: 1)
+    get path
+    assert_equal ["first"], response.parsed_body.pluck("name")
+    assert_equal "201", response.headers["total-count"]
+    get path, params: {page: 2, latest: false}
+    assert_equal ["second"], response.parsed_body.pluck("name")
+    assert_equal "5000", response.headers["total-count"]
+    assert_requested totals, times: 1
+
+    travel 24.hours + 1.minute do
+      get path
+      assert_equal "202", response.headers["total-count"]
+    end
+  end
+
   test "unavailable or missing counts fall back to a real PostgreSQL relationship" do
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
     ENV["CLICKHOUSE_DEPENDENTS_REGISTRIES"] = "*"
     version = @a.versions.create!(number: "1.0.0", latest: true)
     version.dependencies.create!(package_id: @target.id, package_name: "rand", ecosystem: "cargo", requirements: "*", kind: "runtime")
-    query("FROM all_counts").to_return({status: 503}, {body: {data: []}.to_json})
+    totals = query("FROM all_counts").to_return({status: 503}, {body: {data: []}.to_json})
     2.times do
       get dependent_packages_api_v1_registry_package_path(**@params)
       assert_equal ["first"], response.parsed_body.pluck("name")
       assert_equal "postgresql", response.headers["X-Source"]
     end
+    get dependent_packages_api_v1_registry_package_path(**@params)
+    assert_requested totals, times: 3
   end
 end
