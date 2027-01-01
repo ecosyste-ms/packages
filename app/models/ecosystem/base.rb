@@ -515,7 +515,7 @@ module Ecosystem
       end
 
       Dir.mktmpdir do |dir|
-        success = system('wget', '-q', '-P', dir, url)
+        success = system('wget', '-q', '-P', dir, url, rlimit_fsize: BoundedArchive::MAX_STREAM_BYTES)
         downloaded = Dir.glob("#{dir}/*").first
 
         unless success && downloaded && File.exist?(downloaded)
@@ -525,10 +525,11 @@ module Ecosystem
         end
 
         if downloaded.end_with?('.tar.gz')
-          extracted_ok = system('tar', '-xzf', downloaded, '-C', dir)
-          extracted = Dir.glob("#{dir}/*").reject { |f| f.end_with?('.tar.gz') }.first
+          extracted = File.join(dir, 'APKINDEX')
+          extracted_ok = system('tar', '-xOzf', downloaded, 'APKINDEX', out: extracted,
+                                rlimit_fsize: BoundedArchive::MAX_BUFFERED_BYTES, rlimit_cpu: 120)
 
-          unless extracted_ok && extracted
+          unless extracted_ok && File.size?(extracted)
             Rails.logger.error "Failed to extract #{downloaded}, deleting stale cache if present"
             File.delete(cached_file) if cached_file.exist?
             return nil
@@ -552,7 +553,7 @@ module Ecosystem
 
     # Reads one file out of a gzipped tarball held in memory, ignoring the top level directory.
     def tarball_entry(body, filename)
-      Gem::Package::TarReader.new(Zlib::GzipReader.new(StringIO.new(body))).each do |entry|
+      BoundedArchive.each_tar_entry(body) do |entry|
         next unless entry.file? && entry.full_name.split('/', 2).last == filename
         return nil if entry.header.size > MAX_TARBALL_ENTRY_SIZE
         return entry.read
@@ -569,7 +570,7 @@ module Ecosystem
       packages = []
       package = repository ? {'r' => repository} : {}
 
-      File.foreach(file) do |line|
+      BoundedArchive.each_file_line(file) do |line|
         if line.blank?
           packages << package
           package = repository ? {'r' => repository} : {}

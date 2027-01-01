@@ -151,7 +151,7 @@ module Ecosystem
       end
 
       def each_build(body, &block)
-        decompress(body) { |io| Repodata.new(&block).parse(io) }
+        decompress(body) { |io| Repodata.new(&block).parse(BoundedArchive.new(io)) }
       end
 
       def prepare(names, platforms: @platforms)

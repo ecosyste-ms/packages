@@ -225,7 +225,7 @@ module Ecosystem
     def parse_summary_stream(io)
       buf = Hash.new { |h, k| h[k] = [] }
 
-      io.each_line do |line|
+      BoundedArchive.each_line(io) do |line|
         line_enc = sanitize_line_encoding(line.to_s.chomp("\n"))
 
         if line_enc.strip.empty?

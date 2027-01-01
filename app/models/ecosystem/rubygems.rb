@@ -39,7 +39,7 @@ module Ecosystem
     end
 
     def all_package_names
-      gems = Marshal.load(Gem::Util.gunzip(get_raw("#{@registry_url}/specs.4.8.gz")))
+      gems = Marshal.load(BoundedArchive.gunzip(get_raw("#{@registry_url}/specs.4.8.gz")))
       gems.map(&:first).uniq
     rescue
       []

@@ -89,7 +89,7 @@ module Ecosystem
 
       if !File.exist?(yaml_path) || File.mtime(yaml_path) < File.mtime(cached_pkg_path.to_s)
         Dir.mktmpdir('freebsd-packagesite') do |dir|
-          ok = system('bsdtar', '-xf', cached_pkg_path.to_s, '-C', dir, 'packagesite.yaml')
+          ok = system('bsdtar', '-xf', cached_pkg_path.to_s, '-C', dir, 'packagesite.yaml', rlimit_fsize: BoundedArchive::MAX_STREAM_BYTES, rlimit_cpu: 120)
           extracted = File.join(dir, 'packagesite.yaml')
 
           unless ok && File.exist?(extracted)
@@ -113,7 +113,7 @@ module Ecosystem
         return
       end
 
-      File.foreach(yaml_path) do |line|
+      BoundedArchive.each_file_line(yaml_path) do |line|
         line = line.strip
         next if line.blank?
 

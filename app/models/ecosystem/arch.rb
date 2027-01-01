@@ -237,7 +237,7 @@ module Ecosystem
         io = StringIO.new(response.body)
         io = Zlib::GzipReader.new(io) if response.body.b.start_with?("\x1f\x8b".b)
         begin
-          io.each_line do |line|
+          BoundedArchive.each_line(io, limit: BoundedArchive::MAX_BUFFERED_BYTES) do |line|
             line.strip!
             next if line == '[' || line == ']'
             line.delete_suffix!(',')

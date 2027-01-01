@@ -213,7 +213,7 @@ module Ecosystem
       return {} if file.nil? || !file.exist?
 
       entries = {}
-      File.foreach(file) do |raw|
+      BoundedArchive.each_file_line(file) do |raw|
         line = raw.chomp
         parts = line.split
         basename = parts.last
@@ -271,7 +271,7 @@ module Ecosystem
       return sqlite_path if sqlite_path.exist? && sqlite_path.size.positive?
 
       Dir.mktmpdir("openbsd-sqlports") do |dir|
-        ok = system("tar", "-xzf", tgz_file.to_s, "-C", dir, "share/sqlports")
+        ok = system("tar", "-xzf", tgz_file.to_s, "-C", dir, "share/sqlports", rlimit_fsize: BoundedArchive::MAX_STREAM_BYTES, rlimit_cpu: 120)
         extracted = File.join(dir, "share", "sqlports")
 
         unless ok && File.exist?(extracted)

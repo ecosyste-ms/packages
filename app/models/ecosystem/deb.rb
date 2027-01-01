@@ -140,7 +140,7 @@ module Ecosystem
       if magic.start_with?(GZIP_MAGIC)
         Zlib::GzipReader.open(file_path, &block)
       elsif magic.start_with?(XZ_MAGIC)
-        result = IO.popen(['xz', '--decompress', '--stdout', file_path.to_s], &block)
+        result = IO.popen(['xz', '--memlimit-decompress=256MiB', '--decompress', '--stdout', file_path.to_s], &block)
         # IO.popen doesn't raise when xz fails part way, so a truncated index would pass as a short one
         raise SourcesDecompressionError, "xz failed to decompress #{file_path} (#{$?})" unless $?.success?
         result
@@ -156,7 +156,7 @@ module Ecosystem
       current_entry = []
 
       open_sources(file_path) do |gz|
-        gz.each_line do |line|
+        BoundedArchive.each_line(gz) do |line|
           if line.strip.empty?
             unless current_entry.empty?
               entry_text = current_entry.join("\n")

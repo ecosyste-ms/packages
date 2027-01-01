@@ -230,9 +230,9 @@ class IpsTest < ActiveSupport::TestCase
   end
 
   test 'summary_packages returns an empty hash for an empty catalog' do
-    @ecosystem.stubs(:download_and_cache).returns('/tmp/catalog.summary.C')
-    File.stubs(:read).with('/tmp/catalog.summary.C').returns('')
-
-    assert_equal({}, @ecosystem.summary_packages)
+    Tempfile.create('catalog.summary.C') do |file|
+      @ecosystem.stubs(:download_and_cache).returns(file.path)
+      assert_equal({}, @ecosystem.summary_packages)
+    end
   end
 end

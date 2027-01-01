@@ -90,7 +90,7 @@ module Ecosystem
       raise "Failed to download packages.json.br from #{packages_url}: #{response.status}" unless response.success?
 
       begin
-        decompressed = Brotli.inflate(response.body)
+        decompressed = BoundedArchive.read_all(Brotli::Reader.new(StringIO.new(response.body)))
       rescue Brotli::Error => e
         raise "Failed to decompress packages.json.br from #{packages_url}: #{e.message}"
       end
