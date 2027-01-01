@@ -186,15 +186,20 @@ class LuarocksTest < ActiveSupport::TestCase
     manifest("1-1")
     rockspec("1-1", <<~LUA)
       source = { url = 'https://example.org/demo.zip', tag = nil }
-      description = { summary = 'Demo', license = 'MIT' }
+      description = { summary = 'Demo', license = 'MIT', labels = { 'demo', nil }, nil }
       description.license = nil
       dependencies = nil
       external_dependencies = nil
     LUA
     metadata = @registry.sync_package("demo").versions.sole.metadata
     assert_equal({ "url" => "https://example.org/demo.zip" }, metadata["source"])
-    assert_equal({ "summary" => "Demo" }, metadata["description"])
+    assert_equal({ "summary" => "Demo", "labels" => ["demo"] }, metadata["description"])
     refute metadata.key?("external_dependencies")
+  end
+
+  test "keeps a table with a quoted number key as a map" do
+    fields = Ecosystem::Luarocks::Rockspec.new("external_dependencies = { ['1'] = { header = 'foo.h' } }").parse
+    assert_equal({ "1" => { "header" => "foo.h" } }, fields["external_dependencies"])
   end
 
   test "bounds declaration reads and string expansion" do

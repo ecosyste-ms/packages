@@ -198,14 +198,13 @@ module Ecosystem
           if @token == "[" || (@token.is_a?(String) && @following == "=")
             key = field_key
           else
-            index += 1
-            key = index.to_s
+            key = index += 1
           end
           entries[key] = value(depth)
           raise Invalid unless @token == "}" || accept(",") || accept(";")
         end
         entries.compact!
-        entries.size == index ? entries.values : entries
+        entries.keys == [*1..entries.size] ? entries.values : entries.transform_keys(&:to_s)
       end
     end
   end
