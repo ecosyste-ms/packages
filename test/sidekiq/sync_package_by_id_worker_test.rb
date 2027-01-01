@@ -16,6 +16,24 @@ class SyncPackageByIdWorkerTest < ActiveSupport::TestCase
     assert_nil package.last_synced_at
   end
 
+  test "a critical refresh makes a scheduled historical fetch unnecessary" do
+    @package.update!(status: "active", last_synced_at: 2.months.ago)
+    @registry.stubs(:pending_package_syncs).returns(0)
+    SyncPackageByIdWorker.clear
+    @registry.sync_one_percent_of_packages
+    @package.sync_async
+    historical, ping = SyncPackageByIdWorker.jobs
+    assert_equal "low", historical["queue"]
+    assert_equal "critical", ping["queue"]
+    Package.any_instance.expects(:sync).once
+    worker = SyncPackageByIdWorker.new
+    worker.perform(*ping["args"])
+    @package.update!(last_synced_at: Time.current)
+    worker.perform(*historical["args"])
+  ensure
+    SyncPackageByIdWorker.clear
+  end
+
   test "perform calls Package#sync" do
     Package.any_instance.expects(:sync)
     SyncPackageByIdWorker.new.perform(@registry.id, @package.id)

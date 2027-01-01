@@ -1060,7 +1060,8 @@ class Registry < ApplicationRecord
     return if deno_archive? || sync_in_batches?
 
     budget = ecosystem_instance.historical_sync_budget(period)
-    limit = [one_percent_of_packages_count, budget].compact.min - pending_package_syncs
+    pending = pending_package_syncs(period, historical_only: budget.nil?)
+    limit = [one_percent_of_packages_count, budget].compact.min - pending
     return unless limit.positive?
 
     ids = packages.active.outdated.order('RANDOM()').limit(limit).pluck(:id)
@@ -1068,19 +1069,24 @@ class Registry < ApplicationRecord
 
     start = Time.current.to_f
     times = ids.each_index.map { |i| start + i * period.to_f / ids.size }
-    SyncPackageByIdWorker.set(queue: 'low').perform_bulk(ids.map { |package_id| [id, package_id] }, at: times)
+    SyncPackageByIdWorker.set(queue: 'low').perform_bulk(ids.map { |package_id| [id, package_id, true] }, at: times)
   end
 
-  def pending_package_syncs
+  def pending_package_syncs(period, historical_only:)
     # Redis scans can return the same job more than once.
     pending = Set.new
-    %w[critical low].each do |queue|
-      Sidekiq::Queue.new(queue).each do |job|
-        pending << job.jid if %w[SyncPackageByIdWorker SyncPackageWorker].include?(job.klass) && job.args.first == id
-      end
+    record = lambda do |job|
+      next unless %w[SyncPackageByIdWorker SyncPackageWorker].include?(job.klass) && job.args.first == id
+      next if historical_only && !(job.klass == 'SyncPackageByIdWorker' && job.queue == 'low')
+
+      pending << job.jid
     end
-    Sidekiq::ScheduledSet.new.scan('SyncPackageByIdWorker').each do |job|
-      pending << job.jid if job.klass == 'SyncPackageByIdWorker' && job.args.first == id && job.queue == 'low'
+
+    queues = historical_only ? %w[low] : %w[critical low]
+    queues.each { |queue| Sidekiq::Queue.new(queue).each(&record) }
+    cutoff = Time.current + period
+    [Sidekiq::ScheduledSet.new, Sidekiq::RetrySet.new].each do |set|
+      set.scan('SyncPackage').each { |job| record.call(job) if job.at <= cutoff }
     end
     pending.size
   end
