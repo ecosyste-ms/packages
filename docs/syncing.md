@@ -79,7 +79,7 @@ Polling and pings handle most updates, but packages can still fall behind. Sever
 |---|---|---|
 | Every 15 min | `packages:sync_least_recent` | [`Package.sync_least_recent_async`](../app/models/package.rb) -- a random batch of active packages, on unthrottled registries, not synced in over a month |
 | Every 30 min | `packages:sync_least_recent_top` | [`Package.sync_least_recent_top_async`](../app/models/package.rb) -- a random batch of top-2% packages not synced in over 12 hours |
-| Every 20 min | `packages:sync_worst_one_percent` | [`Registry.sync_worst_one_percent`](../app/models/registry.rb) -- finds the registry with the highest [`outdated_percentage`](../app/models/registry.rb) and syncs a batch of its outdated packages at random, capped at that registry's throttle budget |
+| Every 20 min | `packages:sync_worst_one_percent` | [`Registry.sync_worst_one_percent`](../app/models/registry.rb) spreads a random sample of outdated packages across the next 20 minutes on `low`. |
 | Hourly | `packages:sync_batch_registries_outdated` | [`Registry.sync_in_batches_outdated`](../app/models/registry.rb) -- for batch-sync registries (deb, conda, vcpkg, alpine, nixpkgs, bower, julia, adelie, postmarketos), syncs a batch of outdated packages each |
 | Hourly | `packages:sync_outdated_docker` | a random batch of [outdated](../app/models/package.rb) Docker packages |
 | Daily (midnight) | `packages:sync_missing` | [`Registry.sync_all_missing_packages_async`](../app/models/registry.rb) -- imports up to 5,000 missing package names per registry. Distribution importers that compare catalogue versions also refresh up to 1,000 active packages with missing or relisted releases. The version scan continues after the new package limit is reached. |
@@ -105,7 +105,7 @@ The catch-up sweeps above weight their effort toward packages that matter most:
 
 - **Top 2% packages** (by ranking percentile, based on downloads, dependents, stars, forks) are picked up by `sync_least_recent_top_async` once they're more than 12 hours stale. ([source](../app/models/package.rb#L85))
 - **Everything else** enters the `sync_least_recent_async` pool once stale for over a month. ([source](../app/models/package.rb#L81))
-- **Worst-performing registry** -- [`sync_worst_one_percent`](../app/models/registry.rb#L423) finds whichever registry has the highest percentage of outdated packages and syncs 1% of them at random.
+- **Worst-performing registry** -- The registry with the highest percentage of outdated packages gets a batch based on 1% of its active packages. The importer can cap the batch with `historical_sync_budget`. For throttled registries, queued package syncs and scheduled syncs or retries due within the window reduce the batch. For unthrottled registries, only outstanding historical refreshes count. The sweep skips a window if either `critical` or `low` has more than 10,000 jobs.
 
 ## Enrichment jobs
 

@@ -1057,15 +1057,42 @@ class Registry < ApplicationRecord
   end
 
   def sync_one_percent_of_packages(period: 20.minutes)
-    budget = sync_budget(period)
-    # Reserve a third of the Hugging Face throttle for new models and recent updates.
-    budget -= budget / 3 if budget && ecosystem.casecmp?('huggingface')
-    limit = [one_percent_of_packages_count, budget].compact.min
-    packages.active.outdated.order('RANDOM()').limit(limit).each(&:sync_async)
+    return if deno_archive? || sync_in_batches?
+
+    budget = ecosystem_instance.historical_sync_budget(period)
+    pending = pending_package_syncs(period, historical_only: budget.nil?)
+    limit = [one_percent_of_packages_count, budget].compact.min - pending
+    return unless limit.positive?
+
+    ids = packages.active.outdated.order('RANDOM()').limit(limit).pluck(:id)
+    return if ids.empty?
+
+    start = Time.current.to_f
+    times = ids.each_index.map { |i| start + i * period.to_f / ids.size }
+    SyncPackageByIdWorker.set(queue: 'low').perform_bulk(ids.map { |package_id| [id, package_id, true] }, at: times)
+  end
+
+  def pending_package_syncs(period, historical_only:)
+    # Redis scans can return the same job more than once.
+    pending = Set.new
+    record = lambda do |job|
+      next unless %w[SyncPackageByIdWorker SyncPackageWorker].include?(job.klass) && job.args.first == id
+      next if historical_only && !(job.klass == 'SyncPackageByIdWorker' && job.queue == 'low')
+
+      pending << job.jid
+    end
+
+    queues = historical_only ? %w[low] : %w[critical low]
+    queues.each { |queue| Sidekiq::Queue.new(queue).each(&record) }
+    cutoff = Time.current + period
+    [Sidekiq::ScheduledSet.new, Sidekiq::RetrySet.new].each do |set|
+      set.scan('SyncPackage').each { |job| record.call(job) if job.at <= cutoff }
+    end
+    pending.size
   end
 
   def self.sync_worst_one_percent
-    return if Sidekiq::Queue.new('critical').size > 10_000
+    return if %w[critical low].any? { |queue| Sidekiq::Queue.new(queue).size > 10_000 }
     Registry.frequently_synced.sort_by(&:outdated_percentage).last.sync_one_percent_of_packages
   end
 

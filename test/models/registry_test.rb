@@ -921,7 +921,8 @@ class RegistryTest < ActiveSupport::TestCase
     @registry.stubs(:one_percent_of_packages_count).returns(4000)
     @registry.rate_limit = 1
     scope = mock
-    scope.expects(:limit).with(1200).returns([])
+    @registry.stubs(:pending_package_syncs).returns(0)
+    scope.expects(:limit).with(1200).returns(stub(pluck: []))
     @registry.packages.stubs(:active).returns(stub(outdated: stub(order: scope)))
     @registry.sync_one_percent_of_packages(period: 20.minutes)
   end
@@ -929,14 +930,64 @@ class RegistryTest < ActiveSupport::TestCase
   test 'sync_one_percent_of_packages uses one_percent when unthrottled' do
     @registry.stubs(:one_percent_of_packages_count).returns(300)
     scope = mock
-    scope.expects(:limit).with(300).returns([])
+    @registry.stubs(:pending_package_syncs).returns(0)
+    scope.expects(:limit).with(300).returns(stub(pluck: []))
     @registry.packages.stubs(:active).returns(stub(outdated: stub(order: scope)))
     @registry.sync_one_percent_of_packages
   end
 
-  test 'sync_worst_one_percent skips when critical queue is backed up' do
-    Sidekiq::Queue.any_instance.stubs(:size).returns(20_000)
+  test 'historical sweeps skip archived and batch registries before inspecting queues' do
+    Sidekiq::Queue.expects(:new).never
+    { 'deno.land' => 'deno', 'conda.example.org' => 'conda' }.each do |host, ecosystem|
+      registry = Registry.create!(name: host, url: "https://#{host}", ecosystem: ecosystem)
+      registry.sync_one_percent_of_packages
+    end
+  end
+
+  test 'historical refresh counts waiting syncs for this registry and stops at capacity' do
+    @registry.rate_limit = 1
+    queued = stub(jid: 'recent', klass: 'SyncPackageWorker', args: [@registry.id, 'new-gem'])
+    other = stub(klass: 'SyncPackageByIdWorker', args: [@registry.id + 1, 2])
+    waiting = stub(jid: 'waiting', klass: 'SyncPackageByIdWorker', args: [@registry.id, 3])
+    scheduled = stub(jid: 'scheduled', klass: 'SyncPackageByIdWorker', args: [@registry.id, 4], queue: 'low', at: 1.second.from_now)
+    release = stub(jid: 'release', klass: 'SyncPackageWorker', args: [@registry.id, 'foo'], at: 2.seconds.from_now)
+    retrying = stub(jid: 'retry', klass: 'SyncPackageByIdWorker', args: [@registry.id, 5], at: 2.seconds.from_now)
+    Sidekiq::Queue.stubs(:new).with('critical').returns([queued, other])
+    Sidekiq::Queue.stubs(:new).with('low').returns([waiting])
+    Sidekiq::ScheduledSet.stubs(:new).returns(stub(scan: [scheduled, scheduled, release]))
+    Sidekiq::RetrySet.stubs(:new).returns(stub(scan: [retrying, stub(at: 1.hour.from_now)]))
+    3.times do |i|
+      @registry.packages.create!(name: "gem-#{i}", ecosystem: 'rubygems', status: 'active', last_synced_at: 2.months.ago)
+    end
+    SyncPackageByIdWorker.clear
+    @registry.sync_one_percent_of_packages(period: 5.seconds)
+    assert_empty SyncPackageByIdWorker.jobs
+    @registry.sync_one_percent_of_packages(period: 6.seconds)
+    assert_equal 1, SyncPackageByIdWorker.jobs.size
+  ensure
+    SyncPackageByIdWorker.clear
+  end
+
+  test 'unthrottled historical syncs only deduct outstanding historical jobs' do
+    @registry.stubs(:one_percent_of_packages_count).returns(2)
+    release = stub(jid: 'release', klass: 'SyncPackageWorker', args: [@registry.id, 'foo'], at: 1.minute.from_now)
+    waiting = stub(jid: 'waiting', klass: 'SyncPackageByIdWorker', args: [@registry.id, 3], queue: 'low')
+    Sidekiq::Queue.stubs(:new).with('low').returns([waiting])
+    Sidekiq::ScheduledSet.stubs(:new).returns(stub(scan: [release]))
+    Sidekiq::RetrySet.stubs(:new).returns(stub(scan: []))
+    2.times { |i| @registry.packages.create!(name: "old-#{i}", ecosystem: 'rubygems', status: 'active', last_synced_at: 6.weeks.ago) }
+    SyncPackageByIdWorker.clear
+    @registry.sync_one_percent_of_packages
+    assert_equal 1, SyncPackageByIdWorker.jobs.size
+  ensure
+    SyncPackageByIdWorker.clear
+  end
+
+  test 'sync_worst_one_percent skips when either queue is backed up' do
+    Sidekiq::Queue.stubs(:new).with('critical').returns(stub(size: 20_000), stub(size: 0))
+    Sidekiq::Queue.stubs(:new).with('low').returns(stub(size: 20_000))
     Registry.any_instance.expects(:sync_one_percent_of_packages).never
+    Registry.sync_worst_one_percent
     Registry.sync_worst_one_percent
   end
 

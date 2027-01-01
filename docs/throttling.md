@@ -14,7 +14,7 @@ The workers that share `:registry_host` all take `registry_id` as their first ar
 |---|---|
 | [`SyncPackageWorker`](../app/sidekiq/sync_package_worker.rb) | `Registry#sync_packages_async` (recent-changes polling, missing-package discovery) |
 | [`SyncPackageVersionWorker`](../app/sidekiq/sync_package_version_worker.rb) | Go index discovery |
-| [`SyncPackageByIdWorker`](../app/sidekiq/sync_package_by_id_worker.rb) | `Package#sync_async` (catch-up sweeps, ping endpoints) |
+| [`SyncPackageByIdWorker`](../app/sidekiq/sync_package_by_id_worker.rb) | `Package#sync_async` on `critical` and `Registry#sync_one_percent_of_packages` on `low`. Historical jobs only fetch packages that are still active and outdated when they run. |
 | [`CheckPackageStatusWorker`](../app/sidekiq/check_package_status_worker.rb) | `Package#check_status_async` |
 
 `Registry.host_for` and `Registry.rate_limit_for` are backed by a class-level `pluck` of the whole registries table with a 60-second TTL. Each sidekiq process re-reads the table once a minute, so a `rate_limit` change made from a console reaches every worker within 60 seconds without a restart.
