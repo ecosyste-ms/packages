@@ -4,10 +4,15 @@ module Ecosystem
   class Helm < Base
     API_COOLDOWN = "packages:#{Rails.env}:artifacthub.io:cooldown".freeze
 
+    class CooldownActive < RateLimited; end
+    class DependenciesDeferred < DependenciesUnavailable
+      alias delay retry_after
+    end
+
     def request(url, options = {})
       return super unless url.start_with?('https://artifacthub.io/api/')
 
-      with_request_cooldown(API_COOLDOWN, url) { super }
+      with_request_cooldown(API_COOLDOWN, url, deferred: CooldownActive) { super }
     end
 
     def registry_url(package, version = nil)
@@ -86,6 +91,8 @@ module Ecosystem
           ecosystem: self.class.name.demodulize.downcase,
         }
       end
+    rescue CooldownActive => error
+      raise DependenciesDeferred.new(error.message, retry_at: error.delay.seconds.from_now)
     rescue RateLimited => error
       raise DependenciesUnavailable.new(error.message, retry_at: error.delay.seconds.from_now)
     rescue

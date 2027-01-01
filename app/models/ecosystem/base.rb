@@ -30,9 +30,9 @@ module Ecosystem
       end
     end
 
-    def with_request_cooldown(key, url, error: RateLimited)
+    def with_request_cooldown(key, url, error: RateLimited, deferred: error)
       remaining = RequestCooldown.remaining(key)
-      raise error.new("#{URI(url).host} cooldown active", remaining) if remaining.positive?
+      raise deferred.new("#{URI(url).host} cooldown active", remaining) if remaining.positive?
 
       response = yield
       return response unless response.status == 429

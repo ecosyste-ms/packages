@@ -1,4 +1,4 @@
-require_relative '../../lib/npm_deferral'
+require_relative '../../lib/registry_deferral'
 
 SidekiqUniqueJobs.configure do |config|
   config.lock_ttl        = 1.hour.to_i
@@ -19,7 +19,7 @@ Sidekiq.configure_server do |config|
   end
 
   config.server_middleware do |chain|
-    chain.add NpmDeferral
+    chain.add RegistryDeferral
     chain.add SidekiqUniqueJobs::Middleware::Server
   end
 

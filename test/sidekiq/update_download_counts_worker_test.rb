@@ -224,7 +224,7 @@ class UpdateDownloadCountsWorkerTest < ActiveSupport::TestCase
     worker = UpdateDownloadCountsWorker
     jid = worker.perform_async(@registry.id, ['aaa'])
     worker.jobs.sole['retry_count'] = 2
-    Sidekiq::Testing.server_middleware { |chain| chain.add NpmDeferral }
+    Sidekiq::Testing.server_middleware { |chain| chain.add RegistryDeferral }
     started = Time.now.to_f
     worker.perform_one
     job = worker.jobs.sole
@@ -232,7 +232,7 @@ class UpdateDownloadCountsWorkerTest < ActiveSupport::TestCase
     assert_equal 2, job['retry_count']
     assert_operator job.fetch('at'), :>=, started + 89
   ensure
-    Sidekiq::Testing.server_middleware { |chain| chain.remove NpmDeferral }
+    Sidekiq::Testing.server_middleware { |chain| chain.remove RegistryDeferral }
   end
 
   test 'a status check respects the registry cooldown and preserves the package status' do
