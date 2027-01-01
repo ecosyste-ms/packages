@@ -30,6 +30,37 @@ class HelmTest < ActiveSupport::TestCase
     REDIS.del(Ecosystem::Helm::API_COOLDOWN)
   end
 
+  test 'a dependency retry waits out a local cooldown with its original job and retry count' do
+    @registry.save!
+    package = @registry.packages.create!(name: 'foo/bar', ecosystem: 'helm')
+    version = package.versions.create!(number: '1.0.0', registry_id: @registry.id)
+    url = 'https://artifacthub.io/api/v1/packages/helm/foo/bar/1.0.0'
+    stub_request(:get, url).to_return(status: 429, headers: { 'Retry-After' => '300' })
+    worker = RetryVersionDependenciesWorker
+    worker.clear
+    Sidekiq::Testing.server_middleware { |chain| chain.add RegistryDeferral }
+    jid = worker.perform_async(@registry.id, version.id)
+    worker.jobs.sole['retry_count'] = 3
+    REDIS.set(Ecosystem::Helm::API_COOLDOWN, 1, ex: 120)
+    started = Time.now.to_f
+
+    worker.perform_one
+    assert_not_requested :get, url
+    job = worker.jobs.sole
+    assert_equal jid, job['jid']
+    assert_equal 3, job['retry_count']
+    assert_operator job.fetch('at'), :>=, started + 119
+
+    REDIS.del(Ecosystem::Helm::API_COOLDOWN)
+    error = assert_raises(Ecosystem::Base::DependenciesUnavailable) { worker.perform_one }
+    assert_in_delta 300, error.retry_after, 2
+    assert_requested :get, url, times: 1
+  ensure
+    Sidekiq::Testing.server_middleware { |chain| chain.remove RegistryDeferral }
+    RetryVersionDependenciesWorker.clear
+    REDIS.del(Ecosystem::Helm::API_COOLDOWN)
+  end
+
   test 'rate limited dependencies on an older release retry independently' do
     @registry.save!
     package = @registry.packages.create!(name: 'foo/bar', ecosystem: 'helm')
