@@ -5,8 +5,8 @@ class SyncArchPackagesWorker
   sidekiq_throttle_as :registry_host
 
   def perform(registry_id, names)
-    registry = Registry.find_by(id: registry_id, ecosystem: 'arch')
-    return unless registry
+    registry = Registry.find_for_sync(registry_id)
+    return unless registry&.ecosystem == 'arch'
 
     registry.ecosystem_instance.sync_recent_packages(names)
   end

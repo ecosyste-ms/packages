@@ -9,8 +9,8 @@ class SyncPackageWorker
 
   # Include the change timestamp in the job lock so a running sync cannot suppress a newer release.
   def perform(registry_id, name, force = false, changed_at = nil, expected_versions = nil, attempt = 0)
-    registry = Registry.find_by_id(registry_id)
-    return if registry.nil? || registry.read_only? || registry.sync_in_batches?
+    registry = Registry.find_for_sync(registry_id)
+    return if registry.nil? || registry.sync_in_batches?
 
     if expected_versions.present? && registry.ecosystem_instance.is_a?(Ecosystem::Nuget)
       missing = registry.ecosystem_instance.missing_registration_versions(name, expected_versions)

@@ -42,6 +42,13 @@ module RegistryLifecycle
     }
   end
 
+  class_methods do
+    def find_for_sync(id)
+      registry = find_by_id(id)
+      registry unless registry&.read_only?
+    end
+  end
+
   def read_only?
     RegistryLifecycle.read_only_names.include?(name.to_s.downcase) ||
       metadata&.dig('lifecycle', 'status') == 'read_only' ||
