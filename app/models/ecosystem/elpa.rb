@@ -55,7 +55,8 @@ module Ecosystem
 
     def extract_fields(page)
       page.at_css('dl').element_children.slice_before { |node| node.name == 'dt' }.to_h do |term, *values|
-        [term.text, values.map(&:text).join(', ')]
+        texts = values.map(&:text)
+        [term.text, term.text == 'Maintainer' ? texts : texts.join(', ')]
       end
     end
 
@@ -75,16 +76,26 @@ module Ecosystem
 
     def versions_metadata(pkg_metadata, existing_version_numbers = [])
       fields = extract_fields(pkg_metadata[:page])
-      filename, date = fields['Latest'].split(', ', 3)
-      version = filename.delete_prefix("#{pkg_metadata[:name]}-").partition('.tar').first
+      filename, date = fields['Latest'].to_s.split(', ', 3)
+      version = filename.to_s[/\A#{Regexp.escape(pkg_metadata[:name])}-(\S+)\.tar(?: \(\.sig\))?\z/, 1]
+      return [] unless version
+
       [{ number: version, published_at: date }]
     end
 
     def maintainers_metadata(name)
       pkg = fetch_package_metadata(name)
       fields = extract_fields(pkg[:page])
-      fields['Maintainer'].split(',').filter_map do |entry|
-        contact = entry.strip
+      Array(fields['Maintainer']).flat_map { |text| parse_maintainers(text) }
+    rescue StandardError
+      []
+    end
+
+    def parse_maintainers(text)
+      # A comma before the address can be part of a display name.
+      text.split(',').slice_after { |part| part.include?('@') }.filter_map do |parts|
+        contact = parts.last.strip
+        contact = parts.join(',').strip if contact.match?(/\A[^<>]+</)
         display, address = contact.match(/\A([^<>]*)<([^<>]+)>\z/)&.captures
         email = address ? address.strip : contact
         next unless email.match?(URI::MailTo::EMAIL_REGEXP)
@@ -95,8 +106,6 @@ module Ecosystem
           email: email
         }
       end
-    rescue StandardError
-      []
     end
   end
 end

@@ -119,6 +119,14 @@ class ElpaTest < ActiveSupport::TestCase
     assert_equal '', metadata[:repository_url]
   end
 
+  test 'an unversioned ELPA archive does not create a release' do
+    registry = Registry.new(name: 'elpa.gnu.org', url: 'https://elpa.gnu.org/packages', ecosystem: 'elpa')
+    ecosystem = Ecosystem::Elpa.new(registry)
+    stub_request(:get, 'https://elpa.gnu.org/packages/avy.html').to_return(body: file_fixture('elpa/avy.html'))
+
+    assert_empty ecosystem.versions_metadata(ecosystem.package_metadata('avy'))
+  end
+
   test 'NonGNU ELPA reads both maintainers and the website that follows them' do
     stub_request(:get, "https://elpa.nongnu.org/nongnu/magit.html")
       .to_return({ status: 200, body: file_fixture('elpa/magit.html') })
@@ -133,6 +141,20 @@ class ElpaTest < ActiveSupport::TestCase
     assert_equal 'https://github.com/magit/magit', metadata[:repository_url]
     assert_equal [{ number: '4.7.2', published_at: '2026-Nov-08' }], @ecosystem.versions_metadata(metadata)
     assert_requested(:get, "https://elpa.nongnu.org/nongnu/magit.html", times: 1)
+  end
+
+  test 'maintainers_metadata preserves commas in names alongside address-only contacts' do
+    html = <<~HTML
+      <dl>
+        <dt>Maintainer</dt>
+        <dd>team@example.org,other@example.org, Doe,John &lt;john@example.org&gt;</dd>
+        <dd>Smith, Alex &lt;alex@example.org&gt;</dd>
+      </dl>
+    HTML
+    stub_request(:get, 'https://elpa.nongnu.org/nongnu/example.html').to_return(body: html)
+
+    assert_equal ['team@example.org', 'other@example.org', 'Doe,John', 'Smith, Alex'],
+      @ecosystem.maintainers_metadata('example').pluck(:name)
   end
 
   test 'maintainers_metadata keeps addresses without names and skips invalid entries' do
