@@ -23,6 +23,6 @@ class SyncPackageWorker
       end
     end
 
-    registry.sync_package(name, force: force)
+    RegistryMetrics.sync(registry.ecosystem, 'by_name') { registry.sync_package(name, force: force) }
   end
 end

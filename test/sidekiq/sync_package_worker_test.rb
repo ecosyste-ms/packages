@@ -11,6 +11,22 @@ class SyncPackageWorkerTest < ActiveSupport::TestCase
     assert_not_requested :get, %r{https://}
   end
 
+  test 'unavailable metrics do not prevent a successful sync or mask a registry failure' do
+    Appsignal.stubs(:increment_counter).raises(RuntimeError, 'metrics unavailable')
+    Appsignal.stubs(:add_distribution_value).raises(RuntimeError, 'metrics unavailable')
+    registry = Registry.create!(name: 'npmjs.org', url: 'https://registry.npmjs.org', ecosystem: 'npm')
+    stub_request(:get, 'https://registry.npmjs.org/base62')
+      .to_return(body: file_fixture('npm/base62')).then.to_return(status: 429, headers: { 'Retry-After' => '120' })
+
+    worker = SyncPackageWorker.new
+    worker.perform(registry.id, 'base62', true)
+    assert registry.packages.find_by!(name: 'base62').versions.exists?
+    error = assert_raises(Ecosystem::Npm::RateLimited) { worker.perform(registry.id, 'base62', true) }
+    assert_in_delta 120, error.delay, 2
+  ensure
+    REDIS.del(Ecosystem::Npm::Cooldown.key('registry.npmjs.org'))
+  end
+
   test 'forced npm updates still reach the registry during cooldown' do
     registry = Registry.create!(name: 'npmjs.org', url: 'https://registry.npmjs.org', ecosystem: 'npm')
     package = registry.packages.create!(name: 'base62', ecosystem: 'npm', last_synced_at: 1.hour.ago)
