@@ -209,7 +209,24 @@ class BaseTest < ActiveSupport::TestCase
     FileUtils.rm_f(cached_file)
   end
 
-  test 'download_and_cache deletes stale cache when download fails' do
+  test 'a late download failure preserves a concurrent refresh' do
+    key = "race-#{SecureRandom.hex(8)}"
+    cached = Rails.root.join('tmp', 'cache', 'ecosystems', key)
+    url = 'https://example.com/index'
+    stub_request(:get, url).to_return do
+      File.write(cached, 'fresh index')
+      { status: 404 }
+    end
+
+    assert_nil @ecosystem.download_and_cache(url, key)
+    assert_equal cached, @ecosystem.download_and_cache(url, key)
+    assert_equal 'fresh index', cached.read
+    assert_requested :get, url, times: 1
+  ensure
+    FileUtils.rm_f(cached)
+  end
+
+  test 'download_and_cache leaves expired files untouched and refuses to serve them' do
     cache_dir = Rails.root.join('tmp', 'cache', 'ecosystems')
     FileUtils.mkdir_p(cache_dir)
     cached_file = cache_dir.join('test-stale-cache')
@@ -221,7 +238,10 @@ class BaseTest < ActiveSupport::TestCase
     result = @ecosystem.download_and_cache('https://nonexistent.example.com/file.tar.gz', 'test-stale-cache', ttl: 0.seconds)
 
     assert_nil result
-    assert_not cached_file.exist?, 'Stale cache should be deleted after failed download'
+    assert_equal 'old stale content', cached_file.read
+    assert_equal old_time.to_i, cached_file.mtime.to_i
+  ensure
+    FileUtils.rm_f(cached_file)
   end
 
   test 'parse_apkindex returns empty array when file is nil' do

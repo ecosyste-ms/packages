@@ -532,7 +532,6 @@ module Ecosystem
       cached_file
     rescue Faraday::Error, RegistryDownload::Failed, RemoteResponseLimit::Exceeded, URI::InvalidURIError => e
       Rails.logger.error "Failed to download #{url}: #{e.message}"
-      FileUtils.rm_f(cached_file)
       nil
     end
 
