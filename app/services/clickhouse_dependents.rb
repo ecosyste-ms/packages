@@ -49,10 +49,12 @@ class ClickhouseDependents < ClickhouseReader
   end
 
   def counts
-    row = query("SELECT historical, current_count FROM all_counts WHERE id = {target:UInt64}").first
-    return unless row
+    cached_total(:counts) do
+      row = query("SELECT historical, current_count FROM all_counts WHERE id = {target:UInt64}").first
+      next unless row
 
-    { historical: Integer(row.fetch("historical")), latest: Integer(row.fetch("current_count")) }
+      { historical: Integer(row.fetch("historical")), latest: Integer(row.fetch("current_count")) }
+    end
   end
 
   def kinds(latest: true, **filters)
@@ -60,17 +62,30 @@ class ClickhouseDependents < ClickhouseReader
     if filters.any?
       where += " AND source IN (SELECT source FROM serving WHERE #{ranked_conditions(latest, filters)})"
     end
-    rows = query(<<~SQL, filters)
-      SELECT kind, count() AS total
-      FROM edges WHERE #{where}
-      GROUP BY kind
-    SQL
-    rows.to_h { |row| [row.fetch("kind"), Integer(row.fetch("total"))] }
+    cached_total(:kinds, latest, filters) do
+      rows = query(<<~SQL, filters)
+        SELECT kind, count() AS total
+        FROM edges WHERE #{where}
+        GROUP BY kind
+      SQL
+      rows.to_h { |row| [row.fetch("kind"), Integer(row.fetch("total"))] }
+    end
   end
 
   def filtered_count(latest:, **filters)
-    row = query("SELECT count() AS total FROM serving WHERE #{ranked_conditions(latest, filters)}", filters).first
-    Integer(row.fetch("total"))
+    where = ranked_conditions(latest, filters)
+    cached_total(:filtered, latest, filters) do
+      row = query("SELECT count() AS total FROM serving WHERE #{where}", filters).first
+      Integer(row.fetch("total"))
+    end
+  end
+
+  def cached_total(metric, latest = nil, filters = {}, &block)
+    # Star counts come from a separately refreshed dictionary.
+    return yield if filters[:min_stars]
+
+    key = ["dependent-packages", ENV["CLICKHOUSE_DATABASE"], @package_id, metric, latest, filters]
+    Rails.cache.fetch(key, expires_in: 24.hours, skip_nil: true, &block)
   end
 
   def ranked_conditions(latest, filters)
