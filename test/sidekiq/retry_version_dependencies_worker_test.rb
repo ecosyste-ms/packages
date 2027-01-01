@@ -140,6 +140,23 @@ class RetryVersionDependenciesWorkerTest < ActiveSupport::TestCase
     [registry, url, 'https://index.crates.io/pa/ra/parameters_lib']
   end
 
+  test 'Cargo skips a stored release absent from both sources but retries a listed release missing from the index' do
+    registry, _, index = stub_cargo_sync
+    package = registry.packages.create!(name: 'parameters_lib', ecosystem: 'cargo')
+    old = package.versions.create!(number: '0.0.1', registry_id: registry.id)
+    releases = %w[0.1.0-dev.1 0.1.0-dev.2 0.2.2].map do |number|
+      { name: package.name, vers: number, deps: [] }.to_json
+    end
+    stub_request(:get, index).to_return(body: releases.join("\n"))
+
+    SyncPackageWorker.new.perform(registry.id, package.name, true)
+
+    assert_empty old.reload.dependencies
+    listed = package.versions.find_by!(number: '0.1.0')
+    assert_equal [[registry.id, listed.id]], RetryVersionDependenciesWorker.jobs.pluck('args')
+    assert_requested :get, index, times: 1
+  end
+
   test 'an absent Cargo index does not enqueue dependency retries' do
     registry, _, index = stub_cargo_sync
     stub_request(:get, index).to_return(status: 404)

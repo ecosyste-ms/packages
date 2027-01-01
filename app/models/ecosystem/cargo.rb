@@ -221,6 +221,12 @@ module Ecosystem
       end
       return [] if index == :missing
 
+      # Stored releases can outlive both the crate's API listing and sparse index.
+      if !index.key?(version) && package_metadata[:versions].present?
+        listed = package_metadata[:cargo_versions] ||= package_metadata[:versions].to_set { |release| release.fetch("num") }
+        return [] unless listed.include?(version)
+      end
+
       deps = index[version]
       raise DependenciesUnavailable, "Missing dependencies for #{name} #{version}" unless deps.is_a?(Array)
 
