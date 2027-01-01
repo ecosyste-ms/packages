@@ -78,6 +78,14 @@ module Ecosystem
       false
     end
 
+    def self.scheduled_sync?
+      true
+    end
+
+    def syncs_package_status?
+      false
+    end
+
     def historical_sync_budget(period)
       registry.sync_budget(period)
     end

@@ -7,6 +7,10 @@ module Ecosystem
       'brew'
     end
 
+    def syncs_package_status?
+      cask?
+    end
+
     def cask?
       @registry.metadata&.dig("kind") == "cask"
     end

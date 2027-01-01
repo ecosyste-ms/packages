@@ -9,7 +9,7 @@ class SyncPackageVersionWorker
 
   def perform(registry_id, name, version)
     registry = Registry.find_by_id(registry_id)
-    return if registry.nil?
+    return if registry.nil? || registry.read_only?
 
     package = registry.packages.find_by(name: name)
     return if package&.versions&.exists?(number: version)

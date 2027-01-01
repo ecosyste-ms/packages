@@ -13,8 +13,7 @@ class Registry < ApplicationRecord
   has_many :maintainers
   has_many :registry_growth_stats
 
-  scope :not_docker, -> { where.not(ecosystem: 'docker') }
-  scope :frequently_synced, -> { where.not(ecosystem: ['docker', 'cocoapods', 'bower', 'deno']) }
+  include RegistryLifecycle
 
   THROTTLE_CACHE_TTL = 60
   DEFAULT_DOWNLOADS_RATE_LIMIT = 0.5
@@ -215,7 +214,7 @@ class Registry < ApplicationRecord
 
   def self.sync_all_recently_updated_packages_async
     frequently_synced.each do |registry|
-      next if %w[npm pypi].include?(registry.ecosystem.downcase) && Rails.cache.read(registry.dedicated_poll_key)
+      next if Rails.cache.read(registry.dedicated_poll_key)
 
       registry.sync_recently_updated_packages_async
     rescue => error
@@ -251,14 +250,7 @@ class Registry < ApplicationRecord
     end
   end
 
-  def syncs_package_status?
-    importer = ecosystem_instance
-    importer.is_a?(Ecosystem::Packagist) || (importer.is_a?(Ecosystem::Homebrew) && importer.cask?)
-  end
-
-  def sync_in_batches?
-    ecosystem_instance.sync_in_batches?
-  end
+  delegate :syncs_package_status?, :sync_in_batches?, to: :ecosystem_instance
   
   def self.sync_in_batches
     Registry.all.select(&:sync_in_batches?)
@@ -418,12 +410,14 @@ class Registry < ApplicationRecord
   end
 
   def sync_all_packages_async
+    return if read_only?
     return sync_packages_spread_async(all_package_names, period: 1.minute) if ecosystem_instance.is_a?(Ecosystem::Chocolatey)
 
     sync_in_batches? ? sync_all_packages : sync_packages_async(all_package_names)
   end
 
   def sync_missing_packages_async
+    return if read_only?
     if ecosystem_instance.sync_missing_packages_incrementally?
       return ecosystem_instance.sync_missing_packages_async
     end
@@ -436,6 +430,7 @@ class Registry < ApplicationRecord
   end
 
   def sync_recently_updated_packages_async(period: 15.minutes, dedicated: false)
+    return if read_only?
     if ecosystem_instance.sync_recent_packages_incrementally?
       return ecosystem_instance.sync_recently_updated_packages_async(period: period)
     end
@@ -473,6 +468,7 @@ class Registry < ApplicationRecord
 
   # Queues every name, one sync budget's worth per period, instead of dropping what exceeds the budget.
   def sync_packages_spread_async(package_names, period: 15.minutes)
+    return if read_only?
     budget = sync_budget(period)
     return sync_packages_async(package_names, period: period) unless budget
     if budget.zero?
@@ -487,6 +483,7 @@ class Registry < ApplicationRecord
   end
 
   def sync_packages_async(package_names, period: 15.minutes, force: false)
+    return if read_only?
     budget = sync_budget(period)
     package_names = package_names.first(budget) if budget
     package_names.each_slice(1_000) do |batch|
@@ -738,12 +735,8 @@ class Registry < ApplicationRecord
     name.to_s.match?(pattern) && !packages.exists?(name: name.to_s)
   end
 
-  def deno_archive?
-    ecosystem.casecmp?('deno')
-  end
-
   def sync_package_async(name)
-    return if deno_archive?
+    return if read_only?
     return if ecosystem_class && sync_in_batches?
 
     SyncPackageWorker.perform_async(id, name)
@@ -1057,7 +1050,7 @@ class Registry < ApplicationRecord
   end
 
   def sync_one_percent_of_packages(period: 20.minutes)
-    return if deno_archive? || sync_in_batches?
+    return if read_only? || sync_in_batches?
 
     budget = ecosystem_instance.historical_sync_budget(period)
     pending = pending_package_syncs(period, historical_only: budget.nil?)
