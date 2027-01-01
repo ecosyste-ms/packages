@@ -123,32 +123,7 @@ class Version < ApplicationRecord
   end
 
   def sync_artifacts(artifacts_metadata)
-    return if artifacts_metadata.nil?
-
-    now = Time.current
-    rows = artifacts_metadata.map do |artifact_metadata|
-      artifact_metadata = artifact_metadata.with_indifferent_access
-      attributes = Artifact::SYNC_ATTRIBUTES.index_with { |attribute| artifact_metadata[attribute] }
-      raise ArgumentError, 'Artifact identifier is required' if attributes[:identifier].blank?
-
-      attributes.merge(version_id: id, created_at: now, updated_at: now)
-    end
-    rows = rows.index_by { |row| row[:identifier] }.values
-
-    Artifact.transaction do
-      identifiers = rows.pluck(:identifier)
-      missing_artifacts = artifacts.where.not(status: 'removed').or(artifacts.where(status: nil))
-      missing_artifacts = missing_artifacts.where.not(identifier: identifiers) if identifiers.any?
-      missing_artifacts.update_all(status: 'removed', updated_at: now)
-
-      if rows.any?
-        Artifact.upsert_all(
-          rows,
-          unique_by: [:version_id, :identifier],
-          update_only: Artifact::SYNC_ATTRIBUTES - [:identifier]
-        )
-      end
-    end
+    Artifact.sync_files(id => artifacts_metadata) unless artifacts_metadata.nil?
   end
 
   def to_param

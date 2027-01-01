@@ -159,6 +159,11 @@ class PypiTest < ActiveSupport::TestCase
     ]
   end
 
+  test 'artifacts_metadata skips incomplete file lists without treating them as empty' do
+    releases = { '1' => nil, '2' => [{ 'filename' => 'two.tar.gz' }, {}], '3' => [] }
+    assert_equal({ '3' => [] }, @ecosystem.artifacts_metadata(releases: releases))
+  end
+
   test 'artifacts_metadata maps every package response release file' do
     stub_request(:get, "https://pypistats.org/api/packages/yiban/recent")
       .to_return({ status: 200, body: file_fixture('pypi/recent.json') })

@@ -232,7 +232,7 @@ module Ecosystem
       []
     end
 
-    # A non-nil snapshot is complete; omitted versions have no files.
+    # Only explicitly listed versions have authoritative file lists.
     def artifacts_metadata(_package_metadata)
       nil
     end

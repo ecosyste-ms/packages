@@ -670,10 +670,10 @@ class Package < ApplicationRecord
 
   def sync_artifacts(package_metadata, ecosystem = registry.ecosystem_instance)
     artifacts_by_version = ecosystem.artifacts_metadata(package_metadata)
-    return if artifacts_by_version.nil?
+    return if artifacts_by_version.blank?
 
-    versions.find_each do |version|
-      version.sync_artifacts(artifacts_by_version.fetch(version.number, []))
+    versions.where(number: artifacts_by_version.keys).pluck(:id, :number).each_slice(100) do |batch|
+      Artifact.sync_files(batch.to_h { |id, number| [id, artifacts_by_version.fetch(number)] })
     end
   end
 

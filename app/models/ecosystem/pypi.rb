@@ -210,8 +210,10 @@ module Ecosystem
       releases = package_metadata[:releases] || package_metadata['releases']
       return unless releases.is_a?(Hash)
 
-      releases.to_h do |number, files|
-        [number.to_s, Array(files).map { |file| artifact_metadata(file) }]
+      releases.each_with_object({}) do |(number, files), result|
+        next unless files.is_a?(Array) && files.all? { |file| file.is_a?(Hash) && file['filename'].present? }
+
+        result[number.to_s] = files.map { |file| artifact_metadata(file) }
       end
     end
 

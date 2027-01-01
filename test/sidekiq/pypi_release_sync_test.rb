@@ -77,12 +77,23 @@ class PypiReleaseSyncTest < ActiveSupport::TestCase
       assert_equal [nil, 'yanked'], @package.versions.find_by!(number: '7.1.2').artifacts.order(:filename).pluck(:status)
     end
 
-    test "#{mode} sync retains artifacts when a release disappears and restores them when it returns" do
+    test "#{mode} sync skips unchanged files and omitted versions" do
+      sync_package(mode)
+      assert_no_queries_match(/(?:UPDATE|INSERT INTO) "artifacts"/i) do
+        sync_package(mode)
+        @releases.delete('7.0.3')
+        sync_package(mode)
+      end
+      assert_nil @package.versions.find_by!(number: '7.0.3').artifacts.sole.status
+    end
+
+    test "#{mode} sync removes and restores artifacts for an explicit empty file list" do
       sync_package(mode)
       version = @package.versions.find_by!(number: '7.0.3')
       artifact = version.artifacts.first
       original = artifact.attributes.except('status', 'updated_at')
-      files = @releases.delete('7.0.3')
+      files = @releases.fetch('7.0.3')
+      @releases['7.0.3'] = []
 
       sync_package(mode)
 
@@ -98,15 +109,16 @@ class PypiReleaseSyncTest < ActiveSupport::TestCase
       assert_equal [artifact.id], version.artifacts.pluck(:id)
     end
 
-    test "#{mode} sync marks all artifacts removed for an empty releases response" do
+    test "#{mode} sync preserves artifacts for an empty releases response" do
       sync_package(mode)
-      artifact_ids = Artifact.joins(:version).where(versions: { package_id: @package.id }).order(:id).pluck(:id)
+      artifacts = Artifact.joins(:version).where(versions: { package_id: @package.id }).order(:id)
+      original = artifacts.pluck(:id, :status, :updated_at)
       @releases.clear
 
       sync_package(mode)
 
       assert_equal 2, @package.versions.count
-      assert_equal ['removed', 'removed'], Artifact.where(id: artifact_ids).order(:id).pluck(:status)
+      assert_equal original, artifacts.pluck(:id, :status, :updated_at)
     end
 
     test "#{mode} sync clears latest when all releases are yanked" do
