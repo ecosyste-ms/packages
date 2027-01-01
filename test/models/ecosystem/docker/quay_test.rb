@@ -50,6 +50,33 @@ class DockerQuayTest < ActiveSupport::TestCase
     assert v[:metadata][:digest].start_with?('sha256:')
   end
 
+  test 'sync retries an incomplete tag list and imports tags beyond page 20' do
+    @registry.save!
+    @package = @registry.packages.create!(name: @package.name, ecosystem: 'docker', last_synced_at: 2.days.ago)
+    previous = @package.reload.last_synced_at
+    stub_request(:get, "https://quay.io/api/v1/repository/jupyter/scipy-notebook?includeTags=false&includeStats=true")
+      .to_return(body: file_fixture('docker/quay/scipy-notebook.json').read)
+    failed = true
+    stub_request(:get, %r{https://quay.io/api/v1/repository/jupyter/scipy-notebook/tag/}).to_return do |request|
+      page = request.uri.query_values.fetch('page').to_i
+      if failed && page == 2
+        { status: 503, body: '{}' }
+      else
+        { body: { page: page, tags: [{ name: "v#{page}" }], has_additional: page < 21 }.to_json }
+      end
+    end
+
+    assert_raises(Ecosystem::Base::CatalogUnavailable) { SyncPackageWorker.new.perform(@registry.id, @package.name, true) }
+    assert_equal previous, @package.reload.last_synced_at
+    assert_empty @package.versions
+
+    failed = false
+    SyncPackageWorker.new.perform(@registry.id, @package.name, true)
+    assert_operator @package.reload.last_synced_at, :>, previous
+    assert_equal 21, @package.versions.count
+    assert @package.versions.exists?(number: 'v21')
+  end
+
   test 'namespace_package_names paginates via next_page cursor' do
     stub_request(:get, "https://quay.io/api/v1/repository?public=true&namespace=foo")
       .to_return(status: 200, body: '{"repositories":[{"namespace":"foo","name":"a"}],"next_page":"CUR"}', headers: { 'content-type' => 'application/json' })

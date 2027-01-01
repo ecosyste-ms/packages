@@ -1493,7 +1493,7 @@ class Package < ApplicationRecord
 
     by_ecosystem = Hash.new { |h, k| h[k] = [] }
     repo_urls = []
-    distro_groups = {}
+    registry_groups = {}
 
     purl_strings.each do |purl_string|
       purl = Purl.parse(purl_string.gsub('npm/@', 'npm/%40'))
@@ -1501,17 +1501,17 @@ class Package < ApplicationRecord
         repo_urls << "https://github.com/#{purl.namespace}/#{purl.name}".downcase
         next
       end
-      if %w[alpm apk brew deb rpm].include?(purl.type)
-        key = [purl.type, purl.namespace, purl.qualifiers.to_h.slice('distro', 'repository_url')]
+      if %w[alpm apk brew deb docker rpm].include?(purl.type)
+        namespace = purl.type == "docker" ? nil : purl.namespace
+        key = [purl.type, namespace, purl.qualifiers.to_h.slice('distro', 'repository_url')]
         resolver = PurlLookupResolver.new(purl)
-        group = distro_groups[key] ||= { registry_ids: resolver.registry_ids, names: [] }
+        group = registry_groups[key] ||= { registry_ids: resolver.registry_ids, names: [] }
         group[:names] << resolver.package_name
         next
       end
       next if purl.type == 'oci' && PurlLookupResolver.new(purl).registry_ids.empty?
-      namespace = (purl.type == 'docker' && purl.namespace.nil?) ? 'library' : purl.namespace
       ecosystem = Ecosystem::Base.purl_type_to_ecosystem(purl.type)
-      name = [namespace, purl.name].compact.join(Ecosystem::Base.purl_type_to_namespace_separator(purl.type))
+      name = [purl.namespace, purl.name].compact.join(Ecosystem::Base.purl_type_to_namespace_separator(purl.type))
       name = name.downcase if ecosystem == 'nuget'
       by_ecosystem[ecosystem] << name
       by_ecosystem[ecosystem] << (Ecosystem::Base.find(ecosystem.to_s)&.normalized_package_name(name) || name)
@@ -1519,7 +1519,7 @@ class Package < ApplicationRecord
       Rails.logger.warn("Invalid PURL in bulk lookup: #{purl_string} - #{e.message}")
     end
 
-    ids = distro_groups.values.flat_map do |group|
+    ids = registry_groups.values.flat_map do |group|
       where(registry_id: group[:registry_ids], name: group[:names].uniq).pluck(:id)
     end
     by_ecosystem.each do |ecosystem, names|

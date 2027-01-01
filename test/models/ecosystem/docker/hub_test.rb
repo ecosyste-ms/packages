@@ -25,7 +25,7 @@ class DockerHubTest < ActiveSupport::TestCase
   end
 
   test 'purl' do
-    assert_equal 'pkg:docker/library%2Falpine', @ecosystem.purl(@package)
+    assert_equal 'pkg:docker/library/alpine', @ecosystem.purl(@package)
   end
 
   test 'map_package_metadata' do

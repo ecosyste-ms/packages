@@ -35,8 +35,8 @@ class DockerTest < ActiveSupport::TestCase
 
   test 'purl includes repository_url qualifier for non-default registry' do
     pkg = Package.new(name: 'foo/bar')
-    assert_equal 'pkg:docker/foo%2Fbar', @hub.ecosystem_instance.purl(pkg)
-    assert_match %r{^pkg:docker/foo%2Fbar\?repository_url=.*quay\.io}, @quay.ecosystem_instance.purl(pkg)
+    assert_equal 'pkg:docker/foo/bar', @hub.ecosystem_instance.purl(pkg)
+    assert_match %r{^pkg:docker/foo/bar\?repository_url=.*quay\.io}, @quay.ecosystem_instance.purl(pkg)
   end
 
   test 'v2 base fetches tags with anonymous token flow' do

@@ -36,9 +36,20 @@ module Ecosystem
       def versions_metadata(pkg_metadata, existing_version_numbers = [])
         page = 1
         tags = []
-        while page <= 20
-          json = get_json("https://quay.io/api/v1/repository/#{pkg_metadata[:name]}/tag/?limit=100&onlyActiveTags=true&page=#{page}")
-          break unless json && json['tags'].present?
+        loop do
+          response = request("https://quay.io/api/v1/repository/#{pkg_metadata[:name]}/tag/?limit=100&onlyActiveTags=true&page=#{page}")
+          raise CatalogUnavailable, "Quay tag page #{page} returned HTTP #{response.status}" unless response.success?
+
+          json = JSON.parse(response.body)
+          unless json.is_a?(Hash) && json['tags'].is_a?(Array) && [true, false].include?(json['has_additional'])
+            raise CatalogUnavailable, "Invalid Quay tag page #{page}"
+          end
+          if json['page'] != page || (json['has_additional'] && json['tags'].empty?)
+            raise CatalogUnavailable, "Incomplete Quay tag page #{page}"
+          end
+          unless json['tags'].all? { |tag| tag.is_a?(Hash) && tag['name'].present? }
+            raise CatalogUnavailable, "Invalid tag on Quay page #{page}"
+          end
           tags.concat(json['tags'])
           break unless json['has_additional']
           page += 1
@@ -53,8 +64,6 @@ module Ecosystem
             },
           }
         end
-      rescue
-        []
       end
 
       def all_package_names
