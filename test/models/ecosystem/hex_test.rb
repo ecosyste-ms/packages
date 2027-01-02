@@ -97,6 +97,46 @@ class HexTest < ActiveSupport::TestCase
     assert_equal package_metadata[:downloads_period], "total"
   end
 
+  test 'by-id sync surfaces Hex authentication failures without delaying the next sync' do
+    registry = Registry.create!(name: 'Hex.pm', url: 'https://hex.pm', ecosystem: 'Hex')
+    package = registry.packages.create!(name: 'phoenix', ecosystem: 'Hex', last_synced_at: 2.days.ago)
+    synced_at = package.reload.last_synced_at
+    next_sync_at = package.next_sync_at
+    REDIS.stubs(:get).with("hex_api_key_#{registry.id}").returns('test-key')
+    stub_request(:get, 'https://hex.pm/api/packages/phoenix')
+      .with(headers: { 'Authorization' => 'test-key' })
+      .to_return(status: 401, body: { message: 'Invalid key', status: 401 }.to_json)
+    stub_request(:get, 'https://hex.pm/packages/phoenix/').to_return(status: 200)
+
+    error = assert_raises(Ecosystem::Hex::AuthenticationError) do
+      SyncPackageByIdWorker.new.perform(registry.id, package.id)
+    end
+
+    assert_equal 'Hex authentication failed for phoenix (HTTP 401)', error.message
+    assert_equal synced_at, package.reload.last_synced_at
+    assert_equal next_sync_at, package.next_sync_at
+    assert_equal 'active', package[:status]
+    assert_not_requested(:get, 'https://hex.pm/packages/phoenix/')
+  end
+
+  test 'a non-JSON 401 leaves the same importer free to retry' do
+    metadata = { name: 'plug', meta: {}, downloads: { all: 1 }, releases: [{ version: '1.0.0' }] }
+    stub_request(:get, 'https://hex.pm/api/packages/plug')
+      .to_return({ status: 401, body: 'Unauthorized' }, { status: 200, body: metadata.to_json })
+
+    assert_raises(Ecosystem::Hex::AuthenticationError) { @ecosystem.package_metadata('plug') }
+    assert_equal [{ 'version' => '1.0.0' }], @ecosystem.package_metadata('plug')[:releases]
+  end
+
+  test 'a missing Hex package still falls back to the package page' do
+    stub_request(:get, 'https://hex.pm/api/packages/rand')
+      .to_return(status: 404, body: { message: 'Page not found', status: 404 }.to_json)
+    stub_request(:get, 'https://hex.pm/packages/rand/').to_return(status: 404)
+
+    assert_equal false, @ecosystem.package_metadata('rand')
+    assert_equal 'removed', @ecosystem.check_status(@package)
+  end
+
   test 'repository_url scans all link values, not just github key' do
     pkg = {
       "name" => "gleam_stdlib",
