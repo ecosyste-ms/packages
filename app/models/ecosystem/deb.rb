@@ -377,23 +377,36 @@ module Ecosystem
     end
 
     def packaging_upstream_repository(package, version)
-      upstream_metadata = fetch_packaging_file(package, version, 'debian/upstream/metadata')
+      forbidden = nil
+      upstream_metadata = fetch_packaging_file(package, version, 'debian/upstream/metadata') { |error| forbidden = error }
       url = upstream_metadata_repository(upstream_metadata)
       return [url, 'debian/upstream/metadata'] if url
+      if forbidden && package.metadata.to_h['upstream_repository_source'] == 'debian/upstream/metadata'
+        raise forbidden
+      end
 
-      url = copyright_source_repository(fetch_packaging_file(package, version, 'debian/copyright'))
+      copyright = fetch_packaging_file(package, version, 'debian/copyright') { |error| forbidden = error }
+      url = copyright_source_repository(copyright)
       return [url, 'debian/copyright'] if url
 
+      raise forbidden if forbidden
       nil
     end
 
-    # A missing file moves on to the next location, any other failure raises so the worker retries
-    # instead of marking the version as checked
     def fetch_packaging_file(package, version, path)
-      packaging_file_urls(package, version, path).each do |url|
+      urls = packaging_file_urls(package, version, path)
+      urls.each do |url|
         response = url.start_with?('https://salsa.debian.org/') ? request_salsa(url) : request(url)
         return response.body if response.success? && response.body.present?
-        raise PackagingFileForbidden, "#{url} returned HTTP 403" if response.status == 403
+        if response.status == 403
+          raise PackagingFileForbidden, "#{url} returned HTTP 403" unless url.start_with?('https://sources.debian.org/')
+
+          error = SourcesForbidden.new("#{url} returned HTTP 403")
+          raise error if url == urls.last
+
+          yield error
+          next
+        end
         raise PackagingFileError, "#{url} returned HTTP #{response.status}" unless response.success? || response.status == 404
       end
       nil
@@ -401,6 +414,7 @@ module Ecosystem
 
     class PackagingFileError < StandardError; end
     class PackagingFileForbidden < PackagingFileError; end
+    class SourcesForbidden < PackagingFileForbidden; end
     class SalsaRateLimited < PackagingFileError; end
 
     SALSA_COOLDOWN = "packages:#{Rails.env}:salsa.debian.org:cooldown".freeze

@@ -3,7 +3,9 @@ class UpdateUpstreamRepositoryWorker
   sidekiq_options queue: :low, lock: :until_executed, lock_ttl: 1.hour.to_i
 
   sidekiq_retry_in do |count, error|
-    if error.is_a?(Ecosystem::Deb::SalsaRateLimited)
+    if error.is_a?(Ecosystem::Deb::SourcesForbidden)
+      [1.hour.to_i, count**4 + 15].max + rand(0..600)
+    elsif error.is_a?(Ecosystem::Deb::SalsaRateLimited)
       [REDIS.ttl(Ecosystem::Deb::SALSA_COOLDOWN), count**4 + 15].max + rand(0..600)
     end
   end
