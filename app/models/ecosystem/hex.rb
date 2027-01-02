@@ -2,6 +2,8 @@
 
 module Ecosystem
   class Hex < Base
+    class AuthenticationError < RuntimeError; end
+
     def sync_maintainers_inline?
       true
     end
@@ -56,8 +58,14 @@ module Ecosystem
     end
 
     def fetch_package_metadata_uncached(name)
-      get("#{@registry_url}/api/packages/#{name}", headers: {"Authorization" => REDIS.get("hex_api_key_#{@registry.id}")})
-    rescue
+      headers = { "Authorization" => REDIS.get("hex_api_key_#{@registry.id}") }
+      response = request("#{@registry_url}/api/packages/#{name}", headers: headers)
+      raise AuthenticationError, "Hex authentication failed for #{name} (HTTP 401)" if response.status == 401
+
+      Oj.load(response.body)
+    rescue AuthenticationError
+      raise
+    rescue StandardError
       false
     end
 
