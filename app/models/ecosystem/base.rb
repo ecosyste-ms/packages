@@ -90,6 +90,10 @@ module Ecosystem
       registry.sync_budget(period)
     end
 
+    def prioritize_version_syncs?
+      false
+    end
+
     def sync_missing_packages_incrementally?
       false
     end

@@ -13,6 +13,66 @@ class GoTest < ActiveSupport::TestCase
     ENV['GO_PROXY_URL'] = @original_go_proxy_url
   end
 
+  test 'historical refresh reserves capacity for releases and counts outstanding version jobs once' do
+    @registry.rate_limit = 5
+    @registry.save!
+    6.times do |i|
+      @registry.packages.create!(name: "example.org/mod#{i}", ecosystem: 'go', status: 'active', last_synced_at: 2.months.ago)
+    end
+    job = lambda do |jid, at, id = @registry.id|
+      stub(jid: jid, klass: 'SyncPackageVersionWorker', args: [id, 'example.org/new', 'v1.0.0'], at: at)
+    end
+    queued = job.call('queued', Time.current)
+    other = job.call('other', Time.current, @registry.id + 1)
+    Sidekiq::Queue.stubs(:new).with('critical').returns([])
+    waiting = stub(jid: 'old', klass: 'SyncPackageByIdWorker', args: [@registry.id, 42], queue: 'low')
+    Sidekiq::Queue.stubs(:new).with('low').returns([waiting])
+    Sidekiq::Queue.stubs(:new).with('versions').returns([queued, other])
+    Sidekiq::ScheduledSet.stubs(:new).returns(stub(scan: [queued, job.call('scheduled', 1.second.from_now)]))
+    Sidekiq::RetrySet.stubs(:new).returns(stub(scan: [job.call('retry', 1.second.from_now), job.call('later', 1.hour.from_now)]))
+    SyncPackageByIdWorker.clear
+
+    @registry.sync_one_percent_of_packages(period: 2.seconds)
+    assert_equal 4, SyncPackageByIdWorker.jobs.size
+    assert_equal 10, @registry.sync_budget(2.seconds)
+    SyncPackageByIdWorker.clear
+    @registry.sync_one_percent_of_packages(period: 1.second)
+    assert_equal 1, SyncPackageByIdWorker.jobs.size
+    SyncPackageByIdWorker.clear
+    @registry.rate_limit = 4
+    @registry.sync_one_percent_of_packages(period: 1.second)
+    assert_empty SyncPackageByIdWorker.jobs
+  ensure
+    SyncPackageByIdWorker.clear
+  end
+
+  test 'historical refresh skips a backed up versions queue before scanning it' do
+    @registry.rate_limit = 5
+    @registry.save!
+    versions = stub(size: 10_001)
+    versions.expects(:each).never
+    Sidekiq::Queue.expects(:new).with('versions').returns(versions)
+    SyncPackageByIdWorker.clear
+    @registry.sync_one_percent_of_packages
+    assert_empty SyncPackageByIdWorker.jobs
+  ensure
+    SyncPackageByIdWorker.clear
+  end
+
+  test 'unthrottled refresh ignores the versions queue' do
+    @registry.save!
+    @registry.packages.create!(name: 'example.org/old', ecosystem: 'go', status: 'active', last_synced_at: 2.months.ago)
+    Sidekiq::Queue.expects(:new).with('versions').never
+    Sidekiq::Queue.stubs(:new).with('low').returns([])
+    Sidekiq::ScheduledSet.stubs(:new).returns(stub(scan: []))
+    Sidekiq::RetrySet.stubs(:new).returns(stub(scan: []))
+    SyncPackageByIdWorker.clear
+    @registry.sync_one_percent_of_packages
+    assert_equal 1, SyncPackageByIdWorker.jobs.size
+  ensure
+    SyncPackageByIdWorker.clear
+  end
+
   test 'registry_url' do
     registry_url = @ecosystem.registry_url(@package)
     assert_equal registry_url, 'https://pkg.go.dev/github.com/aws/smithy-go'

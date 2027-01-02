@@ -55,6 +55,8 @@ Throttled jobs go back onto their queue, so if crons enqueue more jobs for a rat
 
 Throttled registries still receive jobs from more than one cron, and each cron sizes its batch against the throttle independently, so their combined inflow can exceed a single registry's drain rate. To keep that from compounding, the broad stale-package sweep excludes throttled registries entirely, and the remaining sweeps skip a tick when their target queue is already over its guard threshold.
 
+For throttled Go registries, historical refreshes can use half the window. All pending syncs count toward the full window. At five jobs per second, a 20-minute window holds 6,000 jobs. With 939 historical refreshes and 564 releases pending, the sweep can add 2,061 refreshes before reaching the historical limit of 3,000.
+
 ## Metrics
 
 Every outbound Faraday request emits a `request.faraday` notification, which [`config/initializers/faraday.rb`](../config/initializers/faraday.rb) turns into two AppSignal custom metrics: `registry_http_requests` (counter, tagged `host` and `status`) and `registry_http_duration` (distribution, tagged `host`). The "Registry outbound HTTP" AppSignal dashboard graphs successful requests, 429s, 4xx/5xx errors, connection failures and p95 duration per host. The 429 series is the signal for whether a `rate_limit` is set correctly: a host serving 429s needs a lower value, and a host that has been 429-free for a while is a candidate for a higher one.
