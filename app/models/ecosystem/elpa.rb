@@ -21,7 +21,9 @@ module Ecosystem
 
     def download_url(package, version)
       return nil unless version.present?
-      "#{@registry_url}/#{package.name}-#{version}.tar"
+      single = version.respond_to?(:metadata) && version.metadata&.dig('archive_type') == 'single'
+      extension = single ? 'el' : 'tar'
+      "#{@registry_url}/#{package.name}-#{version}.#{extension}"
     end
 
     def install_command(package, version = nil)
@@ -82,10 +84,43 @@ module Ecosystem
     def versions_metadata(pkg_metadata, existing_version_numbers = [])
       fields = extract_fields(pkg_metadata[:page])
       filename, date = fields['Latest'].to_s.split(', ', 3)
-      version = filename.to_s[/\A#{Regexp.escape(pkg_metadata[:name])}-(\S+)\.tar(?: \(\.sig\))?\z/, 1]
+      name = pkg_metadata[:name]
+      if filename.to_s.delete_suffix(' (.sig)') == "#{name}.tar"
+        return single_file_versions(name, existing_version_numbers)
+      end
+
+      version = filename.to_s[/\A#{Regexp.escape(name)}-(\S+)\.tar(?: \(\.sig\))?\z/, 1]
       return [] unless version
 
       [{ number: version, published_at: date }]
+    end
+
+    def single_file_versions(name, existing)
+      number = single_file_index[name]
+      # Older imports included the file extension in the version number.
+      return [] if number.nil? || existing.include?(number) || existing.include?("#{number}.el")
+
+      response = request("#{@registry_url}/#{name}-#{number}.el")
+      return [] unless response.success?
+      return [] unless response.body.to_s.b[/^;; (?:Package-)?Version:[ \t]*([\d.]+)\s*$/i, 1] == number
+
+      date = Time.httpdate(response.headers['last-modified'].to_s)
+      [{ number: number, published_at: date, metadata: { 'archive_type' => 'single' } }]
+    rescue ArgumentError
+      []
+    end
+
+    def single_file_index
+      Rails.cache.fetch(['elpa-single-files', @registry_url], expires_in: 1.hour, skip_nil: true) do
+        contents = get_raw_no_exception("#{@registry_url}/archive-contents")
+        next unless contents&.start_with?('(1')
+
+        # Read only the archive record header, without evaluating Lisp.
+        contents.split(/^[ \t]+\((?=[\w+.-]+\s+\.\s+\[)/).filter_map do |entry|
+          match = entry.match(/\A([\w+.-]+)\s+\.\s+\[\((\d+(?: \d+)*)\)[^"]*"(?:[^"\\]|\\.)*"\s+single\s/)
+          [match[1], match[2].tr(' ', '.')] if match
+        end.to_h
+      end || {}
     end
 
     def maintainers_metadata(name)
