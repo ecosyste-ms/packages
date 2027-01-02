@@ -138,6 +138,20 @@ class ApiV1PackagesControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test 'compact Julia detail and list responses preserve the UUID qualifier' do
+    registry = Registry.create!(name: 'juliahub.com', url: 'https://juliahub.com', ecosystem: 'julia', default: true)
+    package = registry.packages.create!(name: 'Dates', ecosystem: 'julia', metadata: {uuid: 'ade2ca70-3891-5945-98fb-dc099432e06a'})
+
+    get api_v1_registry_package_path(registry, package.name), params: {compact: true}
+    assert_response :success
+    assert_equal package.purl, response.parsed_body.fetch('purl')
+    refute response.parsed_body.key?('metadata')
+
+    get api_v1_registry_packages_path(registry), params: {compact: true, clickhouse: false}
+    assert_response :success
+    assert_equal [package.purl], response.parsed_body.pluck('purl')
+  end
+
   test 'compact Arch listings preserve the architecture and upstream PURL qualifiers' do
     registry = Registry.create!(name: 'archlinux.org', url: 'https://archlinux.org', ecosystem: 'arch', default: true)
     registry.packages.create!(name: 'jq', ecosystem: 'arch', metadata: {arch: 'x86_64', pkgbase: 'jq'})

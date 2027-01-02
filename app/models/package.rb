@@ -115,6 +115,7 @@ class Package < ApplicationRecord
              CASE
                WHEN lower(ecosystem) = 'arch' THEN json_build_object('arch', metadata -> 'arch', 'pkgbase', metadata -> 'pkgbase')
                WHEN lower(ecosystem) = 'freebsd' THEN json_build_object('origin', metadata -> 'origin', 'abi', metadata -> 'abi')
+               WHEN lower(ecosystem) = 'julia' THEN json_build_object('uuid', metadata -> 'uuid')
                WHEN lower(ecosystem) = 'pkgsrc' THEN json_build_object('machine_arch', metadata -> 'machine_arch', 'opsys', metadata -> 'opsys')
                WHEN lower(ecosystem) IN ('alpine', 'adelie', 'postmarketos', 'rpm') THEN json_build_object('architecture', metadata -> 'architecture')
              END AS metadata
