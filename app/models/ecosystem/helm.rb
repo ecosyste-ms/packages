@@ -69,12 +69,33 @@ module Ecosystem
       "removed" if [400, 404, 410].include?(response.status)
     end
 
-    def dependencies_metadata(name, version, _package)
+    def dependencies_for_version(name, version, package_metadata)
+      return [] if version.metadata&.dig('has_dependencies') == false
+
+      dependencies_metadata(name, version.number, package_metadata, release: version)
+    end
+
+    def chart_without_dependencies?(details, number)
+      return false unless details.is_a?(Hash) && details['version'] == number
+
+      chart = details['data']
+      return false unless chart.is_a?(Hash) && chart['apiVersion'].is_a?(String) && chart['apiVersion'].present?
+
+      chart.fetch('dependencies', []) == []
+    end
+
+    def dependencies_metadata(name, version, _package, release: nil)
       parts = name.split('/')
       return [] unless parts.length == 2
 
       repository, package_name = parts
       data = fetch_version_details(repository, package_name, version)
+      if release && chart_without_dependencies?(data, version)
+        Version.where(id: release.id, number: version).update_all(
+          %q{metadata = (COALESCE(metadata, '{}')::jsonb || '{"has_dependencies":false}'::jsonb)::json}
+        )
+        return []
+      end
       deps = data.is_a?(Hash) && data.dig('data', 'dependencies') || []
 
       deps.map do |dep|
@@ -95,7 +116,7 @@ module Ecosystem
       raise DependenciesDeferred.new(error.message, retry_at: error.delay.seconds.from_now)
     rescue RateLimited => error
       raise DependenciesRateLimited.new(error.message, retry_at: error.delay.seconds.from_now)
-    rescue
+    rescue TypeError, NoMethodError
       []
     end
 
@@ -188,16 +209,18 @@ module Ecosystem
             next if details.nil?
             content_url = details['content_url'].presence
           end
+          metadata = {
+            'app_version' => version['app_version'],
+            'contains_security_updates' => version['contains_security_updates'] || false,
+            'prerelease' => version['prerelease'] || false,
+            'content_url' => content_url,
+          }
+          metadata['has_dependencies'] = false if chart_without_dependencies?(details, version['version'])
           {
             number: version['version'],
             published_at: version['ts'] ? Time.at(version['ts']).utc : nil,
             licenses: pkg_metadata[:licenses] || 'Unknown',
-            metadata: {
-              'app_version' => version['app_version'],
-              'contains_security_updates' => version['contains_security_updates'] || false,
-              'prerelease' => version['prerelease'] || false,
-              'content_url' => content_url,
-            }
+            metadata: metadata
           }
         end
     end
@@ -211,8 +234,14 @@ module Ecosystem
       @version_details ||= {}
       key = [repository, name, number]
       return @version_details[key] if @version_details.key?(key)
-      @version_details[key] = get_json("https://artifacthub.io/api/v1/packages/helm/#{repository}/#{name}/#{number}")
-    rescue Faraday::Error, Oj::ParseError
+      url = "https://artifacthub.io/api/v1/packages/helm/#{repository}/#{name}/#{number}"
+      response = request(url, headers: { 'Accept' => 'application/json' })
+      # Keep the catalog release when only its detail page is missing.
+      return @version_details[key] = {} if [404, 410].include?(response.status)
+
+      details = Oj.load(response.body) if response.success?
+      @version_details[key] = details.is_a?(Hash) ? details : nil
+    rescue Faraday::Error, Oj::ParseError, URI::InvalidURIError
       @version_details[key] = nil
     end
 
