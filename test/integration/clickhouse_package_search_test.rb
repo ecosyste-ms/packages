@@ -2,6 +2,7 @@ require "test_helper"
 
 class ClickhousePackageSearchTest < ActionDispatch::IntegrationTest
   test "API search returns paginated summaries and counts for all matches" do
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
     registry = Registry.create!(id: 7, name: "npmjs.org", url: "https://npmjs.org", ecosystem: "npm")
     Package.create!(id: 14, registry: registry, name: "codec-plus", ecosystem: "npm", description: "Audio codec", latest_release_number: "1.2")
     filters = { q: "codec", sort: "stargazers_count", license: "mit", per_page: 1 }
@@ -25,8 +26,13 @@ class ClickhousePackageSearchTest < ActionDispatch::IntegrationTest
     assert_equal 1, facets["critical"]
     assert_equal 2, facets["keywords"]["audio"]
     assert_equal 1, facets["released_within"]["month"]
+    search_requests = /[?&]param_term=/
+    get api_v1_search_path(**filters)
+    assert_equal data, response.parsed_body
+    assert_requested :post, search_requests, times: 3
     get api_v1_search_path(**filters, page: 2)
     assert_equal [13], response.parsed_body["results"].pluck("id")
+    assert_requested :post, search_requests, times: 4
     get api_v1_search_path(**filters, page: 3)
     assert_response :not_found
     get api_v1_search_path(critical: true, registry: "npmjs.org", keywords: ["audio"], released_within: "month")
@@ -241,6 +247,7 @@ class ClickhousePackageSearchTest < ActionDispatch::IntegrationTest
   end
 
   test "sort links and paginated results retain the selected filters" do
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
     Registry.create!(id: 7, name: "npmjs.org", url: "https://npmjs.org", ecosystem: "npm")
     get search_path(q: "codec", per_page: 1)
     assert_select "aside a[aria-current=true]", "Relevance"
@@ -251,9 +258,13 @@ class ClickhousePackageSearchTest < ActionDispatch::IntegrationTest
     assert_select "aside a[aria-current=true]", "Most stars"
     get css_select("aside a[href*='license=MIT']").first["href"]
     assert_select "form input[name=license][value=MIT]", count: 1
-    get css_select(".pagination .next a").first["href"]
-    assert_select "article h3 a", "codec"
-    assert_select "article", /10 stars/
+    next_page = css_select(".pagination .next a").first["href"]
+    2.times do
+      get next_page
+      assert_select "article h3 a", "codec"
+      assert_select "article", /10 stars/
+    end
+    assert_requested :post, /[?&]param_term=/, times: 8
     get css_select("aside a[href*='critical=true']").first["href"]
     assert_response :success
     assert_select "article h3 a", "codec"

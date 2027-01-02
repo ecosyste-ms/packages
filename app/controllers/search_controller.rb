@@ -4,10 +4,12 @@ class SearchController < ApplicationController
   def index
     return head :not_acceptable unless request.format.html? || request.format.all?
     load_package_search
-  rescue ClickhouseReader::Unavailable
+  rescue ClickhouseReader::Unavailable => error
     no_store
     @unavailable = true
-    render :index, status: :service_unavailable
+    busy = error.is_a?(ClickhouseReader::Busy)
+    response.set_header("Retry-After", "2") if busy
+    render :index, status: busy ? :too_many_requests : :service_unavailable
   end
 
   def invalid_search(_message)

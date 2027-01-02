@@ -21,6 +21,10 @@ class Api::V1::SearchController < Api::V1::ApplicationController
     render json: { total: @facets[:total], results: @results.map { |row| package_summary(row) }, facets: facets }
   rescue ActiveRecord::RecordNotFound
     render json: { error: "Registry not found" }, status: :not_found
+  rescue ClickhouseReader::Busy
+    no_store
+    response.set_header("Retry-After", "2")
+    render json: { error: "Too many concurrent searches" }, status: :too_many_requests
   rescue ClickhouseReader::Unavailable
     no_store
     render json: { error: "Package search is unavailable" }, status: :service_unavailable

@@ -119,6 +119,12 @@ paths:
           description: Missing search term and filters, invalid parameters or page above 100.
         '404':
           description: Unknown registry or page beyond the last result.
+        '429':
+          description: Too many concurrent searches. Wait before retrying the request.
+          headers:
+            Retry-After:
+              description: Number of seconds to wait before retrying.
+              schema: {type: integer}
         '503':
           description: Package search unavailable.
   /critical:

@@ -1,5 +1,6 @@
 class ClickhouseReader
   class Unavailable < RuntimeError; end
+  class Busy < Unavailable; end
 
   def self.timestamp(value)
     return unless value.is_a?(String) && value.match?(/\A\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|\+00:00)?)?\z/)
@@ -30,7 +31,12 @@ class ClickhouseReader
       params.each { |key, value| request.params["param_#{key}"] = value }
       request.body = "#{sql} FORMAT JSON"
     end
-    raise Unavailable, "ClickHouse returned HTTP #{response.status}" unless response.success?
+    unless response.success?
+      code = response.headers["X-ClickHouse-Exception-Code"] || response.body.to_s[/\ACode: (\d+)\./, 1]
+      raise Busy if code == "202"
+
+      raise Unavailable, "ClickHouse returned HTTP #{response.status}"
+    end
 
     JSON.parse(response.body).fetch("data")
   rescue Faraday::Error, JSON::ParserError, KeyError => error
