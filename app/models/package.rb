@@ -889,7 +889,16 @@ class Package < ApplicationRecord
   def repo_metadata_redirect_url(url)
     return unless repo_metadata_fallback_url?(url)
 
-    response = Faraday.head(url)
+    uri = URI.parse(url)
+    address = repo_metadata_fallback_addresses(uri.hostname).first
+    return unless address
+
+    connection = Faraday.new do |builder|
+      builder.request :instrumentation
+      # Connect to the address that was checked, whatever a later DNS answer says.
+      builder.adapter(:net_http) { |http| http.ipaddr = address }
+    end
+    response = connection.head(url)
     return unless [301, 302, 307, 308].include?(response.status)
     response.headers['location'].presence
   rescue Faraday::Error, URI::InvalidURIError
@@ -904,6 +913,24 @@ class Package < ApplicationRecord
     uri.is_a?(URI::HTTP) && uri.host.present?
   rescue URI::InvalidURIError
     false
+  end
+
+  NON_PUBLIC_RANGES = %w[0.0.0.0/8 100.64.0.0/10 ::/128].map { |range| IPAddr.new(range) }.freeze
+
+  # Homepage URLs come from package publishers, so a host with any non-public address is refused.
+  def repo_metadata_fallback_addresses(host)
+    addresses = Addrinfo.getaddrinfo(host, nil, nil, :STREAM, timeout: 2).map { |info| IPAddr.new(info.ip_address).native }.uniq
+    return [] unless addresses.all? { |address| public_address?(address) }
+
+    addresses.sort_by { |address| address.ipv4? ? 0 : 1 }.map(&:to_s)
+  rescue SocketError, IPAddr::Error
+    []
+  end
+
+  def public_address?(address)
+    return false if address.loopback? || address.private? || address.link_local?
+
+    NON_PUBLIC_RANGES.none? { |range| range.include?(address) }
   end
 
   attr_writer :response_tags
