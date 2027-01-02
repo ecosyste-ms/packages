@@ -769,15 +769,18 @@ class GoTest < ActiveSupport::TestCase
   test 'transient pkgsite failures retry without falling back to the proxy' do
     version = 'v1.1.0'
     package, info, url = prepare_indexed_release(version)
-    stub_request(:get, url).to_return({ status: 429 }, { status: 503 },
+    stub_request(:get, url).to_return({ status: 429 }, { status: 408 }, { status: 503 },
       { body: { path: package.name, version: version, commitTime: '2025-01-01T00:00:00Z', retracted: true }.to_json })
 
     error = assert_raises(Ecosystem::Base::RateLimited) { SyncPackageVersionWorker.new.perform(@registry.id, package.name, version) }
     assert_operator SyncPackageVersionWorker.sidekiq_retry_in_block.call(0, error), :>=, error.delay
     refute package.versions.exists?(number: version)
     REDIS.del(Ecosystem::Go::PKGSITE_COOLDOWN)
-    assert_raises(RuntimeError) { SyncPackageVersionWorker.new.perform(@registry.id, package.name, version) }
-    refute package.versions.exists?(number: version)
+    [408, 503].each do |status|
+      failure = assert_raises(Ecosystem::Go::PkgsiteUnavailable) { SyncPackageVersionWorker.new.perform(@registry.id, package.name, version) }
+      assert_includes failure.message, status.to_s
+      refute package.versions.exists?(number: version)
+    end
     SyncPackageVersionWorker.new.perform(@registry.id, package.name, version)
     assert_equal 'retracted', package.versions.find_by!(number: version).status
     assert_not_requested :get, info
