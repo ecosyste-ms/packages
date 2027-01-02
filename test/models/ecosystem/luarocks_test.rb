@@ -305,7 +305,7 @@ class LuarocksTest < ActiveSupport::TestCase
     package = @registry.sync_package("demo")
     @registry.sync_package("demo", force: true)
     rockspec("1-1", "dependencies = {'corrected'}")
-    @registry.sync_package("demo", force: true)
+    2.times { poll }
     assert_equal "corrected", package.versions.sole.dependencies.sole.package_name
   end
 
@@ -321,6 +321,14 @@ class LuarocksTest < ActiveSupport::TestCase
     rockspec("1-1", "description = { summary = 'refreshed' }")
     2.times { poll }
     assert_equal "refreshed", @registry.packages.sole.description
+
+    stub_request(:get, "#{@root}/manifest.json").to_return(body: {
+      repository: { demo: { "1-1" => [{ arch: "rockspec" }, { arch: "src" }] } }
+    }.to_json)
+    rockspec("1-1", "source.url = version:lower()")
+    WebMock.reset_executed_requests!
+    6.times { poll }
+    assert_requested :get, "#{@root}/demo-1-1.rockspec", times: 3
   end
 
   test "stops queueing a package without a readable rockspec until its manifest entry changes" do
@@ -337,20 +345,41 @@ class LuarocksTest < ActiveSupport::TestCase
     assert_requested :get, "#{@root}/demo-1-1.rockspec", times: 6
   end
 
-  test "counts a missing rockspec but not an unavailable server as a failed attempt" do
-    manifest("1-1", "2-1", "3-1", "4-1", "5-1")
-    stub_request(:get, "#{@root}/demo-1-1.rockspec").to_return(status: 503)
+  test "unavailable rockspecs have a higher limit than missing ones" do
+    manifest("1-1", "2-1", "3-1", "4-1", "5-1", "6-1")
+    %w[1-1 6-1].each { |number| stub_request(:get, "#{@root}/demo-#{number}.rockspec").to_return(status: 503) }
     stub_request(:get, "#{@root}/demo-2-1.rockspec").to_timeout
     stub_request(:get, "#{@root}/demo-3-1.rockspec").to_return(status: 404)
     stub_request(:get, "#{@root}/demo-4-1.rockspec").to_return(status: 410)
     stub_request(:get, "#{@root}/demo-5-1.rockspec").to_return(status: 403)
-    5.times { poll }
-    assert_requested :get, "#{@root}/demo-3-1.rockspec", times: 3
-    assert_requested :get, "#{@root}/demo-4-1.rockspec", times: 3
+    stub_const(Ecosystem::Luarocks, :UNAVAILABLE_ATTEMPTS, 6) do
+      5.times { poll }
+      %w[1-1 2-1].each { |number| rockspec(number, "") }
+      rockspec("6-1", "source.url = version:lower()")
+      6.times { poll }
+    end
+    assert_equal %w[1-1 2-1], @registry.packages.sole.versions.active.pluck(:number).sort
+    { "3-1" => 3, "4-1" => 3, "5-1" => 6, "6-1" => 8 }.each do |number, times|
+      assert_requested :get, "#{@root}/demo-#{number}.rockspec", times: times
+    end
+  end
 
-    %w[1-1 2-1 5-1].each { |number| rockspec(number, "") }
-    poll
-    assert_equal %w[1-1 2-1 5-1], @registry.packages.sole.versions.active.pluck(:number).sort
+  test "a failing release does not repeat the reads of saved ones before their refresh" do
+    release = [{ arch: "rockspec" }]
+    others = ("a1".."a6").index_with { { "1-1" => release } }
+    others.each_key { |name| @registry.packages.create!(name: name, ecosystem: "luarocks") }
+    manifest("1-1")
+    rockspec("1-1", "")
+    @registry.sync_package("demo")
+    stub_request(:get, "#{@root}/manifest.json").to_return(
+      body: { repository: others.merge(demo: { "1-1" => release, "2-1" => release }) }.to_json
+    )
+    stub_request(:get, "#{@root}/demo-2-1.rockspec").to_return(status: 500)
+    [1, 1, 2].each do |times|
+      @registry.sync_recently_updated_packages_async
+      Registry.find(@registry.id).sync_package("demo", force: true)
+      assert_requested :get, "#{@root}/demo-1-1.rockspec", times: times
+    end
   end
 
   test "a rockspec that cannot be saved does not block the other releases" do

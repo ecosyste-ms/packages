@@ -5,6 +5,8 @@ module Ecosystem
   class Luarocks < Base
     ROCKSPECS_PER_SYNC = 25
     ROCKSPEC_ATTEMPTS = 3
+    # One day of polls. A poll that gets no manifest makes no attempts.
+    UNAVAILABLE_ATTEMPTS = 96
     MAX_INDEXED_BYTES = 1_000
     MAX_DEPENDENCIES = 1_000
     MAX_SAVED_BYTES = 256.kilobytes
@@ -153,8 +155,14 @@ module Ecosystem
         tracked = REDIS.hgetall(pending_versions_key)
         delisted = tracked.keys - @index.keys
         REDIS.hdel(pending_versions_key, delisted) if delisted.any?
-        unfinished = tracked.select { |_, versions| JSON.parse(versions).any? { |_, (attempts)| attempts < ROCKSPEC_ATTEMPTS } }.keys
+        unfinished = tracked.select { |_, versions| JSON.parse(versions).any? { |_, (attempts)| !failed?(attempts) } }.keys
         names = changed | JSON.parse(REDIS.get(pending_names_key) || "[]") | unfinished | refresh
+        # A package with pending versions reads only those, so add the saved ones when it is its turn.
+        (refresh & @index.keys).each do |name|
+          saved = @registry.packages.find_by!(name: name).versions.active.pluck(:number) & @index[name].keys
+          refreshes = saved.to_h { |number| [number, [[0, 0], @index[name][number]]] }
+          record_remaining(name, pending_versions(name).merge(refreshes) { |_, pending, _| pending })
+        end
         REDIS.set(pending_names_key, enqueue(names, period).to_json)
         next_state = { "revision" => @revision, "after" => refresh.last }
         @registry.update!(metadata: @registry.metadata.to_h.merge("luarocks" => next_state))
@@ -185,7 +193,11 @@ module Ecosystem
       "luarocks:pending_versions:#{@registry.id}"
     end
 
-    # Failed attempts and manifest entry by version. Versions at the limit stay here until their entry changes.
+    def failed?((unreadable, unavailable))
+      unreadable >= ROCKSPEC_ATTEMPTS || unavailable >= UNAVAILABLE_ATTEMPTS
+    end
+
+    # Unreadable and unavailable attempts and manifest entry by version. Versions at a limit stay here until their entry changes.
     def pending_versions(name)
       JSON.parse(REDIS.hget(pending_versions_key, name) || "{}")
     end
@@ -249,12 +261,11 @@ module Ecosystem
       package = @registry.packages.find_by(name: name)
       stored = package ? package.versions.active.pluck(:number, Arel.sql("metadata->'architectures'")).to_h.slice(*entries.keys) : {}
       tracked = pending_versions(name).select { |number, (_, entry)| entry == entries[number] }
-      attempts = Hash.new(0).merge(tracked.transform_values(&:first))
-      failed, pending = attempts.keys.partition { |number| attempts[number] >= ROCKSPEC_ATTEMPTS }
+      attempts = Hash.new([0, 0]).merge(tracked.transform_values(&:first))
+      pending = attempts.keys.reject { |number| failed?(attempts[number]) }
       changes = entries.keys.select { |number| stored[number] != entries[number] }
       numbers = (changes - attempts.keys).sort { |a, b| self.class.compare_versions(b, a) } + pending
-      # Refreshes still read saved versions that reached the limit.
-      numbers = (entries.keys - (failed - stored.keys)).sort { |a, b| self.class.compare_versions(b, a) } if numbers.empty?
+      numbers = (entries.keys - attempts.keys).sort { |a, b| self.class.compare_versions(b, a) } if numbers.empty?
       releases = {}
       deadline = 1.minute.from_now
       [ROCKSPECS_PER_SYNC, numbers.size].min.times do
@@ -262,16 +273,15 @@ module Ecosystem
 
         number = numbers.shift
         rock = rockspec(name, number)
+        unreadable, unavailable = attempts[number]
+        attempts.delete(number)
         if rock
           releases[number] = rock.merge("architectures" => entries.fetch(number))
-          attempts.delete(number)
-        else
-          attempts[number] += 1 if rock.nil?
-          numbers << number
+        elsif stored[number] != entries[number]
+          # Saved versions keep their data and wait for the next refresh.
+          attempts[number] = rock.nil? ? [unreadable + 1, unavailable] : [unreadable, unavailable + 1]
         end
       end
-      # A release that stays unavailable must not block refreshes of the rest.
-      numbers |= stored.keys if releases.empty?
       remaining = (numbers | attempts.keys).to_h { |number| [number, [attempts[number], entries[number]]] }
       known = stored.keys | releases.keys
       if package.nil? && known.empty?
