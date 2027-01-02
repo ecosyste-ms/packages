@@ -23,10 +23,11 @@ module Ecosystem
     end
 
     def purl_params(package, version = nil)
+      segments = package.name.split('/')
       {
         type: purl_type,
-        namespace: package.name.split('/')[0..1].join('/'),
-        name: package.name.split('/').last,
+        namespace: segments[0..-2].join('/'),
+        name: segments.last,
         version: version.try(:number).try(:encode, 'iso-8859-1', invalid: :replace, undef: :replace, replace: '')
       }
     end
@@ -124,7 +125,11 @@ module Ecosystem
     def fetch_package_metadata_uncached(name)
       json = get_json("https://repos.ecosyste.ms/api/v1/repositories/lookup?url=https://#{CGI.escape(name)}")
       return nil unless json.is_a?(Hash) && json['full_name'].present?
-      json.merge('name' => name, 'repository_url' => "https://#{name}")
+      host_url = json.dig('host', 'url').presence
+      return nil unless host_url
+
+      repository_url = "#{host_url.delete_suffix('/')}/#{json['full_name']}"
+      json.merge('name' => repository_url.sub(%r{\Ahttps?://}, ''), 'repository_url' => repository_url)
     rescue
       nil
     end
