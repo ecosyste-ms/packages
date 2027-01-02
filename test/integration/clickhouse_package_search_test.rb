@@ -247,6 +247,7 @@ class ClickhousePackageSearchTest < ActionDispatch::IntegrationTest
   end
 
   test "sort links and paginated results retain the selected filters" do
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
     Registry.create!(id: 7, name: "npmjs.org", url: "https://npmjs.org", ecosystem: "npm")
     get search_path(q: "codec", per_page: 1)
     assert_select "aside a[aria-current=true]", "Relevance"
@@ -257,9 +258,13 @@ class ClickhousePackageSearchTest < ActionDispatch::IntegrationTest
     assert_select "aside a[aria-current=true]", "Most stars"
     get css_select("aside a[href*='license=MIT']").first["href"]
     assert_select "form input[name=license][value=MIT]", count: 1
-    get css_select(".pagination .next a").first["href"]
-    assert_select "article h3 a", "codec"
-    assert_select "article", /10 stars/
+    next_page = css_select(".pagination .next a").first["href"]
+    2.times do
+      get next_page
+      assert_select "article h3 a", "codec"
+      assert_select "article", /10 stars/
+    end
+    assert_requested :post, /[?&]param_term=/, times: 8
     get css_select("aside a[href*='critical=true']").first["href"]
     assert_response :success
     assert_select "article h3 a", "codec"
