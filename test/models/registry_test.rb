@@ -975,6 +975,7 @@ class RegistryTest < ActiveSupport::TestCase
   end
 
   test 'historical refresh counts waiting syncs for this registry and stops at capacity' do
+    Sidekiq::Queue.expects(:new).with('versions').never
     @registry.rate_limit = 1
     queued = stub(jid: 'recent', klass: 'SyncPackageWorker', args: [@registry.id, 'new-gem'])
     other = stub(klass: 'SyncPackageByIdWorker', args: [@registry.id + 1, 2])

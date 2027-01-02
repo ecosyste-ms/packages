@@ -1053,8 +1053,14 @@ class Registry < ApplicationRecord
     return if read_only? || sync_in_batches?
 
     budget = ecosystem_instance.historical_sync_budget(period)
-    pending = pending_package_syncs(period, historical_only: budget.nil?)
-    limit = [one_percent_of_packages_count, budget].compact.min - pending
+    pending, historical = pending_package_syncs(period, historical_only: budget.nil?)
+    return if pending.nil?
+
+    limit = if budget && ecosystem_instance.prioritize_version_syncs?
+      [one_percent_of_packages_count, budget - historical, sync_budget(period) - pending].min
+    else
+      [one_percent_of_packages_count, budget].compact.min - pending
+    end
     return unless limit.positive?
 
     ids = packages.active.outdated.order('RANDOM()').limit(limit).pluck(:id)
@@ -1066,22 +1072,33 @@ class Registry < ApplicationRecord
   end
 
   def pending_package_syncs(period, historical_only:)
+    versions = Sidekiq::Queue.new('versions') if !historical_only && ecosystem_instance.prioritize_version_syncs?
+    return if versions && versions.size > 10_000
+
     # Redis scans can return the same job more than once.
     pending = Set.new
+    historical = Set.new
     record = lambda do |job|
       next unless %w[SyncPackageByIdWorker SyncPackageWorker SyncPackageVersionWorker].include?(job.klass) && job.args.first == id
-      next if historical_only && !(job.klass == 'SyncPackageByIdWorker' && job.queue == 'low')
+      next if job.klass == 'SyncPackageVersionWorker' && !versions
+
+      if historical_only || versions
+        refresh = job.klass == 'SyncPackageByIdWorker' && job.queue == 'low'
+        next if historical_only && !refresh
+        historical << job.jid if refresh
+      end
 
       pending << job.jid
     end
 
-    queues = historical_only ? %w[low] : ecosystem_instance.package_sync_queues
+    versions&.each(&record)
+    queues = historical_only ? %w[low] : %w[critical low]
     queues.each { |queue| Sidekiq::Queue.new(queue).each(&record) }
     cutoff = Time.current + period
     [Sidekiq::ScheduledSet.new, Sidekiq::RetrySet.new].each do |set|
       set.scan('SyncPackage').each { |job| record.call(job) if job.at <= cutoff }
     end
-    pending.size
+    [pending.size, historical.size]
   end
 
   def self.sync_worst_one_percent

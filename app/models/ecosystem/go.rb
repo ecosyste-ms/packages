@@ -58,8 +58,8 @@ module Ecosystem
       "#{proxy_url}/#{encode_for_proxy(module_path_for(package))}/@v/#{encode_for_proxy(version.to_s)}.zip"
     end
 
-    def package_sync_queues
-      super + %w[versions]
+    def prioritize_version_syncs?
+      true
     end
 
     def historical_sync_budget(period)
