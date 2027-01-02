@@ -149,7 +149,7 @@ class ElpaTest < ActiveSupport::TestCase
     assert_empty ecosystem.versions_metadata(metadata)
   end
 
-  test 'sync imports a single file using its archive version and file date' do
+  test 'sync imports a single file when the archive dependency list wraps' do
     base = 'https://elpa.gnu.org/packages'
     registry = Registry.create!(name: 'elpa.gnu.org', url: base, ecosystem: 'elpa')
     stub_request(:get, "#{base}/diffview.html").to_return(body: <<~HTML)
@@ -159,7 +159,9 @@ class ElpaTest < ActiveSupport::TestCase
     stub_request(:get, "#{base}/archive-contents").to_return(body: <<~INDEX)
       (1
        (diffview
-        . [(1 0) nil "View diffs" single
+        . [(1 0)
+           ((emacs (24 1)) (cl-lib (0 5)))
+           "View diffs" single
            ((:keywords "diff"))]))
     INDEX
     file = stub_request(:get, "#{base}/diffview-1.0.el")

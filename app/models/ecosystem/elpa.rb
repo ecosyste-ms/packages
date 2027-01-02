@@ -116,7 +116,7 @@ module Ecosystem
         next unless contents&.start_with?('(1')
 
         # Read only the archive record header, without evaluating Lisp.
-        contents.split(/^[ \t]+\(/).filter_map do |entry|
+        contents.split(/^[ \t]+\((?=[\w+.-]+\s+\.\s+\[)/).filter_map do |entry|
           match = entry.match(/\A([\w+.-]+)\s+\.\s+\[\((\d+(?: \d+)*)\)[^"]*"(?:[^"\\]|\\.)*"\s+single\s/)
           [match[1], match[2].tr(' ', '.')] if match
         end.to_h
