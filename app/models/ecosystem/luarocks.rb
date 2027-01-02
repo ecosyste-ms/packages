@@ -361,10 +361,8 @@ module Ecosystem
       DEPENDENCY_KINDS.flat_map do |field, kind|
         list = rock.fetch(field, [])
         if list.is_a?(Hash)
-          list = list.except("platforms")
-          return unless list.keys.all? { |key| key.match?(/\A\d+\z/) }
-
-          list = list.values
+          # LuaRocks reads only the numbered entries.
+          list = list.select { |key, _| key.match?(/\A\d+\z/) }.values
         end
         return unless list.is_a?(Array) && (total += list.size) <= MAX_DEPENDENCIES
 

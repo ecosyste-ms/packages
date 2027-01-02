@@ -211,6 +211,18 @@ class LuarocksTest < ActiveSupport::TestCase
     assert_equal({ "1" => { "header" => "foo.h" } }, fields["external_dependencies"])
   end
 
+  test "named entries in a dependency table are not dependencies" do
+    manifest("1-1")
+    rockspec("1-1", <<~LUA)
+      dependencies = { lua = 'lua >= 5.1' }
+      build_dependencies = { 'compiler', lua = 'lua >= 5.1', platforms = { unix = { 'posix' } } }
+      test_dependencies = { busted = 'busted' }
+    LUA
+    version = @registry.sync_package("demo").versions.sole
+    assert_equal({ "lua" => "lua >= 5.1" }, version.metadata["dependencies"])
+    assert_equal [%w[build compiler]], version.dependencies.pluck(:kind, :package_name)
+  end
+
   test "reads fields that later statements add to or remove from a list" do
     manifest("1-1")
     rockspec("1-1", <<~LUA)
@@ -254,11 +266,11 @@ class LuarocksTest < ActiveSupport::TestCase
       "dependencies = {} dependencies[1] = 'replacement'", "dependencies = {} dependencies[#dependencies + 1] = 'extra'",
       "description = {} description.summary = compute()", "source.url = dynamic()",
       "source['url'] = fetch()", "source.platforms.linux = {}", "dependencies[1] = 'new'",
-      "dependencies = {} dependencies.extra = 'unknown'", "source.url = 'partial' or choose()",
+      "source.url = 'partial' or choose()",
       "description = { labels = { 1 } }", "description = { labels = { {} } }",
       "local package = lookup() description = { summary = package }",
       "host = 'old' host = lookup() source = { url = host }", "local host = 'old' host = lookup() source = { url = host }",
-      "dependencies = { field = 'wrong' }", "description = { license = {} }", "description = { labels = 'invalid' }",
+      "description = { license = {} }", "description = { labels = 'invalid' }",
       "source = nil", "description.summary = 'no table'"
     ].each do |text|
       rockspec("1-1", text)
