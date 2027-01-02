@@ -103,7 +103,8 @@ class VersionTest < ActiveSupport::TestCase
   test 'classifies stable versions using package ecosystem rules' do
     cases = [
       { ecosystem: 'pypi', stable: '1.0.post1', prerelease: '1.0rc1' },
-      { ecosystem: 'maven', stable: '1.0-sp1', prerelease: '1.0-rc1' }
+      { ecosystem: 'maven', stable: '1.0-sp1', prerelease: '1.0-rc1' },
+      { ecosystem: 'luarocks', stable: '1.0-42', prerelease: '1.0rc1-1' }
     ]
 
     cases.each do |version_case|

@@ -1,0 +1,8 @@
+{
+  "repository": {
+    "luasocket": { "3.1.0-1": [{ "arch": "rockspec" }, { "arch": "src" }] },
+    "rocks.nvim": { "2.27.0-1": [{ "arch": "rockspec" }] }
+  },
+  "commands": {},
+  "modules": {}
+}
