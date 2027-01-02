@@ -5,6 +5,7 @@ require "strscan"
 module Ecosystem
   class Luarocks
     # Read data declarations only. Rockspecs can also contain arbitrary Lua, including build functions.
+    # Values set inside if, do and function blocks are not read.
     class Rockspec
       FIELDS = %w[package version description source dependencies build_dependencies test_dependencies
                   external_dependencies supported_platforms rockspec_format].freeze
