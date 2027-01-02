@@ -5,7 +5,7 @@ module Ecosystem
   class Luarocks < Base
     ROCKSPECS_PER_SYNC = 25
     ROCKSPEC_ATTEMPTS = 3
-    # One day of polls. A poll that gets no manifest makes no attempts.
+    # One day of polls. Other jobs make attempts too, so the first one must also be a day old.
     UNAVAILABLE_ATTEMPTS = 96
     MAX_INDEXED_BYTES = 1_000
     MAX_DEPENDENCIES = 1_000
@@ -193,11 +193,11 @@ module Ecosystem
       "luarocks:pending_versions:#{@registry.id}"
     end
 
-    def failed?((unreadable, unavailable))
-      unreadable >= ROCKSPEC_ATTEMPTS || unavailable >= UNAVAILABLE_ATTEMPTS
+    def failed?((unreadable, unavailable, since))
+      unreadable >= ROCKSPEC_ATTEMPTS || (unavailable >= UNAVAILABLE_ATTEMPTS && since <= 1.day.ago.to_i)
     end
 
-    # Unreadable and unavailable attempts and manifest entry by version. Versions at a limit stay here until their entry changes.
+    # Unreadable and unavailable attempts, time of the first unavailable one, and manifest entry by version. Versions at a limit stay here until their entry changes.
     def pending_versions(name)
       JSON.parse(REDIS.hget(pending_versions_key, name) || "{}")
     end
@@ -273,13 +273,13 @@ module Ecosystem
 
         number = numbers.shift
         rock = rockspec(name, number)
-        unreadable, unavailable = attempts[number]
+        unreadable, unavailable, since = attempts[number]
         attempts.delete(number)
         if rock
           releases[number] = rock.merge("architectures" => entries.fetch(number))
         elsif stored[number] != entries[number]
           # Saved versions keep their data and wait for the next refresh.
-          attempts[number] = rock.nil? ? [unreadable + 1, unavailable] : [unreadable, unavailable + 1]
+          attempts[number] = rock.nil? ? [unreadable + 1, unavailable, since] : [unreadable, unavailable + 1, since || Time.current.to_i]
         end
       end
       remaining = (numbers | attempts.keys).to_h { |number| [number, [attempts[number], entries[number]]] }

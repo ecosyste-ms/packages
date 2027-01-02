@@ -354,23 +354,40 @@ class LuarocksTest < ActiveSupport::TestCase
     assert_requested :get, "#{@root}/demo-1-1.rockspec", times: 6
   end
 
-  test "unavailable rockspecs have a higher limit than missing ones" do
+  test "unavailable rockspecs are retried for a day and missing ones three times" do
     manifest("1-1", "2-1", "3-1", "4-1", "5-1", "6-1")
     %w[1-1 6-1].each { |number| stub_request(:get, "#{@root}/demo-#{number}.rockspec").to_return(status: 503) }
     stub_request(:get, "#{@root}/demo-2-1.rockspec").to_timeout
     stub_request(:get, "#{@root}/demo-3-1.rockspec").to_return(status: 404)
     stub_request(:get, "#{@root}/demo-4-1.rockspec").to_return(status: 410)
     stub_request(:get, "#{@root}/demo-5-1.rockspec").to_return(status: 403)
-    stub_const(Ecosystem::Luarocks, :UNAVAILABLE_ATTEMPTS, 6) do
-      5.times { poll }
+    freeze_time do
+      poll
+      99.times { @registry.sync_package("demo", force: true) }
+      travel 23.hours
+      poll
       %w[1-1 2-1].each { |number| rockspec(number, "") }
       rockspec("6-1", "source.url = version:lower()")
-      6.times { poll }
+      4.times { poll }
+      assert_equal %w[1-1 2-1], @registry.packages.sole.versions.active.pluck(:number).sort
+      travel 1.hour
+      2.times { poll }
     end
-    assert_equal %w[1-1 2-1], @registry.packages.sole.versions.active.pluck(:number).sort
-    { "3-1" => 3, "4-1" => 3, "5-1" => 6, "6-1" => 8 }.each do |number, times|
+    { "3-1" => 3, "4-1" => 3, "5-1" => 105, "6-1" => 104 }.each do |number, times|
       assert_requested :get, "#{@root}/demo-#{number}.rockspec", times: times
     end
+  end
+
+  test "an unavailable rockspec gets 96 attempts even when the first is a day old" do
+    manifest("1-1")
+    stub_request(:get, "#{@root}/demo-1-1.rockspec").to_return(status: 503)
+    freeze_time do
+      poll
+      94.times { @registry.sync_package("demo", force: true) }
+      travel 1.day
+      3.times { poll }
+    end
+    assert_requested :get, "#{@root}/demo-1-1.rockspec", times: 96
   end
 
   test "a failing release does not repeat the reads of saved ones before their refresh" do
