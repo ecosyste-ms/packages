@@ -381,6 +381,9 @@ module Ecosystem
       upstream_metadata = fetch_packaging_file(package, version, 'debian/upstream/metadata') { |error| forbidden = error }
       url = upstream_metadata_repository(upstream_metadata)
       return [url, 'debian/upstream/metadata'] if url
+      if forbidden && package.metadata.to_h['upstream_repository_source'] == 'debian/upstream/metadata'
+        raise forbidden
+      end
 
       copyright = fetch_packaging_file(package, version, 'debian/copyright') { |error| forbidden = error }
       url = copyright_source_repository(copyright)
@@ -396,7 +399,9 @@ module Ecosystem
         response = url.start_with?('https://salsa.debian.org/') ? request_salsa(url) : request(url)
         return response.body if response.success? && response.body.present?
         if response.status == 403
-          error = PackagingFileForbidden.new("#{url} returned HTTP 403")
+          raise PackagingFileForbidden, "#{url} returned HTTP 403" unless url.start_with?('https://sources.debian.org/')
+
+          error = SourcesForbidden.new("#{url} returned HTTP 403")
           raise error if url == urls.last
 
           yield error
@@ -409,6 +414,7 @@ module Ecosystem
 
     class PackagingFileError < StandardError; end
     class PackagingFileForbidden < PackagingFileError; end
+    class SourcesForbidden < PackagingFileForbidden; end
     class SalsaRateLimited < PackagingFileError; end
 
     SALSA_COOLDOWN = "packages:#{Rails.env}:salsa.debian.org:cooldown".freeze

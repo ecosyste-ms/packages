@@ -15,7 +15,7 @@ production:
     - Ecosystem::Snap::RateLimited
     - Ecosystem::Cargo::RateLimited
     - Ecosystem::Deb::SalsaRateLimited
-    - Ecosystem::Deb::PackagingFileForbidden
+    - Ecosystem::Deb::SourcesForbidden
     - ActiveRecord::RecordNotFound
     - ActionController::RoutingError
     - ActionController::UnknownFormat

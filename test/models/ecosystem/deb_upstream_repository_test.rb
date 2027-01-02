@@ -200,10 +200,37 @@ class DebUpstreamRepositoryTest < ActiveSupport::TestCase
     stub_request(:get, %r{https://sources\.debian\.org/}).to_return(status: 403)
     stub_request(:get, %r{https://salsa\.debian\.org/}).to_return(status: 404)
     worker = UpdateUpstreamRepositoryWorker.new
-    error = assert_raises(Ecosystem::Deb::PackagingFileForbidden) { worker.perform(@package.id) }
+    error = assert_raises(Ecosystem::Deb::SourcesForbidden) { worker.perform(@package.id) }
     assert_operator worker.sidekiq_retry_in_block.call(0, error, {}), :>=, 3600
     assert_equal 'https://github.com/rack/rack', @package.reload.metadata['upstream_repository_url']
     assert_nil @package.metadata['upstream_repository_checked']
+  end
+
+  test 'copyright cannot replace a stored upstream when access to metadata is denied' do
+    @package.update!(metadata: { 'upstream_repository_url' => 'https://github.com/example/original',
+                                 'upstream_repository_source' => 'debian/upstream/metadata' })
+    stub_request(:get, %r{https://sources\.debian\.org/}).to_return(status: 403)
+    stub_request(:get, "#{@salsa}/debian/upstream/metadata").to_return(status: 404)
+    stub_request(:get, "#{@salsa}/debian/copyright").to_return(body: COPYRIGHT)
+
+    worker = UpdateUpstreamRepositoryWorker.new
+    assert_raises(Ecosystem::Deb::SourcesForbidden) { worker.perform(@package.id) }
+    assert_equal 'https://github.com/example/original', @package.reload.metadata['upstream_repository_url']
+    assert_nil @package.metadata['upstream_repository_checked']
+
+    @package.update!(metadata: {})
+    worker.perform(@package.id)
+    assert_equal 'debian/copyright', @package.reload.metadata['upstream_repository_source']
+  end
+
+  test 'Salsa denials still use the normal retry policy' do
+    stub_request(:get, "#{@sources}/debian/upstream/metadata").to_return(status: 403)
+    stub_request(:get, "#{@salsa}/debian/upstream/metadata").to_return(status: 403)
+    worker = UpdateUpstreamRepositoryWorker.new
+    error = assert_raises(Ecosystem::Deb::PackagingFileForbidden) { worker.perform(@package.id) }
+    assert_instance_of Ecosystem::Deb::PackagingFileForbidden, error
+    assert_nil worker.sidekiq_retry_in_block.call(0, error, {})
+    assert_nil @package.reload.metadata['upstream_repository_checked']
   end
 
   test 'update_upstream_repository raises a separate error for a 403 without marking the version checked' do
@@ -212,7 +239,7 @@ class DebUpstreamRepositoryTest < ActiveSupport::TestCase
 
     error = assert_raises(Ecosystem::Deb::PackagingFileError) { @ecosystem.update_upstream_repository(@package) }
 
-    assert_instance_of Ecosystem::Deb::PackagingFileForbidden, error
+    assert_instance_of Ecosystem::Deb::SourcesForbidden, error
     assert_nil @package.reload.metadata['upstream_repository_checked']
   end
 
