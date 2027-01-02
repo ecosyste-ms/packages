@@ -99,14 +99,16 @@ class LuarocksTest < ActiveSupport::TestCase
 
   test "reads unconditional declarations outside comments, strings, build tables and functions" do
     manifest("1-1")
-    rockspec("1-1", <<~'LUA')
+    rockspec("1-1", <<~'LUA'.gsub("\n", "\r\n"))
       --[=[ dependencies = { "wrong" } ]=]
       local unused = determine_build_type()
       local major, revision = '1', "-1"
       local alias = major
       description = {
         ["summary"] = "Quoted \"}\" " .. alias .. revision;
-        detailed --[[a field comment]] = [=[dependencies = {'hidden'}]=],
+        detailed --[[a field comment]] = [=[
+      dependencies = {'hidden'}
+      second line]=],
         issues_url = 'https://example.org/issues',
         maintainer = 'skip this field'
       }
@@ -138,7 +140,7 @@ class LuarocksTest < ActiveSupport::TestCase
     package = @registry.sync_package("demo")
     assert_equal 'Quoted "}" 1-1', package.description
     version = package.versions.sole
-    assert_equal "dependencies = {'hidden'}", version.metadata.dig("description", "detailed")
+    assert_equal "dependencies = {'hidden'}\nsecond line", version.metadata.dig("description", "detailed")
     refute version.metadata["description"].key?("maintainer")
     assert_equal "https://example.org/issues", version.metadata.dig("description", "issues_url")
     assert_equal "3.0", version.metadata["rockspec_format"]
@@ -170,17 +172,23 @@ class LuarocksTest < ActiveSupport::TestCase
       description.detailed = title .. ' ' .. version
       source = {}
       source['url'] = host .. package .. '.zip'
+      description.homepage = 'https://github.com/example/demo'
     LUA
     package = @registry.sync_package("demo", force: true)
     assert_equal "Demo 1-1", package.description
     assert_equal "https://example.org/Demo.zip", package.versions.sole.metadata.dig("source", "url")
+    assert_equal "https://github.com/example/demo", package.repository_url
 
     rockspec("1-1", <<~LUA)
       description = { summary = 'start' }
       description.summary = package .. ' corrected'
+      description.homepage = 'https://github.com/example/site'
+      source.url = 'git+http://github.com/example/demo.git'
       if platform then description.summary = 'conditional' end
     LUA
-    assert_equal "Demo corrected", @registry.sync_package("demo", force: true).description
+    package = @registry.sync_package("demo", force: true)
+    assert_equal "Demo corrected", package.description
+    assert_equal "https://github.com/example/demo", package.repository_url
   end
 
   test "treats a field assigned nil as unset" do
@@ -250,7 +258,8 @@ class LuarocksTest < ActiveSupport::TestCase
       "description = { labels = { 1 } }", "description = { labels = { {} } }",
       "local package = lookup() description = { summary = package }",
       "host = 'old' host = lookup() source = { url = host }", "local host = 'old' host = lookup() source = { url = host }",
-      "dependencies = { field = 'wrong' }", "description = { license = {} }", "description = { labels = 'invalid' }"
+      "dependencies = { field = 'wrong' }", "description = { license = {} }", "description = { labels = 'invalid' }",
+      "source = nil", "description.summary = 'no table'"
     ].each do |text|
       rockspec("1-1", text)
       @registry.sync_package("demo", force: true)
@@ -492,7 +501,7 @@ class LuarocksTest < ActiveSupport::TestCase
 
   test "polls include deleted names, deleted versions and restorations" do
     manifest("1-1", "2-1")
-    rockspec("1-1", "")
+    rockspec("1-1", "description = { summary = 'first' }")
     rockspec("2-1", "")
     @registry.sync_recently_updated_packages_async
     package = @registry.sync_package("demo")
@@ -502,12 +511,15 @@ class LuarocksTest < ActiveSupport::TestCase
     @registry.sync_recently_updated_packages_async
     @registry.sync_package("demo", force: true)
     assert_equal ["1-1"], package.versions.active.pluck(:number)
+    assert_equal "first", package.reload.description
 
     stub_request(:get, "#{@root}/manifest.json").to_return(body: file_fixture("luarocks/manifest.json").read)
     assert_includes @ecosystem.recently_updated_package_names, "demo"
-    @registry.sync_recently_updated_packages_async
+    2.times { @registry.sync_recently_updated_packages_async }
+    package.update_column(:last_synced_at, nil)
     refute @registry.sync_package("demo", force: true)
     assert_equal "removed", package.reload.status
+    assert package.last_synced_at
     assert_empty package.versions.active
 
     manifest("2-1")
@@ -546,13 +558,17 @@ class LuarocksTest < ActiveSupport::TestCase
     assert_raises(Registry::ConcurrentPackageSync) { Registry.find(@registry.id).sync_package("demo", force: true) }
   end
 
-  test "reordering releases keeps in-flight work valid" do
-    manifest("1-1", "2-1")
+  test "reordering the manifest keeps in-flight work valid" do
+    arches = [{ arch: "rockspec" }, { arch: "src" }]
+    repository = { "demo" => { "1-1" => arches, "2-1" => arches }, "other" => { "1-1" => arches } }
+    stub_request(:get, "#{@root}/manifest.json").to_return(body: { repository: repository }.to_json)
     rockspec("1-1", "")
     rockspec("2-1", "")
     @registry.sync_recently_updated_packages_async
     worker = Registry.find(@registry.id)
-    manifest("2-1", "1-1")
+    arches.reverse!.push(arches.first)
+    repository = repository.to_a.reverse.to_h { |name, versions| [name, versions.to_a.reverse.to_h] }
+    stub_request(:get, "#{@root}/manifest.json").to_return(body: { repository: repository }.to_json)
     @registry.sync_recently_updated_packages_async
     assert_equal 2, worker.sync_package("demo", force: true).versions.count
   end
@@ -587,7 +603,8 @@ class LuarocksTest < ActiveSupport::TestCase
     stub_request(:get, "#{@root}/manifest.json").to_return(body: {
       repository: {
         "_demo" => { "1-1" => release }, "byte" => { "1-1" => release },
-        "demo" => { "1-1" => release, "_1-1" => release, "byte-1" => release }, "other" => { "-1" => release }
+        "demo" => { "1-1" => release, "_1-1" => release, "byte-1" => release }, "other" => { "-1" => release },
+        "d" * 256 => { "1-1" => release }
       }
     }.to_json.gsub("byte", "byte\xFF"))
     @registry.sync_recently_updated_packages_async
