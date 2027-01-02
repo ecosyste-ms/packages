@@ -554,6 +554,7 @@ class PackageTest < ActiveSupport::TestCase
       .with(query: { url: repository_url })
       .to_return(status: 404)
     stub_request(:head, repository_url).to_return(status: 503)
+    @package.stubs(:repo_metadata_fallback_addresses).returns(['192.0.2.1'])
 
     @package.update_repo_metadata
 
@@ -570,10 +571,60 @@ class PackageTest < ActiveSupport::TestCase
       .to_return(status: 404)
     stub_request(:head, repository_url)
       .to_raise(Faraday::ConnectionFailed.new('Could not resolve hostname'))
+    @package.stubs(:repo_metadata_fallback_addresses).returns(['192.0.2.1'])
 
     @package.update_repo_metadata
 
     assert_operator @package.reload.repo_metadata_updated_at, :>, previous_update
+  end
+
+  test 'fetch_repo_metadata does not request fallback urls at non-public addresses' do
+    urls = %w[
+      http://127.0.0.1/project http://localhost:3000/project http://[::1]/project http://[::ffff:127.0.0.1]/project
+      http://0x7f.1/project http://2130706433/project http://0.0.0.0/project
+      http://10.0.0.5/project http://172.16.0.1/project http://192.168.1.1/project
+      http://169.254.169.254/latest/meta-data/ http://100.100.100.200/latest/meta-data/
+      http://[fe80::1]/project http://[fd00::1]/project
+    ]
+
+    urls.each do |url|
+      @package.repository_url = url
+      stub_request(:get, 'https://repos.ecosyste.ms/api/v1/repositories/lookup')
+        .with(query: { url: url })
+        .to_return(status: 404)
+
+      assert_equal({}, @package.fetch_repo_metadata, url)
+    end
+    assert_not_requested :head, /.*/
+  end
+
+  test 'fetch_repo_metadata does not request a fallback host with both public and private addresses' do
+    url = 'https://mixed.example.org/project'
+    @package.repository_url = url
+    stub_request(:get, 'https://repos.ecosyste.ms/api/v1/repositories/lookup')
+      .with(query: { url: url })
+      .to_return(status: 404)
+    Addrinfo.stubs(:getaddrinfo).returns([Addrinfo.ip('93.184.216.34'), Addrinfo.ip('10.0.0.5')])
+
+    assert_equal({}, @package.fetch_repo_metadata)
+    assert_not_requested :head, url
+  end
+
+  test 'fetch_repo_metadata connects to the address that was checked' do
+    url = 'https://example.org/renamed'
+    redirected_url = 'https://github.com/example/renamed'
+    @package.repository_url = url
+    stub_request(:get, 'https://repos.ecosyste.ms/api/v1/repositories/lookup')
+      .with(query: { url: url })
+      .to_return(status: 404)
+    stub_request(:get, 'https://repos.ecosyste.ms/api/v1/repositories/lookup')
+      .with(query: { url: redirected_url })
+      .to_return(status: 200, body: { full_name: 'example/renamed' }.to_json, headers: { 'Content-Type' => 'application/json' })
+    stub_request(:head, url).to_return(status: 301, headers: { 'Location' => redirected_url })
+    Addrinfo.stubs(:getaddrinfo).returns([Addrinfo.ip('2606:2800:21f:cb07:6820:80da:af6b:8b2c'), Addrinfo.ip('93.184.216.34')])
+    Net::HTTP.any_instance.expects(:ipaddr=).with('93.184.216.34')
+
+    assert_equal 'example/renamed', @package.fetch_repo_metadata['full_name']
   end
 
   test 'fetch_repo_metadata does not request invalid fallback urls' do
@@ -581,7 +632,7 @@ class PackageTest < ActiveSupport::TestCase
       'git://git.coding.net/example/project.git',
       'git@example.org:example/project.git'
     ]
-    Faraday.expects(:head).never
+    @package.expects(:repo_metadata_fallback_addresses).never
 
     invalid_urls.each do |url|
       @package.repository_url = url
@@ -620,6 +671,7 @@ class PackageTest < ActiveSupport::TestCase
       .to_return(status: 404)
     stub_request(:head, repository_url)
       .to_return(status: 301, headers: { 'Location' => redirected_url })
+    @package.stubs(:repo_metadata_fallback_addresses).returns(['192.0.2.1'])
     stub_request(:get, 'https://repos.ecosyste.ms/api/v1/repositories/lookup')
       .with(query: { url: redirected_url })
       .to_return(status: 500)

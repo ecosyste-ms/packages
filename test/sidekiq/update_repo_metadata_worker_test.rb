@@ -4,6 +4,7 @@ class UpdateRepoMetadataWorkerTest < ActiveSupport::TestCase
   setup do
     @strategy = Sidekiq::Throttled::Registry.get(UpdateRepoMetadataWorker)
     @strategy.reset!
+    Package.any_instance.stubs(:repo_metadata_fallback_addresses).returns(['192.0.2.1'])
   end
 
   teardown do
