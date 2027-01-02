@@ -337,11 +337,11 @@ module Ecosystem
       return data.except(:latest) unless data[:latest]
 
       description = data[:latest].fetch("description")
-      url = data[:latest].dig("source", "url").delete_prefix("git+").sub(%r{\Agit://}, "https://")
+      url = data[:latest].dig("source", "url").delete_prefix("git+")
       {
         name: data[:name], description: description["summary"] || description["detailed"],
         licenses: description["license"], homepage: description["homepage"], keywords_array: description["labels"],
-        repository_url: find_repository_url([url, description["homepage"]].compact),
+        repository_url: find_repository_url([url, description["homepage"]]),
         versions: data[:versions]
       }
     end

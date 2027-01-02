@@ -20,9 +20,9 @@ module Ecosystem
       end
 
       def parse
-        raise Invalid if @body.bytesize > 1.megabyte || @body.include?("\0")
+        raise Invalid if @body.bytesize > 1.megabyte
 
-        @input = StringScanner.new(@body.b.delete_prefix("\xEF\xBB\xBF".b).gsub(/\r\n?/, "\n"))
+        @input = StringScanner.new(@body.b.gsub(/\r\n?/, "\n"))
         @remaining = 2.megabytes
         @locals = {}
         @fields = {}
