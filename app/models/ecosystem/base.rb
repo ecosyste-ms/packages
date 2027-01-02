@@ -90,6 +90,10 @@ module Ecosystem
       registry.sync_budget(period)
     end
 
+    def package_sync_queues
+      %w[critical low]
+    end
+
     def sync_missing_packages_incrementally?
       false
     end

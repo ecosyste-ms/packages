@@ -58,6 +58,16 @@ module Ecosystem
       "#{proxy_url}/#{encode_for_proxy(module_path_for(package))}/@v/#{encode_for_proxy(version.to_s)}.zip"
     end
 
+    def package_sync_queues
+      super + %w[versions]
+    end
+
+    def historical_sync_budget(period)
+      # Leave half the shared host limit for releases arriving between sweeps.
+      budget = super
+      budget / 2 if budget
+    end
+
     def sync_recent_packages_incrementally?
       true
     end

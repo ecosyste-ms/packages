@@ -1069,13 +1069,13 @@ class Registry < ApplicationRecord
     # Redis scans can return the same job more than once.
     pending = Set.new
     record = lambda do |job|
-      next unless %w[SyncPackageByIdWorker SyncPackageWorker].include?(job.klass) && job.args.first == id
+      next unless %w[SyncPackageByIdWorker SyncPackageWorker SyncPackageVersionWorker].include?(job.klass) && job.args.first == id
       next if historical_only && !(job.klass == 'SyncPackageByIdWorker' && job.queue == 'low')
 
       pending << job.jid
     end
 
-    queues = historical_only ? %w[low] : %w[critical low]
+    queues = historical_only ? %w[low] : ecosystem_instance.package_sync_queues
     queues.each { |queue| Sidekiq::Queue.new(queue).each(&record) }
     cutoff = Time.current + period
     [Sidekiq::ScheduledSet.new, Sidekiq::RetrySet.new].each do |set|

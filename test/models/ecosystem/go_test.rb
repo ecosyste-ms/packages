@@ -13,6 +13,34 @@ class GoTest < ActiveSupport::TestCase
     ENV['GO_PROXY_URL'] = @original_go_proxy_url
   end
 
+  test 'historical refresh reserves capacity for releases and counts outstanding version jobs once' do
+    @registry.rate_limit = 5
+    @registry.save!
+    6.times do |i|
+      @registry.packages.create!(name: "example.org/mod#{i}", ecosystem: 'go', status: 'active', last_synced_at: 2.months.ago)
+    end
+    job = lambda do |jid, at, id = @registry.id|
+      stub(jid: jid, klass: 'SyncPackageVersionWorker', args: [id, 'example.org/new', 'v1.0.0'], at: at)
+    end
+    queued = job.call('queued', Time.current)
+    other = job.call('other', Time.current, @registry.id + 1)
+    Sidekiq::Queue.stubs(:new).with('critical').returns([])
+    Sidekiq::Queue.stubs(:new).with('low').returns([])
+    Sidekiq::Queue.stubs(:new).with('versions').returns([queued, other])
+    Sidekiq::ScheduledSet.stubs(:new).returns(stub(scan: [queued, job.call('scheduled', 1.second.from_now)]))
+    Sidekiq::RetrySet.stubs(:new).returns(stub(scan: [job.call('retry', 1.second.from_now), job.call('later', 1.hour.from_now)]))
+    SyncPackageByIdWorker.clear
+
+    @registry.sync_one_percent_of_packages(period: 2.seconds)
+    assert_equal 2, SyncPackageByIdWorker.jobs.size
+    assert_equal 10, @registry.sync_budget(2.seconds)
+    SyncPackageByIdWorker.clear
+    @registry.sync_one_percent_of_packages(period: 1.second)
+    assert_empty SyncPackageByIdWorker.jobs
+  ensure
+    SyncPackageByIdWorker.clear
+  end
+
   test 'registry_url' do
     registry_url = @ecosystem.registry_url(@package)
     assert_equal registry_url, 'https://pkg.go.dev/github.com/aws/smithy-go'
