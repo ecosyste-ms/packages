@@ -2,6 +2,10 @@ require 'test_helper'
 
 class MavenMirrorWorkerTest < ActiveSupport::TestCase
   setup do
+    Sidekiq::ScheduledSet.stubs(:new).returns(stub(scan: []))
+    Sidekiq::RetrySet.stubs(:new).returns(stub(scan: []))
+    Sidekiq::Queue.stubs(:new).with('versions').returns(stub(latency: 0, size: 0, each: nil))
+    Sidekiq::Queue.stubs(:new).with('critical').returns(stub(latency: 0))
     Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
     @registry = Registry.create!(name: 'repo1.maven.org', ecosystem: 'maven',
       url: 'https://maven-central.storage-download.googleapis.com/maven2', rate_limit: 2)
@@ -132,7 +136,7 @@ class MavenMirrorWorkerTest < ActiveSupport::TestCase
     MavenMirrorWorker.clear
     cursor = @registry.metadata.fetch('maven_mirror_poll')
     next_package = @registry.packages.create!(name: 'org.example:next', ecosystem: 'maven', critical: true)
-    versions = stub(latency: 901)
+    versions = stub(latency: 901, size: 0, each: nil)
     critical = stub(latency: 901)
     Sidekiq::Queue.stubs(:new).with('versions').returns(versions)
     Sidekiq::Queue.stubs(:new).with('critical').returns(critical)
@@ -144,6 +148,39 @@ class MavenMirrorWorkerTest < ActiveSupport::TestCase
     end
     @registry.sync_recently_updated_packages_async
     assert_equal [[@registry.id, next_package.id]], MavenMirrorWorker.jobs.pluck('args')
+  end
+
+  test 'a low latency sample cannot hide mirror checks already using this window' do
+    @registry.merge_metadata_key('maven_mirror_poll', { 'critical' => 'org.example:lib3' })
+    5.times { |i| @registry.packages.create!(name: "org.example:lib#{i}", ecosystem: 'maven') }
+    check = lambda do |jid, at, registry_id = @registry.id|
+      stub(klass: 'MavenMirrorWorker', jid: jid, args: [registry_id, 100 + jid], at: at)
+    end
+    queued = check.call(1, Time.current)
+    versions = [queued, check.call(2, Time.current, @registry.id + 1), stub(klass: 'SyncPackageVersionWorker')]
+    versions.stubs(:latency).returns(0)
+    Sidekiq::Queue.stubs(:new).with('versions').returns(versions)
+    Sidekiq::Queue.stubs(:new).with('critical').returns(stub(latency: 0))
+    Sidekiq::ScheduledSet.stubs(:new).returns(stub(scan: [queued, check.call(3, 1.second.from_now)]))
+    Sidekiq::RetrySet.stubs(:new).returns(stub(scan: [check.call(4, 1.second.from_now), check.call(5, 1.hour.from_now)]))
+
+    assert_equal 0, @registry.sync_recently_updated_packages_async(period: 2.seconds)
+    assert_empty MavenMirrorWorker.jobs
+    assert_equal({ 'critical' => 'org.example:lib3' }, @registry.reload.metadata['maven_mirror_poll'])
+
+    @registry.sync_recently_updated_packages_async(period: 4.seconds)
+    assert_equal 3, MavenMirrorWorker.jobs.size
+    assert_equal 'org.example:lib1', @registry.reload.metadata.dig('maven_mirror_poll', 'all')
+    assert_equal 'org.example:lib3', @registry.metadata.dig('maven_mirror_poll', 'critical')
+  end
+
+  test 'the poll skips an oversized versions queue without scanning it' do
+    versions = stub(latency: 0, size: 10_001)
+    versions.expects(:each).never
+    Sidekiq::Queue.stubs(:new).with('versions').returns(versions)
+    Sidekiq::Queue.stubs(:new).with('critical').returns(stub(latency: 0))
+    assert_equal 0, @registry.sync_recently_updated_packages_async
+    assert_empty MavenMirrorWorker.jobs
   end
 
   test 'only a complete local version set allows a conditional request' do
