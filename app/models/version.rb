@@ -10,6 +10,7 @@ class Version < ApplicationRecord
   counter_culture :package
   has_many :dependencies, dependent: :delete_all
   has_many :runtime_dependencies, -> { where kind: %w[runtime normal] }, class_name: "Dependency"
+  has_many :artifacts, dependent: :delete_all
 
   def self.preload_recent_packages(versions)
     ActiveRecord::Associations::Preloader.new(
@@ -112,13 +113,17 @@ class Version < ApplicationRecord
         integrity
       end
     else
-      integrity.sub(/\A(sha256|sha1|sha512)-(.+)\z/i) do
+      integrity.sub(/\A(sha256|sha1|sha512)[-:=](.+)\z/i) do
         digest = Regexp.last_match(2)
         digest = digest.downcase if digest.match?(/\A[a-fA-F0-9]+\z/)
 
         "#{Regexp.last_match(1).downcase}-#{digest}"
       end
     end
+  end
+
+  def sync_artifacts(artifacts_metadata)
+    Artifact.sync_files(id => artifacts_metadata) unless artifacts_metadata.nil?
   end
 
   def to_param

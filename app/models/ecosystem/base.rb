@@ -240,6 +240,11 @@ module Ecosystem
       []
     end
 
+    # Only explicitly listed versions have authoritative file lists.
+    def artifacts_metadata(_package_metadata)
+      nil
+    end
+
     def dependency_json(url, accept: "application/json")
       body = dependency_body(url, accept: accept)
       return nil unless body

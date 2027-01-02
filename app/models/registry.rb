@@ -653,6 +653,7 @@ class Registry < ApplicationRecord
         end
       end
 
+      package.sync_artifacts(package_metadata, ecosystem_instance)
       package.status = 'active' if restoring
       package.update(versions_count: package.versions.count, last_synced_at: Time.zone.now)
       package.update_details
