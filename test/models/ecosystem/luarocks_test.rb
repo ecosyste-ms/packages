@@ -155,12 +155,13 @@ class LuarocksTest < ActiveSupport::TestCase
 
   test "reads empty descriptions and subsequent literal assignments using known strings" do
     manifest("1-1")
-    rockspec("1-1", "description = {} external_dependencies = {}")
+    rockspec("1-1", "description = {} external_dependencies = {} dependencies = {}")
     package = @registry.sync_package("demo")
     assert package
     metadata = package.versions.sole.metadata
     assert_equal({}, metadata["description"])
     assert_equal({}, metadata["external_dependencies"])
+    assert_equal [], metadata["dependencies"]
 
     rockspec("1-1", <<~LUA)
       local title = package
@@ -200,6 +201,20 @@ class LuarocksTest < ActiveSupport::TestCase
   test "keeps a table with a quoted number key as a map" do
     fields = Ecosystem::Luarocks::Rockspec.new("external_dependencies = { ['1'] = { header = 'foo.h' } }").parse
     assert_equal({ "1" => { "header" => "foo.h" } }, fields["external_dependencies"])
+  end
+
+  test "reads fields that later statements add to or remove from a list" do
+    manifest("1-1")
+    rockspec("1-1", <<~LUA)
+      dependencies = { 'lua >= 5.1', 'tree' }
+      dependencies.platforms = { unix = { 'alnbox' } }
+      build_dependencies = { 'compiler', platforms = { unix = {} } }
+      build_dependencies.platforms = nil
+    LUA
+    version = @registry.sync_package("demo").versions.sole
+    assert_equal({ "1" => "lua >= 5.1", "2" => "tree", "platforms" => { "unix" => ["alnbox"] } }, version.metadata["dependencies"])
+    assert_equal ["compiler"], version.metadata["build_dependencies"]
+    assert_equal %w[compiler tree], version.dependencies.pluck(:package_name).sort
   end
 
   test "bounds declaration reads and string expansion" do

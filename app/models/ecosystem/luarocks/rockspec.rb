@@ -47,7 +47,11 @@ module Ecosystem
             skip_group
           end
         end
-        @fields.slice(*FIELDS).compact
+        @fields.slice(*FIELDS).compact.to_h do |name, data|
+          # Lua uses the same empty table for lists and maps.
+          map = data == {} && %w[description source external_dependencies].include?(name)
+          [name, map ? data : shape(data)]
+        end
       rescue Invalid, RangeError
         nil
       end
@@ -69,11 +73,9 @@ module Ecosystem
           return unless names.any? { |name| FIELDS.include?(name) || @fields.key?(name) || @locals.key?(name) }
         end
 
-        values = names.map.with_index do |name, i|
+        values = names.each_index.map do |i|
           expect(",") if i.positive?
-          data = value(0)
-          # Lua uses the same empty table for lists and maps.
-          data == [] && %w[description source external_dependencies].include?(name) ? {} : data
+          value(0)
         end
         check_expression
         names.zip(values).each do |name, data|
@@ -203,8 +205,15 @@ module Ecosystem
           entries[key] = value(depth)
           raise Invalid unless @token == "}" || accept(",") || accept(";")
         end
-        entries.compact!
-        entries.keys == [*1..entries.size] ? entries.values : entries.transform_keys(&:to_s)
+        entries.compact
+      end
+
+      # Later statements can add or remove fields, so lists are told from maps when everything is read.
+      def shape(data)
+        return data unless data.is_a?(Hash)
+
+        data = data.transform_values { |entry| shape(entry) }
+        data.keys == [*1..data.size] ? data.values : data.transform_keys(&:to_s)
       end
     end
   end
