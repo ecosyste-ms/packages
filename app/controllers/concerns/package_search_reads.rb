@@ -29,12 +29,21 @@ module PackageSearchReads
     @registry = Registry.find_by_name!(registry) if registry
     options = @filters.except(:q, :registry, :per_page)
     search = ClickhousePackageSearch.new(@term, registry_id: @registry&.id, **options)
-    @facets = search.facets
+    cache = PackageSearchCache.new(@term, @registry&.id, options.except(:sort))
+    @facets = cache.fetch(:facets) { search.facets }
     pagination = Pagy.new(count: @facets[:total], page: pagy_get_page({}), limit: @per_page, max_pages: max_pages)
     return missing_search_page if pagination.overflow?
 
-    @results = search.results(limit: pagination.limit, offset: pagination.offset)
-    @suggestions = @keywords.size < MAX_KEYWORDS && @results.any? ? search.keyword_counts : {}
+    @results = []
+    @suggestions = {}
+    if @facets[:total].positive?
+      @results = cache.fetch(:results, @sort, pagination.limit, pagination.offset) do
+        search.results(limit: pagination.limit, offset: pagination.offset)
+      end
+      if @keywords.size < MAX_KEYWORDS && @results.any?
+        @suggestions = cache.fetch(:keywords) { search.keyword_counts }
+      end
+    end
     @registries = Registry.where(id: @facets[:registries].keys | @results.pluck("registry_id")).pluck(:id, :name).to_h
     @details = Package.where(id: @results.pluck("id")).select(:id, :description, :latest_release_number, :dependent_packages_count).index_by(&:id)
     @pagy = pagination
