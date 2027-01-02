@@ -105,7 +105,7 @@ The catch-up sweeps above weight their effort toward packages that matter most:
 
 - **Top 2% packages** (by ranking percentile, based on downloads, dependents, stars, forks) are picked up by `sync_least_recent_top_async` once they're more than 12 hours stale. ([source](../app/models/package.rb#L85))
 - **Everything else** enters the `sync_least_recent_async` pool once stale for over a month. ([source](../app/models/package.rb#L81))
-- **Worst-performing registry** -- The registry with the highest percentage of outdated packages gets a batch based on 1% of its active packages. The importer can cap the batch with `historical_sync_budget`. For throttled registries, queued package syncs and scheduled syncs or retries due within the window reduce the batch. For unthrottled registries, only outstanding historical refreshes count. The sweep skips a window if either `critical` or `low` has more than 10,000 jobs.
+- **Worst-performing registry** -- The registry with the highest percentage of outdated packages gets a batch based on 1% of its active packages. The sweep counts queued syncs and any scheduled jobs or retries due within the window against the registry throttle. Importers can also set `historical_sync_limit` to reserve capacity for new releases. Only historical jobs count against that limit. For unthrottled registries, only outstanding historical refreshes count. The sweep skips a window if either `critical` or `low` has more than 10,000 jobs.
 
 ## Enrichment jobs
 

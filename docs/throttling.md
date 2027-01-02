@@ -55,7 +55,7 @@ Throttled jobs go back onto their queue, so if crons enqueue more jobs for a rat
 
 Throttled registries still receive jobs from more than one cron, and each cron sizes its batch against the throttle independently, so their combined inflow can exceed a single registry's drain rate. To keep that from compounding, the broad stale-package sweep excludes throttled registries entirely, and the remaining sweeps skip a tick when their target queue is already over its guard threshold.
 
-For throttled Go registries, historical refreshes can use half the window. All pending syncs count toward the full window. At five jobs per second, a 20-minute window holds 6,000 jobs. With 939 historical refreshes and 564 releases pending, the sweep can add 2,061 refreshes before reaching the historical limit of 3,000.
+Go reserves half the sync budget for recent work. PyPI and Hugging Face reserve a third. The sweep deducts outstanding historical refreshes from the historical allowance and all pending syncs from the full budget. At two jobs per second, PyPI has 2,400 slots per 20 minutes. With 1,000 historical refreshes and 200 releases pending, the sweep can add 600 refreshes.
 
 ## Metrics
 

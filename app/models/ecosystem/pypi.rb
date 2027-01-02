@@ -41,6 +41,10 @@ module Ecosystem
       []
     end
 
+    def historical_sync_limit(budget)
+      budget - budget / 3
+    end
+
     def recently_updated_package_names
       u = "#{@registry_url}/rss/updates.xml"
       updated = feed_titles(u)

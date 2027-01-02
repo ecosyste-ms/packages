@@ -9,10 +9,8 @@ module Ecosystem
     MAX_PAGES_PER_SYNC = 50
     SYNC_MISSING_CURSOR_KEY = "sync_missing_packages_cursor"
 
-    def historical_sync_budget(period)
-      # Reserve a third of the throttle for new models and recent updates.
-      budget = super
-      budget - budget / 3 if budget
+    def historical_sync_limit(budget)
+      budget - budget / 3
     end
 
     def has_dependent_repos?

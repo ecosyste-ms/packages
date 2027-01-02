@@ -60,14 +60,12 @@ module Ecosystem
       "#{proxy_url}/#{encode_for_proxy(module_path_for(package))}/@v/#{encode_for_proxy(version.to_s)}.zip"
     end
 
-    def prioritize_version_syncs?
+    def uses_version_sync_queue?
       true
     end
 
-    def historical_sync_budget(period)
-      # Leave half the shared host limit for releases arriving between sweeps.
-      budget = super
-      budget / 2 if budget
+    def historical_sync_limit(budget)
+      budget / 2
     end
 
     def sync_recent_packages_incrementally?

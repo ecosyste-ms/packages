@@ -9,6 +9,31 @@ class PypiTest < ActiveSupport::TestCase
     @maintainer = @registry.maintainers.build(login: 'foo')
   end
 
+  test 'historical sweeps reserve a third for releases and respect the total capacity' do
+    registry = Registry.create!(name: "pypi.org", url: "https://pypi.org", ecosystem: "pypi", rate_limit: 2)
+    6.times do |i|
+      registry.packages.create!(name: "old-#{i}", ecosystem: 'pypi', status: 'active', last_synced_at: 2.months.ago)
+    end
+    historical = stub(jid: 'old', klass: 'SyncPackageByIdWorker', args: [registry.id, 100], queue: 'low')
+    recent = stub(jid: 'new', klass: 'SyncPackageWorker', args: [registry.id, 'requests'])
+    critical = stub(jid: 'top', klass: 'SyncPackageByIdWorker', args: [registry.id, 101], queue: 'critical')
+    upcoming = stub(jid: 'soon', klass: 'SyncPackageWorker', args: [registry.id, 'pip'], at: 1.second.from_now)
+    Sidekiq::Queue.expects(:new).with('versions').never
+    Sidekiq::Queue.stubs(:new).with('low').returns([historical])
+    Sidekiq::Queue.stubs(:new).with('critical').returns([critical], [critical, recent])
+    Sidekiq::ScheduledSet.stubs(:new).returns(stub(scan: []), stub(scan: [upcoming]))
+    Sidekiq::RetrySet.stubs(:new).returns(stub(scan: []))
+    SyncPackageByIdWorker.clear
+
+    registry.sync_one_percent_of_packages(period: 3.seconds)
+    assert_equal 3, SyncPackageByIdWorker.jobs.size
+    SyncPackageByIdWorker.clear
+    registry.sync_one_percent_of_packages(period: 3.seconds)
+    assert_equal 2, SyncPackageByIdWorker.jobs.size
+  ensure
+    SyncPackageByIdWorker.clear
+  end
+
   test 'registry_url' do
     registry_url = @ecosystem.registry_url(@package)
     assert_equal registry_url, 'https://pypi.org/project/urllib3/'
