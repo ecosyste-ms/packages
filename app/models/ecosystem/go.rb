@@ -1,5 +1,7 @@
 module Ecosystem
   class Go < Base
+    class PkgsiteUnavailable < StandardError; end
+
     PKGSITE_API = "https://pkg.go.dev/v1"
     INDEX_API = "https://index.golang.org/index"
     INDEX_PAGE_SIZE = 2_000
@@ -429,7 +431,7 @@ module Ecosystem
     def fetch_indexed_module(name, version)
       response = request("#{PKGSITE_API}/module/#{name}?version=#{CGI.escape(version)}")
       if response.status == 408 || response.status >= 500
-        raise "pkg.go.dev returned #{response.status} for #{name}@#{version}"
+        raise PkgsiteUnavailable, "pkg.go.dev returned #{response.status} for #{name}@#{version}"
       end
 
       Oj.load(response.body) if response.success?

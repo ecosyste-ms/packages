@@ -1,4 +1,6 @@
 require "test_helper"
+require "sidekiq/job_retry"
+require "sidekiq/api"
 
 class GoTest < ActiveSupport::TestCase
   setup do
@@ -769,20 +771,57 @@ class GoTest < ActiveSupport::TestCase
   test 'transient pkgsite failures retry without falling back to the proxy' do
     version = 'v1.1.0'
     package, info, url = prepare_indexed_release(version)
-    stub_request(:get, url).to_return({ status: 429 }, { status: 503 },
+    stub_request(:get, url).to_return({ status: 429 }, { status: 408 }, { status: 503 },
       { body: { path: package.name, version: version, commitTime: '2025-01-01T00:00:00Z', retracted: true }.to_json })
 
     error = assert_raises(Ecosystem::Base::RateLimited) { SyncPackageVersionWorker.new.perform(@registry.id, package.name, version) }
     assert_operator SyncPackageVersionWorker.sidekiq_retry_in_block.call(0, error), :>=, error.delay
     refute package.versions.exists?(number: version)
     REDIS.del(Ecosystem::Go::PKGSITE_COOLDOWN)
-    assert_raises(RuntimeError) { SyncPackageVersionWorker.new.perform(@registry.id, package.name, version) }
-    refute package.versions.exists?(number: version)
+    [408, 503].each do |status|
+      failure = assert_raises(Ecosystem::Go::PkgsiteUnavailable) { SyncPackageVersionWorker.new.perform(@registry.id, package.name, version) }
+      assert_includes failure.message, status.to_s
+      refute package.versions.exists?(number: version)
+    end
     SyncPackageVersionWorker.new.perform(@registry.id, package.name, version)
     assert_equal 'retracted', package.versions.find_by!(number: version).status
     assert_not_requested :get, info
   ensure
     REDIS.del(Ecosystem::Go::PKGSITE_COOLDOWN)
+  end
+
+  test 'Sidekiq reports a persistent pkgsite failure only after exhausting retries' do
+    version = 'v1.1.0'
+    package, _, url = prepare_indexed_release(version)
+    stub_request(:get, url).to_return(status: 500)
+    config = Sidekiq::Config.new(death_handlers: [])
+    Sidekiq.stubs(:configure_server).yields(config)
+    load Rails.root.join('config/initializers/packagist_error_reporting.rb')
+    retryer = Sidekiq::JobRetry.new(config)
+    worker = SyncPackageVersionWorker.new
+    job = { 'class' => worker.class.name, 'args' => [@registry.id, package.name, version],
+            'jid' => SecureRandom.hex(12), 'retry' => 1, 'queue' => 'versions' }
+    Appsignal.expects(:send_error).never
+    assert_raises(Sidekiq::JobRetry::Handled) do
+      retryer.local(worker, job.to_json, 'versions') { worker.perform(*job['args']) }
+    end
+    retry_job = Sidekiq::RetrySet.new.find_job(job['jid'])
+    assert_equal 'Ecosystem::Go::PkgsiteUnavailable', retry_job['error_class']
+    ignored = YAML.load_file(Rails.root.join('config/appsignal.yml')).fetch('production').fetch('ignore_errors')
+    assert_includes ignored, retry_job['error_class']
+    assert_not_includes ignored, PackagistErrorReporting::RetriesExhausted.name
+
+    Appsignal.expects(:send_error).with do |error|
+      error.is_a?(PackagistErrorReporting::RetriesExhausted) && error.message.include?("#{package.name}@#{version}")
+    end
+    assert_raises(Sidekiq::JobRetry::Handled) do
+      retryer.local(worker, retry_job.item.to_json, 'versions') { worker.perform(*job['args']) }
+    end
+    assert Sidekiq::DeadSet.new.find_job(job['jid'])
+    refute package.versions.exists?(number: version)
+  ensure
+    Sidekiq::RetrySet.new.find_job(job['jid'])&.delete if job
+    Sidekiq::DeadSet.new.find_job(job['jid'])&.delete if job
   end
 
   test 'an indexed pseudo-version missing from pkgsite uses the exact proxy timestamp' do
