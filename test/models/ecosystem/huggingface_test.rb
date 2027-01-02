@@ -511,7 +511,7 @@ class HuggingfaceTest < ActiveSupport::TestCase
       @registry.packages.create!(name: "owner/model-#{i}", ecosystem: "huggingface", status: "active", last_synced_at: 2.months.ago)
     end
 
-    @registry.stubs(:pending_package_syncs).returns(0)
+    @registry.stubs(:pending_package_syncs).returns([2, 0])
     SyncPackageByIdWorker.clear
     SyncPackageWorker.clear
     freeze_time do

@@ -951,7 +951,7 @@ class RegistryTest < ActiveSupport::TestCase
     @registry.stubs(:one_percent_of_packages_count).returns(4000)
     @registry.rate_limit = 1
     scope = mock
-    @registry.stubs(:pending_package_syncs).returns(0)
+    @registry.stubs(:pending_package_syncs).returns([0, 0])
     scope.expects(:limit).with(1200).returns(stub(pluck: []))
     @registry.packages.stubs(:active).returns(stub(outdated: stub(order: scope)))
     @registry.sync_one_percent_of_packages(period: 20.minutes)
@@ -960,7 +960,7 @@ class RegistryTest < ActiveSupport::TestCase
   test 'sync_one_percent_of_packages uses one_percent when unthrottled' do
     @registry.stubs(:one_percent_of_packages_count).returns(300)
     scope = mock
-    @registry.stubs(:pending_package_syncs).returns(0)
+    @registry.stubs(:pending_package_syncs).returns([0, 0])
     scope.expects(:limit).with(300).returns(stub(pluck: []))
     @registry.packages.stubs(:active).returns(stub(outdated: stub(order: scope)))
     @registry.sync_one_percent_of_packages
@@ -979,10 +979,10 @@ class RegistryTest < ActiveSupport::TestCase
     @registry.rate_limit = 1
     queued = stub(jid: 'recent', klass: 'SyncPackageWorker', args: [@registry.id, 'new-gem'])
     other = stub(klass: 'SyncPackageByIdWorker', args: [@registry.id + 1, 2])
-    waiting = stub(jid: 'waiting', klass: 'SyncPackageByIdWorker', args: [@registry.id, 3])
+    waiting = stub(jid: 'waiting', klass: 'SyncPackageByIdWorker', args: [@registry.id, 3], queue: 'low')
     scheduled = stub(jid: 'scheduled', klass: 'SyncPackageByIdWorker', args: [@registry.id, 4], queue: 'low', at: 1.second.from_now)
     release = stub(jid: 'release', klass: 'SyncPackageWorker', args: [@registry.id, 'foo'], at: 2.seconds.from_now)
-    retrying = stub(jid: 'retry', klass: 'SyncPackageByIdWorker', args: [@registry.id, 5], at: 2.seconds.from_now)
+    retrying = stub(jid: 'retry', klass: 'SyncPackageByIdWorker', args: [@registry.id, 5], queue: 'critical', at: 2.seconds.from_now)
     Sidekiq::Queue.stubs(:new).with('critical').returns([queued, other])
     Sidekiq::Queue.stubs(:new).with('low').returns([waiting])
     Sidekiq::ScheduledSet.stubs(:new).returns(stub(scan: [scheduled, scheduled, release]))

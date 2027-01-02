@@ -42,7 +42,7 @@ class SyncPackageByIdWorkerTest < ActiveSupport::TestCase
 
   test "a critical refresh makes a scheduled historical fetch unnecessary" do
     @package.update!(status: "active", last_synced_at: 2.months.ago)
-    @registry.stubs(:pending_package_syncs).returns(0)
+    @registry.stubs(:pending_package_syncs).returns([0, 0])
     SyncPackageByIdWorker.clear
     @registry.sync_one_percent_of_packages
     @package.sync_async

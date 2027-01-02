@@ -86,11 +86,11 @@ module Ecosystem
       false
     end
 
-    def historical_sync_budget(period)
-      registry.sync_budget(period)
+    def historical_sync_limit(budget)
+      nil
     end
 
-    def prioritize_version_syncs?
+    def uses_version_sync_queue?
       false
     end
 
