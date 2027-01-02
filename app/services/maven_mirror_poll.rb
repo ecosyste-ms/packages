@@ -28,7 +28,7 @@ class MavenMirrorPoll
     start = Time.current.to_f
     times = ids.each_index.map { |i| start + i * period.to_f / ids.size }
     MavenMirrorWorker.perform_bulk(ids.map { |id| [@registry.id, id] }, at: times)
-    @registry.merge_metadata_key(CURSOR_KEY, { 'all' => regular.last&.first, 'critical' => priority.last&.first })
+    @registry.merge_metadata_key(CURSOR_KEY, { 'all' => regular.last&.first, 'critical' => priority.last&.first || cursor['critical'] })
     ids.size
   end
 

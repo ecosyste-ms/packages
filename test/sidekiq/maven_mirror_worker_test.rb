@@ -2,6 +2,10 @@ require 'test_helper'
 
 class MavenMirrorWorkerTest < ActiveSupport::TestCase
   setup do
+    Sidekiq::ScheduledSet.stubs(:new).returns(stub(scan: []))
+    Sidekiq::RetrySet.stubs(:new).returns(stub(scan: []))
+    Sidekiq::Queue.stubs(:new).with('versions').returns(stub(latency: 0, size: 0, each: nil))
+    Sidekiq::Queue.stubs(:new).with('critical').returns(stub(latency: 0))
     Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
     @registry = Registry.create!(name: 'repo1.maven.org', ecosystem: 'maven',
       url: 'https://maven-central.storage-download.googleapis.com/maven2', rate_limit: 2)
@@ -147,6 +151,7 @@ class MavenMirrorWorkerTest < ActiveSupport::TestCase
   end
 
   test 'a low latency sample cannot hide mirror checks already using this window' do
+    @registry.merge_metadata_key('maven_mirror_poll', { 'critical' => 'org.example:lib3' })
     5.times { |i| @registry.packages.create!(name: "org.example:lib#{i}", ecosystem: 'maven') }
     check = lambda do |jid, at, registry_id = @registry.id|
       stub(klass: 'MavenMirrorWorker', jid: jid, args: [registry_id, 100 + jid], at: at)
@@ -161,11 +166,12 @@ class MavenMirrorWorkerTest < ActiveSupport::TestCase
 
     assert_equal 0, @registry.sync_recently_updated_packages_async(period: 2.seconds)
     assert_empty MavenMirrorWorker.jobs
-    assert_nil @registry.reload.metadata['maven_mirror_poll']
+    assert_equal({ 'critical' => 'org.example:lib3' }, @registry.reload.metadata['maven_mirror_poll'])
 
     @registry.sync_recently_updated_packages_async(period: 4.seconds)
     assert_equal 3, MavenMirrorWorker.jobs.size
     assert_equal 'org.example:lib1', @registry.reload.metadata.dig('maven_mirror_poll', 'all')
+    assert_equal 'org.example:lib3', @registry.metadata.dig('maven_mirror_poll', 'critical')
   end
 
   test 'the poll skips an oversized versions queue without scanning it' do
