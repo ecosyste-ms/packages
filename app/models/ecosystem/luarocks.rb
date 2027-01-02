@@ -159,7 +159,7 @@ module Ecosystem
         names = changed | JSON.parse(REDIS.get(pending_names_key) || "[]") | unfinished | refresh
         # A package with pending versions reads only those, so add the saved ones when it is its turn.
         (refresh & @index.keys).each do |name|
-          saved = @registry.packages.find_by!(name: name).versions.active.pluck(:number) & @index[name].keys
+          saved = @registry.packages.find_by!(name: name).versions.pluck(:number) & @index[name].keys
           refreshes = saved.to_h { |number| [number, [[0, 0], @index[name][number]]] }
           record_remaining(name, pending_versions(name).merge(refreshes) { |_, pending, _| pending })
         end
@@ -180,7 +180,7 @@ module Ecosystem
             else
               SyncPackageWorker.perform_bulk(jobs)
             end
-      raise "Incomplete LuaRocks enqueue" unless ids.is_a?(Array) && ids.size == names.size
+      raise "Incomplete LuaRocks enqueue" unless ids.size == names.size
 
       names.zip(ids).filter_map { |name, id| name unless id }
     end

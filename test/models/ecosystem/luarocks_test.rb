@@ -428,7 +428,7 @@ class LuarocksTest < ActiveSupport::TestCase
       "wide label" => "description = { labels = { '#{"\u20AC" * 400}' } }",
       "source" => "source.url = 'https://github.com/#{long}/demo'",
       "homepage" => "source.url = 'https://example.org/demo.zip' description = { homepage = 'https://github.com/#{long}/demo' }",
-      "key" => "source.platforms = { \xFF = 'linux' }".b
+      "key" => "source.platforms = { \xFF = 'linux' }"
     }.each_with_index do |(field, text), i|
       number = "#{i + 2}-1"
       manifest("1-1", number)
@@ -632,7 +632,7 @@ class LuarocksTest < ActiveSupport::TestCase
     stub_request(:get, "#{@root}/manifest.json").to_return(body: {
       repository: {
         "_demo" => { "1-1" => release }, "byte" => { "1-1" => release },
-        "demo" => { "1-1" => release, "_1-1" => release, "byte-1" => release }, "other" => { "-1" => release },
+        "demo" => { "1-1" => release, "_1-1" => release, "byte-1" => release, "1" * 256 => release }, "other" => { "-1" => release },
         "d" * 256 => { "1-1" => release }
       }
     }.to_json.gsub("byte", "byte\xFF"))
