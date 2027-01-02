@@ -235,10 +235,13 @@ module Ecosystem
       key = [repository, name, number]
       return @version_details[key] if @version_details.key?(key)
       url = "https://artifacthub.io/api/v1/packages/helm/#{repository}/#{name}/#{number}"
-      body = get_raw_no_exception(url, headers: { 'Accept' => 'application/json' })
-      details = body && Oj.load(body)
+      response = request(url, headers: { 'Accept' => 'application/json' })
+      # Keep the catalog release when only its detail page is missing.
+      return @version_details[key] = {} if [404, 410].include?(response.status)
+
+      details = Oj.load(response.body) if response.success?
       @version_details[key] = details.is_a?(Hash) ? details : nil
-    rescue Faraday::Error, Oj::ParseError
+    rescue Faraday::Error, Oj::ParseError, URI::InvalidURIError
       @version_details[key] = nil
     end
 

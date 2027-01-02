@@ -100,13 +100,14 @@ class HelmTest < ActiveSupport::TestCase
     version = package.versions.create!(number: '1.0.0', registry_id: @registry.id)
     empty = { version: '1.0.0', data: { apiVersion: 'v2' } }
     stub_request(:get, 'https://artifacthub.io/api/v1/packages/helm/foo/bar/1.0.0')
-      .to_return(status: 503, body: empty.to_json)
+      .to_raise(URI::InvalidURIError)
+      .then.to_return(status: 503, body: empty.to_json)
       .then.to_return(body: '{}')
       .then.to_return(body: empty.merge(version: '9.0.0').to_json)
       .then.to_return(body: { version: '1.0.0', data: { apiVersion: 'v2', dependencies: nil } }.to_json)
       .then.to_return(body: { data: { dependencies: [{ name: 'redis', version: '7.x' }] } }.to_json)
 
-    5.times { RetryVersionDependenciesWorker.new.perform(@registry.id, version.id) }
+    6.times { RetryVersionDependenciesWorker.new.perform(@registry.id, version.id) }
     assert_equal [['redis', '7.x']], version.dependencies.pluck(:package_name, :requirements)
   end
 
@@ -391,6 +392,29 @@ class HelmTest < ActiveSupport::TestCase
     pkg = { name: 'foo/bar', versions: versions, licenses: 'MIT' }
     result = @ecosystem.versions_metadata(pkg, ['1.8.0', '1.7.0', '1.6.0', '1.5.0', '1.4.0'])
     assert_equal ['1.3.0', '1.2.0', '1.1.0'], result.map { |v| v[:number] }
+  end
+
+  test 'missing details for five listed releases do not block older releases or mark dependencies empty' do
+    @registry.save!
+    url = 'https://artifacthub.io/api/v1/packages/helm/foo/bar'
+    versions = (1..6).map { |i| { version: "#{i}.0.0", ts: 1_700_000_000 + i } }
+    stub_request(:get, url).to_return(body: { name: 'bar', repository: { name: 'foo' }, available_versions: versions }.to_json)
+    stub_request(:get, %r{#{url}/[2-5]\.0\.0$}).to_return(status: 404, body: '{"message":""}')
+    stub_request(:get, "#{url}/6.0.0").to_return(status: 410)
+    stub_request(:get, "#{url}/1.0.0").to_return(body: '{"content_url":"https://example.org/old.tgz"}')
+
+    SyncPackageWorker.new.perform(@registry.id, 'foo/bar', true)
+    package = @registry.packages.find_by!(name: 'foo/bar')
+    assert_equal 5, package.versions.count
+    assert_not package.versions.exists?(number: '1.0.0')
+    package.versions.each do |release|
+      assert_nil release.download_url
+      assert_not release.metadata.key?('has_dependencies')
+    end
+
+    SyncPackageWorker.new.perform(@registry.id, 'foo/bar', true)
+    assert_equal 'https://example.org/old.tgz', package.versions.find_by!(number: '1.0.0').download_url
+    assert_equal 6, package.versions.count
   end
 
   test 'versions_metadata drops versions whose per-version fetch failed' do
