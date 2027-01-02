@@ -73,6 +73,43 @@ class HelmTest < ActiveSupport::TestCase
     REDIS.del(Ecosystem::Helm::API_COOLDOWN)
   end
 
+  test 'a successful empty chart lookup survives later syncs and queued retries' do
+    @registry.save!
+    package = @registry.packages.create!(name: 'foo/bar', ecosystem: 'helm')
+    old = package.versions.create!(number: '1.0.0', registry_id: @registry.id, metadata: { 'content_url' => 'https://example.org/chart.tgz' })
+    url = 'https://artifacthub.io/api/v1/packages/helm/foo/bar'
+    stub_request(:get, url).to_return(body: {
+      name: 'bar', repository: { name: 'foo' }, available_versions: [{ version: '2.0.0' }, { version: '1.0.0' }]
+    }.to_json)
+    old_request = stub_request(:get, "#{url}/1.0.0").to_return(body: { version: '1.0.0', data: { apiVersion: 'v2' } }.to_json)
+    new_request = stub_request(:get, "#{url}/2.0.0").to_return(body: { version: '2.0.0', data: { apiVersion: 'v2', dependencies: [] } }.to_json)
+
+    SyncPackageWorker.new.perform(@registry.id, package.name, true)
+    assert_equal 2, package.versions.count
+    package.versions.each { |version| RetryVersionDependenciesWorker.new.perform(@registry.id, version.id) }
+    @registry.reload.import_version_dependencies(package, package.name, package.versions.reload, {})
+
+    assert_requested old_request, times: 1
+    assert_requested new_request, times: 1
+    assert_equal 'https://example.org/chart.tgz', old.reload.download_url
+  end
+
+  test 'a dependency retry can recover after an invalid or failed chart lookup' do
+    @registry.save!
+    package = @registry.packages.create!(name: 'foo/bar', ecosystem: 'helm')
+    version = package.versions.create!(number: '1.0.0', registry_id: @registry.id)
+    empty = { version: '1.0.0', data: { apiVersion: 'v2' } }
+    stub_request(:get, 'https://artifacthub.io/api/v1/packages/helm/foo/bar/1.0.0')
+      .to_return(status: 503, body: empty.to_json)
+      .then.to_return(body: '{}')
+      .then.to_return(body: empty.merge(version: '9.0.0').to_json)
+      .then.to_return(body: { version: '1.0.0', data: { apiVersion: 'v2', dependencies: nil } }.to_json)
+      .then.to_return(body: { data: { dependencies: [{ name: 'redis', version: '7.x' }] } }.to_json)
+
+    5.times { RetryVersionDependenciesWorker.new.perform(@registry.id, version.id) }
+    assert_equal [['redis', '7.x']], version.dependencies.pluck(:package_name, :requirements)
+  end
+
   test 'rate limited dependencies on an older release retry independently' do
     @registry.save!
     package = @registry.packages.create!(name: 'foo/bar', ecosystem: 'helm')
